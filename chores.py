@@ -1,0 +1,191 @@
+"""Finds the buttons the helper uses for its chores outside the event's Fight view:
+the base game's Event and Store buttons, the Store's Freebie Pack row and its Claim button,
+lootbugs in the mine and the lootbug popup's close (X) button.
+
+Everything is found by picture (templates/nav/*.png, cut from a capture at layout scale
+TPL_S) and must match well before the helper taps it. The Store and the lootbug popup have
+buttons that spend gems or real money, so nothing there is ever tapped by position alone.
+Boxes below are in the reference layout (see event_collector.Layout).
+"""
+import os
+import numpy as np
+import cv2
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TDIR = os.path.join(HERE, "templates", "nav")
+TPL_S = 1.4698                         # layout scale the templates were cut at
+
+EVENT_AREA = (785, 690, 870, 810)      # base game's "Event" button (its label is matched)
+STORE_AREA = (1555, 985, 1655, 1055)   # Store button, bottom right (matched on the shop artwork
+                                       # only: a mask leaves out the red/green fill, which rises as freebies bank)
+STORE_FILL = (1558, 1000, 1650, 1065)   # the Store button, whose green fill shows freebies banked
+STORE_PANEL = (850, 90, 1685, 1000)    # the Store's scrolling list
+MINE_AREA = (165, 150, 850, 885)       # the base game's mine, where lootbugs sit
+CLAIM_OFFSET = (326.6, 30.6)           # Claim button's top-left, from the "Freebie Pack" label's top-left
+CLAIM_SIZE = (80.3, 55.1)
+POPUP_X_OFFSET = (268.7, 20.4)         # popup's X, from the "Lootbugs Looted:" label's top-left
+
+_tpl = {}
+
+
+def tpl(name, s):
+    key = (name, round(s, 3))
+    if key not in _tpl:
+        f = os.path.join(TDIR, name + ".png")
+        t = cv2.imread(f) if os.path.exists(f) else None
+        if t is not None and abs(s / TPL_S - 1) > 0.01:
+            t = cv2.resize(t, None, fx=s / TPL_S, fy=s / TPL_S, interpolation=cv2.INTER_AREA)
+        _tpl[key] = t
+    return _tpl[key]
+
+
+def _variants(name):
+    """'event_lbl' plus any 'event_lbl~home'-style variants: the same button as drawn on another
+    screen (the game's pixels land a fraction of a pixel differently on different monitors)."""
+    out = [name]
+    if os.path.isdir(TDIR):
+        out += sorted(f[:-4] for f in os.listdir(TDIR) if f.startswith(name + "~") and f.endswith(".png")
+                      and not f.endswith("_mask.png"))
+    return out
+
+
+def find(img, L, name, area=None):
+    """-> (score, (x, y) top-left in capture px) of the best match of template `name` (or any of
+    its variants)."""
+    x0, y0, x1, y1 = L.box(area) if area else (0, 0, img.shape[1], img.shape[0])
+    x0, y0 = max(0, x0), max(0, y0)
+    reg = img[y0:y1, x0:x1]
+    best = (0.0, None)
+    global last_variant
+    last_variant = name
+    for v in _variants(name):
+        t = tpl(v, L.s)
+        if t is None or reg.shape[0] < t.shape[0] or reg.shape[1] < t.shape[1]:
+            continue
+        m = tpl(v + "_mask", L.s)                 # optional: only the mask's white pixels count
+        if m is not None:
+            m = cv2.cvtColor(m, cv2.COLOR_BGR2GRAY)
+            r = cv2.matchTemplate(reg, t, cv2.TM_CCOEFF_NORMED, mask=m)
+            r = np.nan_to_num(r, nan=0.0, posinf=0.0, neginf=0.0)
+        else:
+            r = cv2.matchTemplate(reg, t, cv2.TM_CCOEFF_NORMED)
+        _, mx, _, loc = cv2.minMaxLoc(r)
+        if mx > best[0]:
+            best = (float(mx), (loc[0] + x0, loc[1] + y0))
+            last_variant = v
+    return best
+
+
+last_variant = None                    # which variant the latest find() matched best
+
+
+def _centre(img, L, name, area, thresh):
+    sc, loc = find(img, L, name, area)
+    if sc < thresh:
+        return None
+    t = tpl(last_variant or name, L.s)      # centre of the variant that matched (they differ in size)
+    return loc[0] + t.shape[1] // 2, loc[1] + t.shape[0] // 2
+
+
+def event_button(img, L):
+    """Centre of the base game's Event button (tap point: the icon above its label), or None."""
+    c = _centre(img, L, "event_lbl", EVENT_AREA, 0.85)
+    return (c[0], c[1] - int(round(38 * L.s))) if c else None
+
+
+def store_button(img, L):
+    return _centre(img, L, "store_btn", STORE_AREA, 0.85)
+
+
+def _green(bgr):
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    return (hsv[..., 0] >= 45) & (hsv[..., 0] <= 80) & (hsv[..., 1] > 120) & (hsv[..., 2] > 100)
+
+
+def store_has_freebies(img, L):
+    """The Store button fills up with green as freebies bank up (none right after claiming)."""
+    x0, y0, x1, y1 = L.box(STORE_FILL)
+    box = img[max(0, y0):y1, max(0, x0):x1]
+    if box.size == 0:
+        return False
+    g = _green(box)
+    return bool(g.size) and int((g.mean(axis=1) > 0.3).sum()) >= 2
+
+
+def store_open(img, L):
+    """True while the Store is showing: its deep purple panel fills the right half, where the event's
+    Fight view normally is (about half of STORE_PANEL is purple in the Store, under 1% otherwise)."""
+    x0, y0, x1, y1 = L.box(STORE_PANEL)
+    box = img[max(0, y0):y1, max(0, x0):x1]
+    if box.size == 0:
+        return False
+    hsv = cv2.cvtColor(box, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    if float(((h >= 125) & (h <= 150) & (s > 90) & (v > 40)).mean()) <= 0.2:
+        return False
+    # corruption mode's Fight view is purple too: that is not the Store
+    import event_collector as ec
+    return not ec.corrupt_visible(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), L)
+
+
+def freebie(img, L):
+    """-> (tap point, claimable) for the Freebie Pack's Claim button, or None if that row isn't
+    fully in view. Claimable = the button is green (there are freebies to claim)."""
+    # Other rows' labels ("Skill Surge Bundle!"...) look alike and score up to ~0.88, and their
+    # buttons buy things: so the label must match closely AND the Claim button itself (green when
+    # there's something to claim, dark when not) must be recognised where it belongs.
+    sc, loc = find(img, L, "freebie_label", STORE_PANEL)
+    if sc < 0.93:
+        return None
+    bx = loc[0] + int(round(CLAIM_OFFSET[0] * L.s))
+    by = loc[1] + int(round(CLAIM_OFFSET[1] * L.s))
+    bw, bh = int(round(CLAIM_SIZE[0] * L.s)), int(round(CLAIM_SIZE[1] * L.s))
+    _, py0, _, py1 = L.box(STORE_PANEL)
+    if by < py0 or by + bh > py1 - 10 * L.s:            # partly hidden behind the top or bottom bar
+        return None
+    m = int(10 * L.s)
+    area = img[max(0, by - m):by + bh + m, max(0, bx - m):bx + bw + m]
+
+    def looks_like(name):
+        t = tpl(name, L.s)
+        return (t is not None and area.shape[0] >= t.shape[0] and area.shape[1] >= t.shape[1]
+                and cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED).max() >= 0.8)
+    green = float(_green(img[by + bh // 4:by + 3 * bh // 4, bx + bw // 8:bx + 7 * bw // 8]).mean())
+    if green > 0.4 and looks_like("claim_btn"):
+        return (bx + bw // 2, by + bh // 2), True
+    if green < 0.1 and looks_like("claim_btn_off"):
+        return (bx + bw // 2, by + bh // 2), False
+    return None
+
+
+def freebie_row_y(img, L):
+    """Reference-layout y of the Freebie Pack label if it's anywhere on screen, else None.
+    (Only used to scroll the row fully into view - scrolling never presses anything.)"""
+    sc, loc = find(img, L, "freebie_label", (STORE_PANEL[0], 0, STORE_PANEL[2], 1100))
+    return (loc[1] - L.y0) / L.s + 63 if sc >= 0.93 else None
+
+
+def lootbug(img, L):
+    """Centre of a lootbug in the mine, or None. Only the bug's solid middle (shell, face and the
+    present it carries) is matched: the wings are see-through and floors behind them change.
+    Variants: lootbug~santa (the Christmas one with a sack) and lootbug~santatop (just its hat, face
+    and body, masked to the bug's own pixels - still found when a notice covers its lower half)."""
+    return _centre(img, L, "lootbug", MINE_AREA, 0.85)
+
+
+def lootbug_popup_x(img, L):
+    """The lootbug popup's close button, or None if that popup isn't showing. (The popup also
+    has gem-spending Buy buttons: only this X is ever tapped.)"""
+    sc, loc = find(img, L, "lootbug_popup")
+    if sc < 0.8:
+        return None
+    x = loc[0] + int(round(POPUP_X_OFFSET[0] * L.s))
+    y = loc[1] + int(round(POPUP_X_OFFSET[1] * L.s))
+    t = tpl("popup_x", L.s)
+    m = int(8 * L.s)
+    area = img[max(0, y - m):y + t.shape[0] + m, max(0, x - m):x + t.shape[1] + m]
+    if area.shape[0] < t.shape[0] or area.shape[1] < t.shape[1]:
+        return None
+    if cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED).max() < 0.85:
+        return None
+    return x + t.shape[1] // 2, y + t.shape[0] // 2

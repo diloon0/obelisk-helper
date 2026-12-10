@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+
+# Old hand-made copies (git history replaces these)
+*_backup_before_*
+
+# Your own data, settings and logs - they stay on this PC
+data/
+hits/
+settings.json
+*.log
