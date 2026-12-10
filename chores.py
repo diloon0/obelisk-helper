@@ -93,6 +93,21 @@ def event_button(img, L):
     return (c[0], c[1] - int(round(38 * L.s))) if c else None
 
 
+SHORTCUT_AREA = (900, 985, 1090, 1065)  # the three menu shortcut buttons, bottom middle
+CONTRACT_UP_AREA = (1050, 290, 1125, 365)  # the Contracts menu's red up-arrow button (its number varies)
+
+
+def contracts_button(img, L):
+    """Centre of the Contracts button if it's in one of the three menu shortcut slots, else None."""
+    return _centre(img, L, "contracts_btn", SHORTCUT_AREA, 0.85)
+
+
+def contract_up(img, L):
+    """Centre of the Contracts menu's up-arrow button (matched on its arrow only), else None.
+    The mine's own up-floor arrow scores ~0.84 against it, hence the small area and high bar."""
+    return _centre(img, L, "contract_up", CONTRACT_UP_AREA, 0.9)
+
+
 def store_button(img, L):
     return _centre(img, L, "store_btn", STORE_AREA, 0.85)
 

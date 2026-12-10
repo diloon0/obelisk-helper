@@ -251,6 +251,8 @@ class Engine(threading.Thread):
                 self.bomb_last = time.time()
                 self.floor_bombed = True             # once it clears: maybe move up/down a floor
                 self.fire_bombs(top, seq)
+                if not getattr(self, "bomb_followups", 0) and self.s.get("farm_contracts", False):  # not follow-ups
+                    self.farm_contracts(top)
                 return
         if self.step_pending and now >= self.step_pending and not self.touching:
             waited = now - self.step_pending
@@ -631,6 +633,45 @@ class Engine(threading.Thread):
                 break
         if fired:
             self.log("Floor bomber fired: " + ", then ".join(fired) + ".")
+
+    def farm_contracts(self, top):
+        """After bombing a floor: tap the Contracts menu shortcut, its up-arrow button once, then
+        Event and Fight to get back. Each tap is on a button recognised by picture."""
+        if self.took_over():
+            return
+        img, L, _ = self._frame(top)
+        if img is None:
+            return
+        up = chores.contract_up(img, L)              # the Contracts menu may already be open
+        if not up:
+            btn = chores.contracts_button(img, L)
+            if not btn:
+                self.log("Farm Contracts: the Contracts button isn't in the menu shortcut bar - skipped.")
+                if time.time() >= getattr(self, "contracts_warned", 0):
+                    self.contracts_warned = time.time() + 3600
+                    self.emit("needs_you", "Farm Contracts: the Contracts button isn't in the three menu shortcut "
+                                           "slots at the bottom of the game - please put it there.")
+                return
+            self.ptr.tap(*btn)
+            for _ in range(8):                         # the menu slides in: look for ~4 s
+                time.sleep(0.5)
+                if self.took_over():
+                    return
+                img, L, _ = self._frame(top)
+                up = chores.contract_up(img, L) if img is not None else None
+                if up:
+                    break
+        if up:
+            self.ptr.tap(*up)
+            time.sleep(0.6)
+            self.log("Farm Contracts: tapped the contract's up-arrow.")
+        else:
+            self.log("Farm Contracts: opened Contracts, but its up-arrow button didn't show - going back.")
+        if self.took_over():
+            return
+        if not self.back_to_fight(top):
+            self.log("Farm Contracts: couldn't get back to the event's Fight view.")
+            self.emit("needs_you", "Farm Contracts: I couldn't get back to the event's Fight view - please switch back.")
 
     def open_bomb_menu(self, top, who, why):
         """Open the mine's bomb menu (tapping the bomb-pot button only while it shows as closed).
@@ -1679,12 +1720,16 @@ class App:
         cb.pack(side="left")
         cb.bind("<<ComboboxSelected>>", lambda e: self.bomber_changed())
         ttk.Label(sf, text="(taps the mine's up/down arrow once)", style="Muted.TLabel").pack(side="left", padx=6)
+        self.v_contracts = tk.BooleanVar(value=self.s.get("farm_contracts", False))
+        ttk.Checkbutton(rbf, text="Farm Contracts after bombing: tap the Contracts shortcut, its up-arrow once, "
+                                  "then Event and Fight", variable=self.v_contracts,
+                        command=self.bomber_changed).grid(row=5, column=0, columnspan=4, sticky="w", pady=(6, 0))
         tk.Label(rbf, text="Needs the floor ping on. Opens the bomb menu if it's closed, selects each bomb "
                            "(checked by its yellow frame) and presses Fire once (single fire, the rabbit). "
                            "\"All Basic Bombs\" instead switches the Basic Bomb to Fire All, presses Fire All and "
                            "confirms the orange button, then switches back to the rabbit. Waits while you're clicking the game.",
                  bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
-                 ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(6, 0))
+                 ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         # --- chores done while you're away from the game
         head = self.section(ctl, "While you're away", "away")
@@ -3436,6 +3481,7 @@ class App:
 
     def bomber_changed(self):
         self.s["bomber_on"] = self.v_bomber.get()
+        self.s["farm_contracts"] = self.v_contracts.get()
         by_name = {n: k for k, n in bombs.FLOOR_CHOICES.items()}
         self.s["bomb_seq"] = [by_name[v.get()] for v in self.v_bombs if v.get() in by_name]
         self.s["bomb_followup"] = by_name.get(self.v_fu.get(), "")
