@@ -11,7 +11,7 @@ import cv2
 HERE = os.path.dirname(os.path.abspath(__file__))
 TDIR = os.path.join(HERE, "templates", "bar")
 # Bar region in the reference layout (1740x1080 window, canvas at (164,63), 1524 wide; scale 1.0 here)
-BAR = (1058, 161, 1482, 197)
+BAR = (1058, 161, 1482, 196)                 # bottom stops above the bar's edge (a 2nd row's shadows touch it)
 BG = np.array([82, 81, 107], np.int16)       # mauve, BGR
 REF_PITCH = 7.4                              # digit pitch in px at reference scale
 GLYPH = (10, 18)                              # canonical glyph size (w, h) for matching
@@ -274,11 +274,25 @@ def read_bar(bgr, L, T, learn_new=False, unknown=None):
             for c in _cells(m, lab, run, L.s, D):
                 d, e = _best_digit(c, D)
                 ds.append(d); worst = max(worst, e)
-            if ds and worst < DIGIT_MAX_ERR:
-                val = int("".join(ds))
+            val = _value(ds) if ds and worst < DIGIT_MAX_ERR else None
         base = key.split("~")[0]             # "ice~small": the same resource drawn smaller (a crowded bar)
         out.append((ALIASES.get(base, base), val))
     return out
+
+
+SUFFIX = {"k": 1_000, "m": 1_000_000, "b": 1_000_000_000}
+
+
+def _value(ds):
+    """Digits as read -> number. Big counts show shortened ("293k"): the letter may only come last,
+    and the number is then rounded to the shown precision."""
+    s = "".join(ds)
+    mult = 1
+    if s and s[-1] in SUFFIX:
+        mult, s = SUFFIX[s[-1]], s[:-1]
+    if not s.isdigit():
+        return None
+    return int(s) * mult
 
 
 def icon_image(key, T):

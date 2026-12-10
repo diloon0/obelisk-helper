@@ -49,7 +49,8 @@ u, k32 = ctypes.windll.user32, ctypes.windll.kernel32
 
 DEFAULT_NAMES = {"gems": "Gems", "snowflakes": "Snowflakes", "baubles": "Baubles", "socks": "Socks",
                  "gingerbread": "Gingerbread", "bells": "Bells", "candy": "Candy", "marshmallow": "Marshmallow",
-                 "sled": "Sled", "broom": "Broom", "ice": "Ice"}
+                 "sled": "Sled", "broom": "Broom", "ice": "Ice",
+                 "holly": "Holly", "holly_bar": "Holly Bar"}
 FLOOR_STEPS = [("off", "stay on this floor"), ("up", "move up a floor"), ("down", "move down a floor")]
 TOGGLE_MODES = [("rainbow", "Rainbow Floors"), ("g_rainbow", "G. Rainbow Floors"),
                 ("golden", "Golden Floors"), ("none", "Don't check")]
