@@ -34,6 +34,7 @@ import runtime                    # noqa: E402
 import chores                     # noqa: E402
 import bombs                      # noqa: E402
 import notify                     # noqa: E402
+import refinery                   # noqa: E402
 PET_KEYS = [f"{p['name']} Lv" for p in pets.PETS]
 BUILD_KEYS = stats.STATS + PET_KEYS
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
@@ -167,6 +168,10 @@ class Engine(threading.Thread):
         self.enemy_opened = {}           # (mode, run, wave, enemy) -> times the enemy panel was opened
         self.stats_due = True            # read at startup, then only when you press "Read stats now"
         self.stats_next_try = 0.0
+        # Refinery tab (upgrade levels): only when you press "Read refinery upgrades", never on its own
+        self.refinery_due = False
+        self.refinery_next_try = 0.0
+        self.refinery_tries = 0
         # Snowflakes tab (upgrade levels): its own read, at startup and on "Read snowflake upgrades"
         self.snow_due = True
         self.snow_next_try = 0.0
@@ -335,6 +340,25 @@ class Engine(threading.Thread):
                 else:
                     self.snow_next_try = time.time() + 20
                     self.log("Couldn't read the Snowflakes tab this time - will try again shortly.")
+            return
+        # Refinery tab: only after you press the button, and only while you're not clicking the game
+        if (not self.touching and not self.dry_run and fight_view and now >= self.refinery_next_try
+                and "--no-lock" not in sys.argv and self.refinery_due and not self.stats_due and not self.snow_due):
+            self.set_status("Reading your refinery upgrades…")
+            rows = self.read_refinery_tab(top)
+            if rows:
+                self.refinery_due, self.refinery_tries = False, 0
+                self.emit("refinery", rows)
+            elif rows is not None:                       # None: you took over - leave it to you
+                self.refinery_tries += 1
+                if self.refinery_tries >= 3:
+                    self.refinery_due, self.refinery_tries = False, 0
+                    self.emit("refinery_failed")
+                else:
+                    self.refinery_next_try = time.time() + 20
+                    self.log("Couldn't read the Refinery tab this time - will try again shortly.")
+            else:
+                self.refinery_due = False
             return
 
         if hud_read and self.maybe_enemy_stats(now, top, img, L, hud_read, "corruption" if corrupt else "normal"):
@@ -1005,6 +1029,69 @@ class Engine(threading.Thread):
         except Exception:
             pass
 
+    def read_refinery_tab(self, top):
+        """Switch to the Refinery tab, scroll to the top, read each screenful on the way down, then
+        switch back to Fight. Read only: the only taps are the Refinery tab (while the event's tab bar
+        is recognised) and drags on the list; buy buttons are never touched.
+        -> [rows] (see refinery.Collector.result), [] if the read didn't work, None if you took over."""
+        self.ptr.release()
+        self.target = None
+        try:
+            img, L, vis = self._frame(top)
+            if img is None or not (vis or snowtab.fight_button_seen(img, L)):
+                return []                            # the event's tab bar isn't showing: don't tap
+            for _ in range(4):                       # open the tab (a tap can get lost)
+                self.ptr.tap(*L.pt(*refinery.REFINERY_TAB))
+                time.sleep(1.2)
+                img, L, vis = self._frame(top)
+                if img is not None and not vis and refinery.on_refinery_tab(img, L):
+                    break
+                if img is None or not (vis or snowtab.fight_button_seen(img, L)):
+                    return []
+            else:
+                return []
+            prev = None
+            for _ in range(10):                      # all the way up: drag down until the list stops moving
+                if self.took_over():
+                    return None
+                self.drag(top, L, 420, 820)
+                time.sleep(0.8)
+                img, L, vis = self._frame(top)
+                if img is None:
+                    return []
+                sig = refinery.list_sig(img, L)
+                if prev is not None and refinery.sig_diff(sig, prev) < 1.0:
+                    break
+                prev = sig
+            col, last, stuck = refinery.Collector(), None, 0
+            time.sleep(0.6)                          # let the list settle after bouncing off the top
+            for _ in range(40):
+                if self.took_over():
+                    return None
+                img, L, vis = self._frame(top)
+                if img is None or vis:
+                    return []
+                sig = refinery.list_sig(img, L)
+                if last is not None and refinery.sig_diff(sig, last) < 1.0:
+                    if refinery.at_bottom(refinery.thumb(img, L)):
+                        break                        # it didn't move and the scrollbar is at the end: done
+                    stuck += 1                       # a drag got lost: drag again
+                    if stuck > 3:
+                        return []
+                else:
+                    stuck = 0
+                    last = sig
+                    if not col.add(img, L, self.G):
+                        return []
+                self.drag(top, L, 820, 620)              # short steps: every row is read on ~3 screens
+                time.sleep(1.0)
+            return col.result() or []
+        finally:
+            if not self.clicks.touching():
+                if not self.back_to_fight(top):
+                    self.emit("needs_you", "I couldn't switch the event back to its Fight view after reading "
+                                           "the Refinery tab - please switch back.")
+
     def read_snow_tab(self, top):
         """Switch to the Snowflakes tab, scroll the list to the very top, read the upgrade
         levels, scroll to Bonus Snowfall, read it, and switch back to Fight.
@@ -1557,6 +1644,8 @@ class App:
         self.read_btn = ttk.Button(self.notice, text="Read stats now", command=self.read_stats_now)
         self.read_btn.pack(side="right", pady=4)
         ttk.Button(self.notice, text="Read snowflake upgrades", command=self.read_snow_now).pack(
+            side="right", padx=(0, 4), pady=4)
+        ttk.Button(self.notice, text="Read refinery upgrades", command=self.read_refinery_now).pack(
             side="right", padx=(0, 4), pady=4)
         ttk.Button(self.notice, text="Mark a change…", command=self.mark_change).pack(side="right", padx=(0, 4), pady=4)
         self.notice_lbl = tk.Label(self.notice, text="No warnings", bg=CARD, fg=MUTED, anchor="w", justify="left",
@@ -3016,6 +3105,49 @@ class App:
         self.engine.snow_next_try = 0
         self.log("Will read your snowflake upgrades in a moment.")
 
+    def read_refinery_now(self):
+        """Only the Refinery tab's upgrades (switches to that tab, reads, switches back to Fight)."""
+        self.engine.refinery_due = True
+        self.engine.refinery_tries = 0
+        self.engine.refinery_next_try = 0
+        self.log("Will read your refinery upgrades in a moment.")
+
+    REFINERY_CSV = os.path.join(tracker.DATA, "refinery.csv")
+    REFINERY_FIELDS = ["time", "run_id", "section", "upgrade", "level", "max_level", "effect", "build_id"]
+
+    def on_refinery(self, rows):
+        """A record only: written to data/refinery.csv and logged. Nothing else uses these levels."""
+        old = tracker.load(self.REFINERY_CSV) if os.path.exists(self.REFINERY_CSV) else []
+        last_t = old[-1]["time"] if old else None
+        before = {(r["section"], r["upgrade"]): r for r in old if r["time"] == last_t}
+        now = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}"
+        rid = str(self.tracker.run_id or "")
+        bid = str(self.cur_build["build_id"]) if self.cur_build else ""
+        changes = []
+        for r in rows:
+            k = (r["section"], r["name"])
+            o = before.get(k)
+            short = r["section"].replace(" Bar Upgrades", "").replace(" Upgrades", "")
+            if o is None:
+                if before:
+                    changes.append(f"new: {r['name']} ({short}) {r['level']}/{r['max']}")
+            elif str(o["level"]) != str(r["level"]) or str(o["max_level"]) != str(r["max"]):
+                changes.append(f"{r['name']} ({short}) {o['level']}/{o['max_level']} -> {r['level']}/{r['max']}")
+        for r in rows:
+            tracker._append(self.REFINERY_CSV, self.REFINERY_FIELDS,
+                            {"time": now, "run_id": rid, "section": r["section"], "upgrade": r["name"],
+                             "level": r["level"], "max_level": r["max"], "effect": r["effect"], "build_id": bid})
+        mult, deb = refinery.totals(rows)
+        tot = f"Max Health x{mult:.2f} ({(mult - 1) * 100:+.0f}%)"
+        if deb:
+            tot += "; enemy " + ", ".join(f"{k} {v:+g}" for k, v in deb.items())
+        if not before:
+            self.log(f"Refinery upgrades recorded ({len(rows)} rows) - first read. Totals from it: {tot}.")
+        elif not changes:
+            self.log(f"Refinery upgrades checked - unchanged. Totals: {tot}.")
+        else:
+            self.log("Refinery upgrades changed: " + "; ".join(changes) + f". Totals: {tot}.")
+
     @staticmethod
     def build_diff(old, new):
         if not old:
@@ -3666,6 +3798,10 @@ class App:
                 self.log("Couldn't read the pet levels at the bottom of the Snowflakes tab this time.", "warn")
         elif kind == "pets_panel":
             self.on_pets_panel(ev[1])
+        elif kind == "refinery":
+            self.on_refinery(ev[1])
+        elif kind == "refinery_failed":
+            self.log("Couldn't read the Refinery tab after 3 tries - press Read refinery upgrades to try again.", "warn")
         elif kind == "snow_failed":
             self.log("Couldn't read the Snowflakes tab after 3 tries - press Read snowflake upgrades to try again.", "warn")
         elif kind == "stats_failed":
