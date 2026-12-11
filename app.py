@@ -2087,10 +2087,16 @@ class App:
                     command=self.alert_changed).pack(side="left", padx=6)
         self.alert_btn = ttk.Button(al, text="Set alert", command=self.toggle_alert)
         self.alert_btn.pack(side="left")
+        self.v_alert_keep = tk.BooleanVar(value=self.s.get("alert_keep", False))
+        ttk.Checkbutton(al, text="Keep it on", variable=self.v_alert_keep,
+                        command=self.alert_keep_changed).pack(side="left", padx=(10, 0))
         self.alert_lbl = tk.Label(al, text="", bg=CARD, fg=ACCENT, font=("Segoe UI", 10), anchor="w")
         self.alert_lbl.pack(side="left", padx=10, fill="x", expand=True)
         self.alert_wave = None                 # armed alert's wave
         self.alert_below = False               # a run has been below that wave since it was armed
+        self.alert_hits = []                   # times a kept alert went off (since it was set)
+        if self.s.get("alert_keep", False) and self.s.get("alert_armed", False):
+            self.root.after(500, self.toggle_alert)  # a kept alert survives a restart of the helper
         self.rt = runtime.Model([], [])
         self._live_wave, self._wave_began = None, None
         flt = ttk.Frame(tab)
@@ -2359,10 +2365,20 @@ class App:
             self.alert_wave = None
             self.toggle_alert()
 
+    def alert_keep_changed(self):
+        """Keep it on: the alert stays armed after going off and goes off again for every run that
+        reaches the wave. Off: it clears the next time it goes off (as before)."""
+        self.s["alert_keep"] = self.v_alert_keep.get()
+        self.s["alert_armed"] = self.alert_wave is not None and self.s["alert_keep"]
+        save_settings(self.s)
+        self.update_live()
+
     def toggle_alert(self):
         if self.alert_wave is not None:
             self.alert_wave = None
             self.alert_btn.configure(text="Set alert")
+            self.s["alert_armed"] = False
+            save_settings(self.s)
             self.update_live()
             return
         try:
@@ -2370,9 +2386,12 @@ class App:
         except ValueError:
             return
         self.alert_wave = w
+        self.alert_hits = []
         cur = self.tracker.wave
         self.alert_below = cur is None or cur < w
         self.alert_btn.configure(text="Cancel alert")
+        self.s["alert_armed"] = bool(self.s.get("alert_keep", False))
+        save_settings(self.s)
         self.update_live()
 
     def check_alert(self):
@@ -2382,8 +2401,14 @@ class App:
         if cur < w:
             self.alert_below = True
         elif self.alert_below:
-            self.alert_wave = None
-            self.alert_btn.configure(text="Set alert")
+            if self.v_alert_keep.get():         # kept: wait for the next run to come up from below
+                self.alert_below = False
+                self.alert_hits.append(time.time())
+            else:
+                self.alert_wave = None
+                self.alert_btn.configure(text="Set alert")
+                self.s["alert_armed"] = False
+                save_settings(self.s)
             self.chime("wave_alert", f"Run #{self.tracker.run_id} reached wave {cur} (alert for wave {w})")
             self.notify("wave_alert", f"Run reached wave {cur}", f"Run #{self.tracker.run_id} hit your wave {w} alert.")
             self.alert_lbl.configure(text=f"✔ reached wave {w} at {datetime.datetime.now():%H:%M}")
@@ -2481,7 +2506,12 @@ class App:
         if self.alert_wave is not None:
             eta, this_run = self.eta_text(self.alert_wave, now)
             who = "this run" if this_run else "next run"
-            self.alert_lbl.configure(text=f"{who}: {eta.replace('in ', '')}" if eta else "armed")
+            text = f"{who}: {eta.replace('in ', '')}" if eta else "armed"
+            if self.alert_hits:                 # a kept alert that has gone off already
+                n = len(self.alert_hits)
+                text = (f"✔ {datetime.datetime.fromtimestamp(self.alert_hits[-1]):%H:%M}"
+                        + (f" ({n}×)" if n > 1 else "") + " · " + text)
+            self.alert_lbl.configure(text=text)
         elif not self.alert_lbl.cget("text").startswith("✔"):
             self.alert_lbl.configure(text="")
 
