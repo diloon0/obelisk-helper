@@ -243,8 +243,7 @@ class Engine(threading.Thread):
         ec.DRY = self.dry_run
         self.clicks.top = top
         self.touching = self.clicks.touching()          # you clicked the game in the last few seconds
-        if self.do_chores(now, top, img, L, visible):
-            return
+        # a spotted floor first: lootbugs, the freebie and the barrage can wait a few seconds
         if self.bomb_pending and not self.touching:
             waited = now - self.bomb_pending
             self.bomb_pending = 0.0
@@ -260,6 +259,8 @@ class Engine(threading.Thread):
                 if not getattr(self, "bomb_followups", 0) and self.s.get("farm_contracts", False):  # not follow-ups
                     self.farm_contracts(top)
                 return
+        if self.do_chores(now, top, img, L, visible):
+            return
         if self.step_pending and now >= self.step_pending and not self.touching:
             waited = now - self.step_pending
             self.step_pending = 0.0
@@ -367,7 +368,7 @@ class Engine(threading.Thread):
 
         # floors are watched for the chime *or* the bomber: switching the chime off mustn't stop the bomber
         if ((self.s.get("rainbow_ping", True) or self.s.get("bomber_on", False))
-                and now - getattr(self, "last_floor", 0) > 0.4):
+                and now - getattr(self, "last_floor", 0) > 0.18):
             self.last_floor = now
             self.floor_check(img)
         if now - self.last_slow > 1.0:
@@ -618,7 +619,7 @@ class Engine(threading.Thread):
         if img is None:
             return
         fired = []
-        for key in seq:
+        for i, key in enumerate(seq):
             if self.took_over():
                 return
             if key == "basic_all":                          # every Basic Bomb at once
@@ -650,14 +651,32 @@ class Engine(threading.Thread):
             if not pt:
                 self.bomber_stuck(f"Floor bomber: no Fire button showing for the {name} - skipped it.")
                 continue
-            self.ptr.tap(*pt, hold=0.15)
+            self.ptr.tap(*pt, hold=0.1)
             fired.append(name)
-            time.sleep(0.4)
+            if i == len(seq) - 1:
+                break                                  # nothing follows: no need to wait
+            time.sleep(0.15)
             img, L, _ = self._frame(top)
             if img is None:
                 break
         if fired:
             self.log("Floor bomber fired: " + ", then ".join(fired) + ".")
+        self.preselect(top)
+
+    def preselect(self, top):
+        """Select the floor bomber's first bomb now (one tap, only while the bomb menu is open), so
+        the next floor goes straight to Fire. Selecting never fires anything."""
+        seq = self.s.get("bomb_seq", ["transmuter", "plenty"])
+        key = seq[0] if seq else None
+        if not self.s.get("bomber_on", False) or key not in bombs.BOMBS or self.took_over():
+            return
+        time.sleep(0.15)                               # let the Fire press land first
+        img, L, _ = self._frame(top)
+        if img is None or not bombs.menu_open(img, L) or bombs.selected(img, L, key):
+            return
+        p = bombs.bomb_tap_point(img, L, key)
+        if p:
+            self.ptr.tap(*p, hold=0.15)
 
     def farm_contracts(self, top):
         """After bombing a floor: tap the Contracts menu shortcut, its up-arrow button once, then
@@ -732,8 +751,8 @@ class Engine(threading.Thread):
             if not p:
                 break
             self.ptr.tap(*p, hold=0.15)
-            for _ in range(10):
-                time.sleep(0.15)
+            for _ in range(18):                        # ~1.5 s, checked often
+                time.sleep(0.08)
                 img, L, _ = self._frame(top)
                 if img is None:
                     return None, None, False
@@ -853,6 +872,7 @@ class Engine(threading.Thread):
         self.barrage_last = time.time()
         self.log("Fire all bombs: done - " + (", ".join(done) if done else "nothing fired")
                  + (f" (none left: {', '.join(empty)})" if empty else "") + ".")
+        self.preselect(top)
 
     FLOOR_BTN_AREA = (790, 480, 862, 650)    # the mine's floor arrows (double, up, down, Auto)
     STEP_DELAY = 2.5                         # s after the bombed floor clears before tapping the arrow
@@ -1393,9 +1413,12 @@ class Engine(threading.Thread):
         mass = 100 * (frac.sum() - frac.max())
         return round(float(mass), 2), int((frac > rp.BIN_MIN_FRACTION).sum())
 
+    FLOOR_HITS = 4       # sightings in a row (~0.2 s apart) before a floor counts
+    FLOOR_MISSES = 5     # misses in a row (~1 s) before the floor counts as gone
+
     def floor_check(self, img):
-        """Rainbow floors (the PIL-based Rainbow Ping code). Runs every 0.4 s - three hits in a row
-        (about a second) to be sure - so the bomber can start soon after a floor appears."""
+        """Rainbow floors (the PIL-based Rainbow Ping code). Runs every ~0.2 s - FLOOR_HITS hits in a
+        row (~0.6 s) to be sure - so the bomber can start soon after a floor appears."""
         now = time.time()
         size = (img.shape[1], img.shape[0])
         cached = getattr(self, "_floor_cv", None)       # finding the game area is slow: reuse it for 10 s
@@ -1415,7 +1438,7 @@ class Engine(threading.Thread):
         # after a fixed cooldown: floors often follow each other within 45 s, and the next one should
         # be spotted - and bombed - straight away. Each floor still chimes once.
         self.rb_misses = 0 if hit else getattr(self, "rb_misses", 0) + 1
-        if self.rb_misses >= 3:
+        if self.rb_misses >= self.FLOOR_MISSES:
             self.rb_armed, self.bomb_followups, self.floor_warned = True, 0, False
             if self.floor_bombed:                       # the floor we bombed is gone
                 self.floor_bombed = False
@@ -1424,7 +1447,7 @@ class Engine(threading.Thread):
                     self.step_pending = time.time() + self.STEP_DELAY
         now = time.time()
         bomber = self.s.get("bomber_on", False)
-        if self.rb_streak >= 3 and getattr(self, "rb_armed", True) and now - self.rb_last_alert > 5:
+        if self.rb_streak >= self.FLOOR_HITS and getattr(self, "rb_armed", True) and now - self.rb_last_alert > 5:
             self.rb_last_alert, self.rb_armed = now, False
             if bomber:
                 self.bomb_pending = now
@@ -1438,7 +1461,7 @@ class Engine(threading.Thread):
                 os.makedirs(HITS, exist_ok=True)
                 pil.save(path)
             threading.Thread(target=save, daemon=True).start()
-        elif self.rb_streak >= 3 and bomber and not self.bomb_pending:
+        elif self.rb_streak >= self.FLOOR_HITS and bomber and not self.bomb_pending:
             # The same floor is still here after bombing (tough rocks survived): follow up
             wait = float(self.s.get("bomb_followup_s", 12))
             if now - max(self.rb_last_alert, getattr(self, "bomb_last", 0)) < wait:
