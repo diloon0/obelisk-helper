@@ -3868,7 +3868,8 @@ def set_icon(root):
 def start_crash_watch(app):
     """The window has frozen ("not responding") without leaving any clue, because pythonw has nowhere
     to print. This records what every thread was doing when it happens:
-    - the window hasn't updated for 30 s (and again at 90 s): a Python stack dump to errors.log;
+    - the window hasn't updated for 10 s (and again at 60 s): Python and native (Windows/Tk-level)
+      stacks of every thread to errors.log - early, so there's a record even if the window gets closed;
     - something holds Python itself stuck for 2 min, or a hard crash: faulthandler to crash_trace.log."""
     import faulthandler, traceback
     try:
@@ -3877,11 +3878,27 @@ def start_crash_watch(app):
     except Exception:
         app._crash_f = None
 
+    try:   # looked up now: Tk calls from the watch thread would wait on the frozen window thread
+        helper_hwnd = u.GetAncestor(app.root.winfo_id(), 2)
+    except Exception:
+        helper_hwnd = 0
+
     def dump(why):
         names = {t.ident: t.name for t in threading.enumerate()}
         out = [f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] {why} What each thread was doing:\n"]
         for tid, fr in sys._current_frames().items():
             out.append(f"--- thread {names.get(tid, tid)}\n" + "".join(traceback.format_stack(fr)))
+        try:   # where a thread is stuck below Python (a Windows or Tk call): see hangdump.py
+            import hangdump
+            out.append(hangdump.native_stacks({t.native_id: t.name for t in threading.enumerate()}) + "\n")
+        except Exception as e:
+            out.append(f"(native stacks unavailable: {e})\n")
+        try:
+            top = app.engine.ptr.top
+            out.append(f"game window hung: {bool(top and u.IsHungAppWindow(top))}; "
+                       f"helper window hung: {bool(u.IsHungAppWindow(helper_hwnd))}\n")
+        except Exception:
+            pass
         with open(os.path.join(HERE, "errors.log"), "a", encoding="utf-8") as f:
             f.write("".join(out) + "\n")
 
@@ -3890,17 +3907,17 @@ def start_crash_watch(app):
         while True:
             if app._crash_f:   # fires only if this thread itself can't run for 2 min
                 faulthandler.dump_traceback_later(120, file=app._crash_f)
-            time.sleep(5)
+            time.sleep(2)
             now = time.time()
             slept = now - last_tick > 20            # the PC was asleep: not a freeze
             last_tick = now
             lp = getattr(app, "_last_poll", now)
             gap = now - lp
-            if slept or gap < 30:
+            if slept or gap < 10:
                 continue
             if stall != lp:
                 stall, dumps = lp, 0
-            if (dumps == 0 and gap >= 30) or (dumps == 1 and gap >= 90):
+            if (dumps == 0 and gap >= 10) or (dumps == 1 and gap >= 60):
                 dumps += 1
                 try:
                     dump(f"The window hasn't updated for {gap:.0f} s.")
