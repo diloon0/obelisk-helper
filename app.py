@@ -1467,8 +1467,9 @@ class Engine(threading.Thread):
         if True:
             unknown = []
             read = rb.read_bar(img, L, self.T, unknown=unknown)
-            # accept only a reading that covers most of the bar, fully read, seen twice in a row
-            if (read and all(v is not None for _, v in read)
+            # accept a reading that covers most of the bar with at most 2 numbers unread (a digit at the
+            # edge of matching, or a snowflake drifting over one, mustn't hold up all the others)
+            if (read and sum(v is None for _, v in read) <= 2
                     and len({k for k, _ in read}) == len(read)       # one icon taken for another: not trusted
                     and len(read) >= 0.8 * self.max_seen):
                 x0, y0, x1, y1 = L.box((1050, 155, 1490, 203))
@@ -1480,7 +1481,12 @@ class Engine(threading.Thread):
                 if len(self.bar_reads) >= 3:
                     # each value is the middle of the last 3-5 readings (~1 s apart): a digit
                     # misread for a moment (a drifting snowflake over the bar...) never gets through
-                    med = {k: sorted(r[k] for r in self.bar_reads)[len(self.bar_reads) // 2] for k in snap}
+                    # a resource needs 3+ good reads among them; one that doesn't is left out this time
+                    med = {}
+                    for k in snap:
+                        vs = sorted(r[k] for r in self.bar_reads if r.get(k) is not None)
+                        if len(vs) >= 3:
+                            med[k] = vs[len(vs) // 2]
                     self.max_seen = max(self.max_seen, len(read))
                     self.emit("resources", med, time.time())
             # a new resource icon is learned only after it's been seen 5 reads in a row
