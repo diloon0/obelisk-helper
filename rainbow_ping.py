@@ -72,10 +72,14 @@ def find_window():
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
     def cb(h, _):
-        n = u.GetWindowTextLengthW(h)
-        b = ctypes.create_unicode_buffer(n + 1)
-        u.GetWindowTextW(h, b, n + 1)
-        if WINDOW_TITLE in b.value and u.IsWindowVisible(h):
+        # InternalGetWindowText reads the title without sending the window a message:
+        # GetWindowTextLength/GetWindowText wait for a reply, so one hung window (or this
+        # helper's own busy window) froze the helper for good (Dec 11: stuck here 90+ s).
+        if not u.IsWindowVisible(h):
+            return True
+        b = ctypes.create_unicode_buffer(512)
+        u.InternalGetWindowText(h, b, 512)
+        if WINDOW_TITLE in b.value:
             found.append(h)
         return True
     u.EnumWindows(cb, 0)
