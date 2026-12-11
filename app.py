@@ -2154,7 +2154,7 @@ class App:
     def chart_span(self):
         top = max([int(r["end_wave"]) for r in self.runs_rows] + [int(w["wave"]) for w in self.wave_rows]
                   + [self.tracker.best or 0, 20])
-        return min(100, top + 1)
+        return min(400, top + 1)          # was capped at 100: runs now go past it
 
     def redraw_runs(self):
         if not hasattr(self, "charts"):
@@ -2253,9 +2253,10 @@ class App:
             y = T + (H - T - B) * (1 - frac)
             c.create_line(L, y, W - R, y, fill="#3a3d47")
             c.create_text(L - 4, y, text=fmt(top * frac), anchor="e", fill=MUTED, font=("Segoe UI", 8))
+        step = next(k for k in (5, 10, 20, 50, 100) if k * pw >= 24)    # wave labels mustn't overlap
         for w in range(1, N + 1):
             x0 = L + (w - 1) * pw
-            if w == 1 or w % 5 == 0:
+            if w == 1 or w % step == 0:
                 c.create_text(x0 + pw / 2, H - B + 10, text=str(w), fill=MUTED, font=("Segoe UI", 8))
             v = vals.get(w)
             if v:

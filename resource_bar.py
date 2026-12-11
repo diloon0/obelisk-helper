@@ -46,6 +46,10 @@ def _pieces(bgr, L):
     for i in range(1, n):
         x, y, w, h, a = (int(v) for v in st[i])
         if a < 12 * L.s ** 2 or h < 6 * L.s:
+            if 2 * L.s <= w <= 4.5 * L.s and 2 * L.s <= h <= 4.5 * L.s and a >= 3 * L.s ** 2:
+                # maybe a decimal point ("1.56m"): only used if it sits between two digits (see _split_dot)
+                if float(cv2.cvtColor(reg[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)[..., 1].mean()) < 60:
+                    out.append({"kind": "dot", "x": x, "y": y, "w": w, "h": h, "cy": y + h / 2, "lab": i})
             continue
         sat = float(hsv[..., 1][lab == i].mean())
         if sat > 60 and h < 12 * L.s:
@@ -133,7 +137,16 @@ def _cells(m, lab, run, s, T=None):
                 if best is None or cost < best[0]:
                     best = (cost, l, r)
             out.extend(best[1:]); continue
-        for j in range(k):   # 3+ touching digits: equal split
+        if k == 3:           # 3 touching ("56m"): the two cuts that best match known characters
+            t = w / 3; best = None
+            for c1 in range(max(3, int(t) - 3), int(t) + 4):
+                for c2 in range(max(c1 + 3, int(2 * t) - 3), min(w - 3, int(2 * t) + 4)):
+                    cs = [cell(p, x, x + c1), cell(p, x + c1, x + c2), cell(p, x + c2, x + w)]
+                    cost = sum(_best_digit(c, T)[1] for c in cs)
+                    if best is None or cost < best[0]:
+                        best = (cost, cs)
+            out.extend(best[1]); continue
+        for j in range(k):   # 4+ touching digits: equal split
             out.append(cell(p, x + int(round(j * w / k)), x + int(round((j + 1) * w / k))))
     return out
 
@@ -170,6 +183,22 @@ def _read_run(img, T):
             s.append(d); errs.append(e)
         x = a
     return "".join(reversed(s)), (float(np.mean(errs)) if errs else 1.0)
+
+
+def _split_dot(run, s):
+    """-> (text pieces, digits before the decimal point or None). A dot counts only when it sits on
+    the number's baseline between two of its digits; anything else (a drifting speck) is ignored."""
+    text = [p for p in run if p["kind"] != "dot"]
+    dots = [p for p in run if p["kind"] == "dot"]
+    if not text or len(dots) != 1:
+        return text, None
+    d = dots[0]
+    bottom = max(p["y"] + p["h"] for p in text)
+    if not (min(p["x"] for p in text) < d["x"] < max(p["x"] for p in text)
+            and abs(d["y"] + d["h"] - bottom) <= 3 * s):
+        return text, None
+    before = sum(max(1, int(round(p["w"] / (REF_PITCH * s)))) for p in text if p["x"] < d["x"])
+    return text, before
 
 
 def _norm_icon(reg, p):
@@ -269,12 +298,13 @@ def read_bar(bgr, L, T, learn_new=False, unknown=None):
             key = new_icon_key(T)
             T.save_icon(key, ic)
         val = None
+        run, dot = _split_dot(run, L.s)
         if run and T.digits:
             ds, worst = [], 0.0
             for c in _cells(m, lab, run, L.s, D):
                 d, e = _best_digit(c, D)
                 ds.append(d); worst = max(worst, e)
-            val = _value(ds) if ds and worst < DIGIT_MAX_ERR else None
+            val = _value(ds, dot) if ds and worst < DIGIT_MAX_ERR else None
         base = key.split("~")[0]             # "ice~small": the same resource drawn smaller (a crowded bar)
         out.append((ALIASES.get(base, base), val))
     return out
@@ -283,15 +313,19 @@ def read_bar(bgr, L, T, learn_new=False, unknown=None):
 SUFFIX = {"k": 1_000, "m": 1_000_000, "b": 1_000_000_000}
 
 
-def _value(ds):
-    """Digits as read -> number. Big counts show shortened ("293k"): the letter may only come last,
-    and the number is then rounded to the shown precision."""
+def _value(ds, dot=None):
+    """Digits as read -> number. Big counts show shortened ("293k", "1.56m"): the letter may only
+    come last, a decimal point only with a letter, and the number is rounded to the shown precision."""
     s = "".join(ds)
     mult = 1
     if s and s[-1] in SUFFIX:
         mult, s = SUFFIX[s[-1]], s[:-1]
     if not s.isdigit():
         return None
+    if dot is not None:
+        if mult == 1 or not 0 < dot < len(s):
+            return None
+        return int(round(float(s[:dot] + "." + s[dot:]) * mult))
     return int(s) * mult
 
 
@@ -312,6 +346,8 @@ def build_templates(samples, L_for):
         reg, m, lab, pairs = _pairs(bgr, L)
         assert len(pairs) == len(values), (len(pairs), values)
         for (icon, run), v, k in zip(pairs, values, keys):
+            run, _ = _split_dot(run, L.s)
+            v = str(v).replace(".", "")
             cells = _cells(m, lab, run, L.s)          # joined digits come back as None
             assert len(cells) == len(str(v)), (k, v, len(cells))
             for c, ch in zip(cells, str(v)):
