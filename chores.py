@@ -184,7 +184,11 @@ def lootbug(img, L):
     """Centre of a lootbug in the mine, or None. Only the bug's solid middle (shell, face and the
     present it carries) is matched: the wings are see-through and floors behind them change.
     Variants: lootbug~santa (the Christmas one with a sack) and lootbug~santatop (just its hat, face
-    and body, masked to the bug's own pixels - still found when a notice covers its lower half)."""
+    and body, masked to the bug's own pixels - still found when a notice covers its lower half), and
+    lootbug~top (the ordinary bug's shell, eyes and the top of its present: "You found the ... Card!"
+    popups stack up right under where bugs sit and hide their lower half, so overnight bugs piled up
+    unseen - the full template scored ~0.6 there, this one 0.89-0.96; on ~11,600 saved frames it
+    matched nothing the full template didn't, except one such half-hidden bug)."""
     return _centre(img, L, "lootbug", MINE_AREA, 0.85)
 
 
