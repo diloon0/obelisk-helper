@@ -1117,8 +1117,7 @@ class Engine(threading.Thread):
         """Switch to the Snowflakes tab, scroll the list to the very top, read the upgrade
         levels, scroll to Bonus Snowfall, read it, and switch back to Fight.
         -> {pattern row: level} (rows 0-5 and 7) or None.
-        Then scrolls to the bottom, where the Event Buddies panels show the pets' levels:
-        self.pet_panel = [Jingle Bug, Coal Sprite] if two reads agreed, else None."""
+        The pets are maxed, so their panels at the bottom are no longer read (self.pet_panel = None)."""
         self.ptr.release()
         self.target = None
         self.pet_panel = None
@@ -1160,28 +1159,8 @@ class Engine(threading.Thread):
                 if got and 7 in got:
                     reads.append({7: got[7]})
                 time.sleep(0.3)
-            # on to the bottom: the Event Buddies panels (pet levels, "Lv N/20")
-            # (it's a long list: keep dragging until the panels show, or the list stops moving)
-            pet_reads, prev, still = [], None, 0
-            for _ in range(15):
-                time.sleep(0.4)
-                self.drag(top, L, 820, 420)
-                time.sleep(0.9)
-                img, L, vis = self._frame(top)
-                if img is None:
-                    continue
-                got = pets.read_panel_levels(img, L, self.G)
-                if got:
-                    pet_reads.append(got)
-                    if pet_reads.count(got) >= 2:
-                        self.pet_panel = got
-                        break
-                    continue
-                sig = [(round(y), a, b) for y, a, b in snowtab.read_boxes(img, L, self.G)]
-                still = still + 1 if sig and sig == prev else 0
-                prev = sig
-                if still >= 2 and not pet_reads:    # at the bottom and still no panels: give up
-                    break
+            # (the pets' levels used to be read here too, from the Event Buddies panels at the
+            # bottom of the list; both pets are at their maximum level now, so that's skipped)
             out = {}
             for row in list(range(6)) + [7]:
                 vals = [r[row] for r in reads if row in r]
@@ -2108,6 +2087,14 @@ class App:
         self.hp_cb.bind("<<ComboboxSelected>>", lambda e: self.redraw_runs())
         self.hp_tint = []                    # per dropdown row: True = a build with more than 10 runs
         self.hp_cb.configure(postcommand=lambda: self.hp_cb.after_idle(self.tint_run_list))
+        # hide the early waves on the charts (they stop being interesting as builds get stronger)
+        ttk.Label(flt, text="Hide waves below", background=BG).pack(side="left", padx=(14, 0))
+        self.v_wave_from = tk.StringVar(value=str(self.s.get("runs_from_wave", 1)))
+        sp = ttk.Spinbox(flt, from_=1, to=400, increment=5, width=5, textvariable=self.v_wave_from,
+                         command=self.wave_from_changed)
+        sp.pack(side="left", padx=6)
+        sp.bind("<Return>", lambda e: self.wave_from_changed())
+        sp.bind("<FocusOut>", lambda e: self.wave_from_changed())
         self.run_sum = ttk.Label(tab, text="", foreground=MUTED, background=BG)
         self.run_sum.pack(anchor="w", pady=(6, 0))
         # hovering a chart shows that wave's details here (above the charts, so it's never cut off)
@@ -2180,6 +2167,22 @@ class App:
         hp_avg = {w: sum(v) / len(v) for w, v in hp.items()}
         return runs, ends, ends_pct, hp, hp_avg
 
+    def wave_from_changed(self):
+        """'Hide waves below': saved, so it survives a restart."""
+        try:
+            w = max(1, int(self.v_wave_from.get()))
+        except ValueError:
+            return
+        if w != self.s.get("runs_from_wave", 1):
+            self.s["runs_from_wave"] = w
+            save_settings(self.s)
+        self.redraw_runs()
+
+    def chart_from(self, N):
+        """First wave drawn on the charts: the 'Hide waves below' setting, but always leaving
+        at least 10 waves on show."""
+        return max(1, min(int(self.s.get("runs_from_wave", 1)), N - 9))
+
     def chart_span(self):
         top = max([int(r["end_wave"]) for r in self.runs_rows] + [int(w["wave"]) for w in self.wave_rows]
                   + [self.tracker.best or 0, 20])
@@ -2218,17 +2221,17 @@ class App:
         mine = self.live_waves()
         c = self.charts["health"]
         if hasattr(c, "_geom"):
-            L, pw, _ = c._geom
+            L, pw, _, lo = c._geom
             H, T, B = int(c["height"]), 10, 20
             for wv, pct in mine.items():
-                if wv <= N:
-                    x, y = L + (wv - 0.5) * pw, T + (H - T - B) * (1 - min(pct, 100) / 100)
+                if lo <= wv <= N:
+                    x, y = L + (wv - lo + 0.5) * pw, T + (H - T - B) * (1 - min(pct, 100) / 100)
                     c.create_oval(x - 3, y - 3, x + 3, y + 3, fill="white", outline=CARD)
         cur = self.tracker.wave
         for ce in (self.charts["ends"], self.charts["health"]):
-            if cur and hasattr(ce, "_geom") and cur <= N:    # where this run is now
-                L, pw, _ = ce._geom
-                x = L + (cur - 0.5) * pw
+            if cur and hasattr(ce, "_geom") and ce._geom[3] <= cur <= N:    # where this run is now
+                L, pw, _, lo = ce._geom
+                x = L + (cur - lo + 0.5) * pw
                 ce.create_line(x, 6, x, int(ce["height"]) - 20, fill="white", dash=(3, 2))
                 ce.create_text(x + 4, 8, text="now", anchor="w", fill="white", font=("Segoe UI", 8))
 
@@ -2276,16 +2279,18 @@ class App:
         c.delete("all")
         W, H = max(c.winfo_width(), 300), int(c["height"])
         L, R, T, B = 34, 8, 10, 20
-        pw = (W - L - R) / N
+        lo = self.chart_from(N)
+        vals = {w: v for w, v in vals.items() if w >= lo}     # hidden early waves don't set the scale
+        pw = (W - L - R) / (N - lo + 1)
         top = ymax or max([10.0] + [v * 1.15 for v in vals.values()])
         for frac in (0, 0.5, 1):
             y = T + (H - T - B) * (1 - frac)
             c.create_line(L, y, W - R, y, fill="#3a3d47")
             c.create_text(L - 4, y, text=fmt(top * frac), anchor="e", fill=MUTED, font=("Segoe UI", 8))
         step = next(k for k in (5, 10, 20, 50, 100) if k * pw >= 24)    # wave labels mustn't overlap
-        for w in range(1, N + 1):
-            x0 = L + (w - 1) * pw
-            if w == 1 or w % step == 0:
+        for w in range(lo, N + 1):
+            x0 = L + (w - lo) * pw
+            if w == lo or w % step == 0:
                 c.create_text(x0 + pw / 2, H - B + 10, text=str(w), fill=MUTED, font=("Segoe UI", 8))
             v = vals.get(w)
             if v:
@@ -2293,15 +2298,15 @@ class App:
                 c.create_rectangle(x0 + max(1, pw * 0.15), y, x0 + pw - max(1, pw * 0.15), H - B, fill=color, width=0)
         if not vals:
             c.create_text(W / 2, H / 2 - 5, text="No data yet", fill=MUTED, font=("Segoe UI", 10))
-        c._geom = (L, pw, N)
+        c._geom = (L, pw, N, lo)
 
     def chart_hover(self, key, x):
         c = self.charts[key]
         if not hasattr(c, "_geom"):
             return
-        L, pw, N = c._geom
-        w = int((x - L) // pw) + 1
-        if not 1 <= w <= N:
+        L, pw, N, lo = c._geom
+        w = int((x - L) // pw) + lo
+        if not lo <= w <= N:
             self.hover_lbl.configure(text=""); return
         runs, ends, ends_pct, hp, hp_avg = self.run_stats()
         if key == "ends":
@@ -2319,8 +2324,8 @@ class App:
         c = self.charts[key]
         if not hasattr(c, "_geom"):
             return
-        L, pw, N = c._geom
-        w = int((x - L) // pw) + 1
+        L, pw, N, lo = c._geom
+        w = int((x - L) // pw) + lo
         if 2 <= w <= N:
             self.v_alert.set(str(w))
             self.alert_changed()
@@ -3855,8 +3860,6 @@ class App:
         elif kind == "snow_read":
             if ev[1] < 7:
                 self.log(f"Read {ev[1]} of 7 snowflake upgrade levels (the others were unclear and were left as they were).")
-            if not ev[2]:
-                self.log("Couldn't read the pet levels at the bottom of the Snowflakes tab this time.", "warn")
         elif kind == "pets_panel":
             self.on_pets_panel(ev[1])
         elif kind == "refinery":
