@@ -225,6 +225,7 @@ class Engine(threading.Thread):
         self.ptr.release()
 
     TICK_PERIOD = 0.16
+    FLAKE_SCAN = 0.3
 
     def tick(self, now):
         top, child = ec.find_windows()
@@ -1351,7 +1352,10 @@ class Engine(threading.Thread):
         self.set_status("Collecting" + (" in corruption mode" if corrupt else "") + (" (dry run)" if self.dry_run else ""))
         d = 22 * L.s
         all_ores = ec.find_ores(hsv, L, corrupt)
-        if self.s.get("collect_flakes", True):
+        # flakes: scanned every FLAKE_SCAN s, not every tick (a scan is ~65 ms of CPU, the biggest cost
+        # of collecting; flakes drift slowly, so a tap lands at most ~0.15 s later than before)
+        if self.s.get("collect_flakes", True) and now - getattr(self, "last_flake_scan", 0) >= self.FLAKE_SCAN:
+            self.last_flake_scan = now
             self.flake_ignore = [(p, t) for p, t in self.flake_ignore if t > now]
             self.flake_hist = [(p, t) for p, t in self.flake_hist if now - t < 3]
             flakes = [f for f in ec.find_flakes(hsv, L, corrupt)
