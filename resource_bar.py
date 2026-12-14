@@ -87,10 +87,29 @@ def _run_image(m, lab, run):
     return cv2.resize(sub, (w, H), interpolation=cv2.INTER_AREA)
 
 
+def _stacked(T):
+    """Every digit example in one array (built once, rebuilt only if the examples change), so a
+    cell is compared with all of them in a single numpy step instead of one Python loop per digit."""
+    key = tuple((d, t.shape) for d, t in T.digits.items())
+    st = getattr(T, "_stack", None)
+    if st is None or st[0] != key:
+        labels = list(T.digits)
+        arr = np.concatenate([T.digits[d] for d in labels])
+        starts = np.cumsum([0] + [len(T.digits[d]) for d in labels])[:-1]
+        st = T._stack = (key, labels, arr, starts, np.empty_like(arr))
+    return st
+
+
 def _best_digit(c, T):
     """Nearest neighbour over every stored example of every digit."""
-    return min(((d, float(np.abs(c - t).mean(axis=(1, 2)).min())) for d, t in T.digits.items()),
-               key=lambda z: z[1])
+    _, labels, arr, starts, buf = _stacked(T)
+    # one reused buffer, worked on in place: fresh temporaries the size of all the examples fell
+    # out of the CPU cache and made this 5x slower (only the engine thread reads the bar)
+    np.subtract(arr, np.asarray(c, dtype=arr.dtype), out=buf)
+    np.abs(buf, out=buf)
+    per = np.minimum.reduceat(buf.reshape(len(buf), -1).mean(axis=1), starts)
+    i = int(np.argmin(per))                  # (first of equals, as before)
+    return labels[i], float(per[i])
 
 
 def _cells(m, lab, run, s, T=None):
@@ -282,8 +301,14 @@ def read_bar(bgr, L, T, learn_new=False, unknown=None):
     # so they can't sway normal-mode reads (an 8 there looked like a corruption 0).
     corrupt = any(k and k.split("~")[0] in CORRUPT_ICONS and e <= ICON_MAX_ERR for _, _, _, k, e, _ in matched)
     if corrupt and T.cdigits:
-        D = type("D", (), {})()
-        D.digits = {d: np.concatenate([T.digits[d], T.cdigits[d]]) if d in T.cdigits else T.digits[d] for d in T.digits}
+        ck = (tuple((d, t.shape) for d, t in T.digits.items()), tuple((d, t.shape) for d, t in T.cdigits.items()))
+        D = getattr(T, "_corrupt_D", None)
+        if D is None or D._key != ck:             # built once, not on every read
+            D = type("D", (), {})()
+            D._key = ck
+            D.digits = {d: np.concatenate([T.digits[d], T.cdigits[d]]) if d in T.cdigits else T.digits[d]
+                        for d in T.digits}
+            T._corrupt_D = D
     else:
         D = T
     out = []

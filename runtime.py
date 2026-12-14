@@ -8,11 +8,25 @@ boon screen left open (the game pauses) or a gap in watching doesn't skew it.
 import datetime, statistics
 
 
+_T_CACHE = {}
+
+
 def _t(s):
+    """'2026-12-13 19:14:25' -> timestamp. Remembered: the Runs tab rebuilds its model from every
+    wave row (77,000+), and strptime on each of them every time was most of that tab's cost."""
     try:
-        return datetime.datetime.strptime(s, "%Y-%m-%d %H:%M:%S").timestamp()
+        return _T_CACHE[s]
+    except (KeyError, TypeError):
+        pass
+    try:
+        v = datetime.datetime.strptime(s, "%Y-%m-%d %H:%M:%S").timestamp()
     except (TypeError, ValueError):
-        return None
+        v = None
+    try:
+        _T_CACHE[s] = v
+    except TypeError:
+        pass
+    return v
 
 
 class Model:

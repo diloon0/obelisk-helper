@@ -116,6 +116,8 @@ def capture(h):
 
 def find_canvas(img):
     """Locate the game canvas by its mauve top bar. Returns (x0, y0, scale) or None."""
+    if hasattr(img, "crop"):                  # only the top rows are searched: don't convert the whole frame
+        img = img.crop((0, 0, img.width, min(250, img.height)))
     a = np.asarray(img).astype(np.int16)
     for y in range(0, min(250, a.shape[0])):
         row = a[y]

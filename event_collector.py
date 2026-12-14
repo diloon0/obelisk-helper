@@ -23,6 +23,9 @@ Usage
 import ctypes, ctypes.wintypes as wt, sys, time, os, datetime, threading
 import numpy as np
 import cv2
+# OpenCV splits each image operation over every CPU thread (32 here). On a frame this size that
+# cost ~78 ms of CPU for a 5 ms job, several times a second; 2 threads: ~17 ms of CPU, 9 ms wall.
+cv2.setNumThreads(2)
 
 # ---- layout, measured on a 1740x1080 window whose game canvas starts at (164, 63), 1524 px wide.
 # Everything is scaled from the canvas, which the game anchors at its top-left.
@@ -111,6 +114,9 @@ def find_windows():
     return tops[0], None
 
 
+_cap_local = threading.local()      # each thread reuses its own pixel buffer (a fresh 15 MB one cost ~5 ms)
+
+
 def capture(h):
     """BGR numpy image of the whole window, or None."""
     r = wt.RECT()
@@ -126,22 +132,43 @@ def capture(h):
         if not u.PrintWindow(h, mdc, 2):
             return None
         bi = BIH(biSize=ctypes.sizeof(BIH), biWidth=w, biHeight=-ht, biPlanes=1, biBitCount=32)
-        buf = ctypes.create_string_buffer(w * ht * 4)
+        buf = getattr(_cap_local, "buf", None)
+        if buf is None or len(buf) != w * ht * 4:
+            buf = _cap_local.buf = ctypes.create_string_buffer(w * ht * 4)
         g.GetDIBits(mdc, bmp, 0, ht, buf, ctypes.byref(bi), 0)
-        return np.frombuffer(buf, np.uint8).reshape(ht, w, 4)[..., :3].copy()
+        # BGRA -> BGR (a new array: the buffer is reused). cvtColor takes ~3 ms; numpy's [..., :3].copy()
+        # took ~34 ms of CPU, the biggest single cost of every tick.
+        return cv2.cvtColor(np.frombuffer(buf, np.uint8).reshape(ht, w, 4), cv2.COLOR_BGRA2BGR)
     finally:
         g.DeleteObject(bmp); g.DeleteDC(mdc); u.ReleaseDC(h, hdc)
 
 
+_canvas_y = [0]                 # row the top bar was on last time: checked first (it rarely moves)
+
+
 def find_canvas(bgr):
     """Game canvas by its mauve top bar -> (x0, y0, scale vs reference) or None."""
-    for y in range(0, min(250, bgr.shape[0])):
+    ys = range(0, min(250, bgr.shape[0]))
+    if _canvas_y[0] in ys:
+        y = _canvas_y[0]
+        if y == 0 or not _mauve(bgr[y - 1]).sum() > 0.4 * bgr.shape[1]:   # still the first such row
+            m = _mauve(bgr[y])
+            if m.sum() > 0.4 * bgr.shape[1]:
+                xs = np.where(m)[0]
+                return int(xs.min()), y, (xs.max() - xs.min() + 1) / REF_CW
+    for y in ys:
         row = bgr[y].astype(np.int16)
         m = (abs(row[:, 2] - 107) < 12) & (abs(row[:, 1] - 81) < 12) & (abs(row[:, 0] - 82) < 12)
         if m.sum() > 0.4 * bgr.shape[1]:
             xs = np.where(m)[0]
+            _canvas_y[0] = y
             return int(xs.min()), y, (xs.max() - xs.min() + 1) / REF_CW
     return None
+
+
+def _mauve(row):
+    row = row.astype(np.int16)
+    return (abs(row[:, 2] - 107) < 12) & (abs(row[:, 1] - 81) < 12) & (abs(row[:, 0] - 82) < 12)
 
 
 class Layout:

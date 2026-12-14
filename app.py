@@ -205,9 +205,12 @@ class Engine(threading.Thread):
     # ---------------------------------------------------------- main loop
     def run(self):
         key_was = False
+        last = 0.0
         while not self.stop_flag:
-            time.sleep(0.06)
-            now = time.time()
+            # one tick about every TICK_PERIOD s (at least a 0.06 s rest between ticks): the same pace
+            # as before ticks got faster, so the time saved is CPU saved rather than extra captures
+            time.sleep(max(0.06, self.TICK_PERIOD - (time.time() - last)))
+            now = last = time.time()
             key = bool(u.GetAsyncKeyState(0x77) & 0x8000)          # F8
             if key and not key_was and "--no-lock" not in sys.argv:
                 self.running = not self.running
@@ -220,6 +223,8 @@ class Engine(threading.Thread):
                 self.log(f"Error: {e!r}")
                 time.sleep(1)
         self.ptr.release()
+
+    TICK_PERIOD = 0.16
 
     def tick(self, now):
         top, child = ec.find_windows()
@@ -1696,6 +1701,7 @@ class App:
         self.ctl_tab = ctl
         stats_tab = ttk.Frame(nb, padding=(0, 8))
         nb.add(runs_tab, text="Runs")
+        self.runs_tab = runs_tab
         nb.add(stats_tab, text="Stats")
         up_tab = ttk.Frame(nb, padding=(0, 8))
         nb.add(up_tab, text="Upgrades")
@@ -1712,6 +1718,7 @@ class App:
         self._build_enemies(en_tab)
         nb.bind("<<NotebookTabChanged>>", lambda e: self.value_maybe_refresh())
         nb.bind("<<NotebookTabChanged>>", lambda e: self.enemies_refresh(), add="+")
+        nb.bind("<<NotebookTabChanged>>", lambda e: self.runs_shown(), add="+")
         if "--show-runs" in sys.argv:
             nb.select(runs_tab)
         if "--show-stats" in sys.argv:
@@ -2054,7 +2061,7 @@ class App:
             v.pack(fill="x")
             s = tk.Label(f, text="", bg=TILE, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
             s.pack(fill="x")
-            f.bind("<Configure>", lambda e, s=s: s.configure(wraplength=max(120, e.width - 20)), add="+")
+            f.bind("<Configure>", lambda e, s=s: self._cfg(s, wraplength=max(120, e.width - 20)), add="+")
             self.tiles[key] = (v, s)
         # wave alert
         al = tk.Frame(live, bg=CARD)
@@ -2111,7 +2118,7 @@ class App:
             ttk.Label(tab, text=title, style="Head.TLabel").pack(anchor="w", pady=(6, 4))
             c = tk.Canvas(tab, height=180, bg=CARD, highlightthickness=0)
             c.pack(fill="x")
-            c.bind("<Configure>", lambda e: self.redraw_runs())
+            c.bind("<Configure>", lambda e: self.chart_resized(e))
             c.bind("<Motion>", lambda e, k=key: self.chart_hover(k, e.x))
             c.bind("<Leave>", lambda e: self.hover_lbl.configure(
                 text="Point at a wave on a chart for its timing · click it to set the alert", fg=MUTED))
@@ -2188,9 +2195,41 @@ class App:
                   + [self.tracker.best or 0, 20])
         return min(400, top + 1)          # was capped at 100: runs now go past it
 
+    def _cfg(self, w, **kw):
+        """w.configure(**kw), skipped when nothing would change: setting a label to the text it
+        already shows still makes Tk lay the window out again (several times a second, that adds up)."""
+        kw = {k: v for k, v in kw.items() if str(w.cget(k)) != str(v)}   # (reading a value is cheap)
+        if kw:
+            w.configure(**kw)
+
+    def runs_visible(self):
+        try:
+            return self.nb.select() == str(self.runs_tab)
+        except (AttributeError, tk.TclError):
+            return True
+
+    def runs_shown(self):
+        if getattr(self, "_runs_dirty", False) and self.runs_visible():
+            self.redraw_runs()
+
+    def chart_resized(self, e):
+        """A chart changed size: redraw once it has settled (a drag-resize sends dozens of these),
+        and only if its width really changed."""
+        if getattr(e.widget, "_drawn_w", None) == e.width:
+            return
+        e.widget._drawn_w = e.width
+        if getattr(self, "_resize_job", None):
+            self.root.after_cancel(self._resize_job)
+        self._resize_job = self.root.after(120, self.redraw_runs)
+
     def redraw_runs(self):
         if not hasattr(self, "charts"):
             return
+        self._resize_job = None
+        if not self.runs_visible():           # drawn when the tab is next shown
+            self._runs_dirty = True
+            return
+        self._runs_dirty = False
         self.hp_cb.configure(values=["All runs"] + [self.build_label(b) for b in reversed(self.builds)])
         per = collections.Counter(str(r.get("build_id", "")) for r in self.runs_rows)
         self.hp_tint = [False] + [per[str(b["build_id"])] > 10 for b in reversed(self.builds)]
@@ -2203,8 +2242,16 @@ class App:
             self.run_sum.configure(text="No finished runs recorded yet")
         # timing model for the selected runs (waves they have too little data on come from all runs)
         sel_w = self.run_filter()[1]
-        self.rt_all = runtime.Model(self.wave_rows, self.runs_rows)
-        self.rt = runtime.Model(sel_w, runs, fallback=self.rt_all) if len(runs) < len(self.runs_rows) else self.rt_all
+        # (rebuilt only when a wave or run was added or the selection changed: a rebuild reads every row)
+        key_all = (len(self.wave_rows), len(self.runs_rows))
+        if getattr(self, "_rt_key", None) != key_all:
+            self.rt_all = runtime.Model(self.wave_rows, self.runs_rows)
+            self._rt_key, self._rt_sel_key = key_all, None
+        key_sel = key_all + (self.v_hpf.get(),)
+        if self._rt_sel_key != key_sel:
+            self.rt = (runtime.Model(sel_w, runs, fallback=self.rt_all) if len(runs) < len(self.runs_rows)
+                       else self.rt_all)
+            self._rt_sel_key = key_sel
         N = self.chart_span()
         self._bars(self.charts["ends"], ends_pct, N, "#7cc4ff", lambda v: f"{v:.0f}%")
         self._bars(self.charts["health"], hp_avg, N, GOOD, lambda v: f"{v:.0f}%", ymax=100)
@@ -2448,9 +2495,12 @@ class App:
 
     def draw_hpbar(self):
         c = self.run_hpbar
-        c.delete("all")
         W, H = max(c.winfo_width(), 100), int(c["height"])
         hp = self.tracker.health if self.tracker.wave is not None else None
+        if getattr(c, "_last", None) == (W, hp):
+            return
+        c._last = (W, hp)
+        c.delete("all")
         if not hp or not hp[1]:
             c.create_text(8, H / 2, text="Health –", anchor="w", fill=MUTED, font=("Segoe UI Semibold", 11))
             return
@@ -2472,42 +2522,42 @@ class App:
         T = self.tiles
         ct = self.ntracker
         if (tr.wave is None or tr.dead) and ct.wave is not None and now - getattr(self, "n_seen", 0) < 10:
-            self.run_wave.configure(text=f"Normal-mode wave {ct.wave}", fg=FG)
-            self.run_live.configure(text=f"Normal-mode run  ·  best wave {ct.best}  ·  "
+            self._cfg(self.run_wave, text=f"Normal-mode wave {ct.wave}", fg=FG)
+            self._cfg(self.run_live, text=f"Normal-mode run  ·  best wave {ct.best}  ·  "
                                          "added to the archive, not to your corruption data")
-            T["time"][0].configure(text="–"); T["time"][1].configure(text="")
-            T["end"][0].configure(text="–"); T["end"][1].configure(text="")
+            self._cfg(T["time"][0], text="–"); self._cfg(T["time"][1], text="")
+            self._cfg(T["end"][0], text="–"); self._cfg(T["end"][1], text="")
         elif tr.wave is None or tr.dead:
-            self.run_wave.configure(text="Wave –")
-            self.run_live.configure(text="Run over - waiting for the next one" if tr.dead
+            self._cfg(self.run_wave, text="Wave –")
+            self._cfg(self.run_live, text="Run over - waiting for the next one" if tr.dead
                                     else "Waiting for the event playfield…")
-            T["time"][0].configure(text="–"); T["time"][1].configure(text="")
-            T["end"][0].configure(text="–"); T["end"][1].configure(text="")
+            self._cfg(T["time"][0], text="–"); self._cfg(T["time"][1], text="")
+            self._cfg(T["end"][0], text="–"); self._cfg(T["end"][1], text="")
         else:
             cur = tr.wave
-            self.run_wave.configure(text=f"Wave {cur}", fg=GOOD if tr.best and cur >= tr.best else FG)
-            self.run_live.configure(text=f"Run #{tr.run_id}  ·  best wave {tr.best}" +
+            self._cfg(self.run_wave, text=f"Wave {cur}", fg=GOOD if tr.best and cur >= tr.best else FG)
+            self._cfg(self.run_live, text=f"Run #{tr.run_id}  ·  best wave {tr.best}" +
                                     ("  ·  new best!" if tr.best and cur >= tr.best else ""))
             usual = self.rt.to_reach(cur) + self.in_wave(now)
             if tr.seen_from_start and tr.run_start:
                 el = now - tr.run_start
                 d = el - usual
-                T["time"][0].configure(text=runtime.fmt(el))
-                T["time"][1].configure(text=(f"{runtime.fmt(abs(d))} {'slower' if d > 0 else 'faster'} than usual"
+                self._cfg(T["time"][0], text=runtime.fmt(el))
+                self._cfg(T["time"][1], text=(f"{runtime.fmt(abs(d))} {'slower' if d > 0 else 'faster'} than usual"
                                              if abs(d) >= 5 else "right on the usual pace"))
             else:
-                T["time"][0].configure(text=f"~{runtime.fmt(usual)}")
-                T["time"][1].configure(text="estimated (joined this run partway)")
+                self._cfg(T["time"][0], text=f"~{runtime.fmt(usual)}")
+                self._cfg(T["time"][1], text="estimated (joined this run partway)")
             ex = self.rt.expected_end(cur)
             if ex:
                 avg_end, best_end, n = ex
                 left = self.rt.remaining(cur, self.in_wave(now))
-                T["end"][0].configure(text=f"Wave {avg_end:.1f}")
-                T["end"][1].configure(text=f"in ~{runtime.fmt(left)} · best {best_end} · from {n} runs that "
+                self._cfg(T["end"][0], text=f"Wave {avg_end:.1f}")
+                self._cfg(T["end"][1], text=f"in ~{runtime.fmt(left)} · best {best_end} · from {n} runs that "
                                            f"reached wave {cur}")
             else:
-                T["end"][0].configure(text="Uncharted")
-                T["end"][1].configure(text=f"no selected run has reached wave {cur} before")
+                self._cfg(T["end"][0], text="Uncharted")
+                self._cfg(T["end"][1], text=f"no selected run has reached wave {cur} before")
         if self.alert_wave is not None:
             eta, this_run = self.eta_text(self.alert_wave, now)
             who = "this run" if this_run else "next run"
@@ -2516,9 +2566,9 @@ class App:
                 n = len(self.alert_hits)
                 text = (f"✔ {datetime.datetime.fromtimestamp(self.alert_hits[-1]):%H:%M}"
                         + (f" ({n}×)" if n > 1 else "") + " · " + text)
-            self.alert_lbl.configure(text=text)
+            self._cfg(self.alert_lbl, text=text)
         elif not self.alert_lbl.cget("text").startswith("✔"):
-            self.alert_lbl.configure(text="")
+            self._cfg(self.alert_lbl, text="")
 
     def engine_track(self, mode, tr):
         """Tell the engine which wave the tracker has confirmed and steady (not mid-change, not
