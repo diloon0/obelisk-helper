@@ -10,3 +10,4 @@ data/
 hits/
 settings.json
 *.log
+templates/stars/example_screenshot.png
