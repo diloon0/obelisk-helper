@@ -24,8 +24,9 @@ import ctypes, ctypes.wintypes as wt, sys, time, os, datetime, threading
 import numpy as np
 import cv2
 # OpenCV splits each image operation over every CPU thread (32 here). On a frame this size that
-# cost ~78 ms of CPU for a 5 ms job, several times a second; 2 threads: ~17 ms of CPU, 9 ms wall.
-cv2.setNumThreads(2)
+# cost ~78 ms of CPU for a 5 ms job, several times a second; 1 thread: ~14 ms of CPU, 15 ms wall
+# (2 threads saved a few ms of wall time but cost more CPU overall).
+cv2.setNumThreads(1)
 
 # ---- layout, measured on a 1740x1080 window whose game canvas starts at (164, 63), 1524 px wide.
 # Everything is scaled from the canvas, which the game anchors at its top-left.
@@ -225,8 +226,10 @@ def find_purple_flakes(hsv, L):
     x0, y0, x1, y1 = L.box((FLAKE_REGION[0], FLAKE_REGION[1], FLAKE_REGION[2], PURPLE_FLAKE_MAX_Y))
     f = hsv[y0:y1, x0:x1]
     h, s, v = f[..., 0], f[..., 1], f[..., 2]
-    lav = ((h >= 140) & (h <= 150) & (s >= 55) & (s <= 102) & (v >= 145) & (v <= 200)).astype(np.uint8)
-    white = (s < 45) & (v > 200)
+    # (masks by cv2.inRange - inclusive at both ends, 255 -> 1 with "& 1" - several times faster than
+    # chained numpy comparisons over the whole region)
+    lav = cv2.inRange(f, (140, 55, 145), (150, 102, 200)) & 1
+    white = cv2.inRange(f, (0, 0, 201), (255, 44, 255)) & 1
     m = cv2.dilate(lav, np.ones((5, 5), np.uint8))
     s2 = L.s * L.s / (1.4698 ** 2)       # pixel counts below were measured at L.s = 1.47
     n, lab, st, cen = cv2.connectedComponentsWithStats(m, 8)
@@ -252,9 +255,9 @@ def find_flakes(hsv, L, corrupt=False):
     x0, y0, x1, y1 = L.box(FLAKE_REGION)
     f = hsv[y0:y1, x0:x1]
     h, s, v = f[..., 0], f[..., 1], f[..., 2]
-    cyan = (h >= 88) & (h <= 104) & (s > 110) & (v > 150)
-    gold = (h >= 5) & (h <= 32) & (s > 140) & (v > 170)
-    m = cv2.dilate((cyan | gold).astype(np.uint8), np.ones((5, 5), np.uint8))
+    cyan = cv2.inRange(f, (88, 111, 151), (104, 255, 255))          # h 88-104, s > 110, v > 150
+    gold = cv2.inRange(f, (5, 141, 171), (32, 255, 255))            # h 5-32, s > 140, v > 170
+    m = cv2.dilate(cv2.bitwise_or(cyan, gold) & 1, np.ones((5, 5), np.uint8))
     s2 = L.s * L.s
     out = []
     for cx, cy, a, (bx, by, bw, bh) in blobs(m, int(750 * s2), int(4000 * s2)):
@@ -270,14 +273,16 @@ def find_flakes(hsv, L, corrupt=False):
     # flake on frames where its orange side happens to form a big enough blob. Look for vivid
     # blobs that contain red, orange/yellow, green *and* blue together (nothing else on the
     # playfield does: baubles are blue, gingerbread orange, the player green + purple).
-    viv = ((s > 140) & (v > 170)).astype(np.uint8)
+    viv = cv2.inRange(f, (0, 141, 171), (255, 255, 255)) & 1        # s > 140, v > 170
     m = cv2.dilate(viv, np.ones((5, 5), np.uint8))
     n, lab, st, cen = cv2.connectedComponentsWithStats(m, 8)
     for i in range(1, n):
         bx, by, bw, bh, a = st[i]
         if not (22 * L.s <= bw <= 90 * L.s and 22 * L.s <= bh <= 90 * L.s):
             continue
-        hv = h[(lab == i) & (viv > 0)]
+        # (only inside the blob's box: masking the whole region for every blob was ~90% of
+        # find_flakes' time, which ran twice a tick while collecting)
+        hv = h[by:by + bh, bx:bx + bw][(lab[by:by + bh, bx:bx + bw] == i) & (viv[by:by + bh, bx:bx + bw] > 0)]
         if hv.size < 150 * s2:
             continue
         red = ((hv < 9) | (hv >= 170)).mean()
