@@ -377,10 +377,7 @@ class Engine(threading.Thread):
             return
 
         # floors are watched for the chime *or* the bomber: switching the chime off mustn't stop the bomber
-        if ((self.s.get("rainbow_ping", True) or self.s.get("bomber_on", False))
-                and now - getattr(self, "last_floor", 0) > 0.18):
-            self.last_floor = now
-            self.floor_check(img)
+        self.feed_floor(img, L)
         if now - self.last_slow > 1.0:
             self.last_slow = now
             self.slow_checks(img, L, top, visible)
@@ -510,7 +507,10 @@ class Engine(threading.Thread):
         if img is None:
             return None, L
         cv = ec.find_canvas(img)
-        return img, (ec.Layout(cv) if cv else L)
+        if cv:
+            L = ec.Layout(cv)
+            self.feed_floor(img, L)
+        return img, L
 
     def _wait_for(self, top, L, find, tries=10, pause=0.3):
         for _ in range(tries):
@@ -727,8 +727,20 @@ class Engine(threading.Thread):
         if not cv:
             return None, None, False
         L = ec.Layout(cv)
+        self.feed_floor(img, L)
         hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
         return img, L, ec.event_visible(hsv, L) or ec.corrupt_visible(hsv, L)
+
+    def feed_floor(self, img, L):
+        """Every frame captured - also those taken while bombing, farming contracts or claiming the
+        freebie - goes to the rainbow-floor check (at most every ~0.2 s). Without this the check
+        was blind for 5-10 s after a bombing, so a cleared floor followed by another rainbow floor
+        looked like the bombed floor still being there."""
+        now = time.time()
+        if ((self.s.get("rainbow_ping", True) or self.s.get("bomber_on", False))
+                and now - getattr(self, "last_floor", 0) > 0.18):
+            self.last_floor = now
+            self.floor_check(img, L)
 
     def go_fight(self, top):
         """Tap the event's Fight tab until the Fight view shows. Only taps while the Fight tab
@@ -1698,9 +1710,15 @@ class Engine(threading.Thread):
     FLOOR_HITS = 4       # sightings in a row (~0.2 s apart) before a floor counts
     FLOOR_MISSES = 5     # misses in a row (~1 s) before the floor counts as gone
 
-    def floor_check(self, img):
+    def mine_showing(self, img, L):
+        """The mine's floor arrows are in view (nothing covers the mine)."""
+        sc, _ = chores.find(img, L, "floor_up", self.FLOOR_BTN_AREA)
+        return sc >= 0.8
+
+    def floor_check(self, img, L=None):
         """Rainbow floors (the PIL-based Rainbow Ping code). Runs every ~0.2 s - FLOOR_HITS hits in a
-        row (~0.6 s) to be sure - so the bomber can start soon after a floor appears."""
+        row (~0.6 s) to be sure - so the bomber can start soon after a floor appears. A miss counts
+        only while the mine is in view (its floor arrows show), so a menu over it isn't a cleared floor."""
         now = time.time()
         size = (img.shape[1], img.shape[0])
         cached = getattr(self, "_floor_cv", None)       # finding the game area is slow: reuse it for 10 s
@@ -1715,6 +1733,8 @@ class Engine(threading.Thread):
         pil = Image.fromarray(np.ascontiguousarray(img[y0:y1, x0:x1, ::-1]))
         mass, lit = self._floor_score(pil)
         hit = mass >= rp.MASS_MIN and lit >= rp.LIT_MIN
+        if not hit and L is not None and not self.mine_showing(img, L):
+            return                                      # can't see the mine: no reading
         self.rb_streak = self.rb_streak + 1 if hit else 0
         # Re-arm once the floor has cleared (3 readings in a row, ~1 s, without a rainbow floor), not
         # after a fixed cooldown: floors often follow each other within 45 s, and the next one should
