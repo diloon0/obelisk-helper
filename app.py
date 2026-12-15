@@ -2037,11 +2037,11 @@ class App:
         self.notice_lbl = tk.Label(self.notice, text="No warnings", bg=CARD, fg=MUTED, anchor="w", justify="left",
                                    font=("Segoe UI Semibold", 10), padx=10, pady=6, wraplength=440)
         self.notice_lbl.pack(side="left", fill="x", expand=True)
-        self.notice.bind("<Configure>", lambda e: self.notice_lbl.configure(wraplength=max(200, e.width - 420)))
+        self.wrap_to(self.notice, self.notice_lbl, 200, 420)
         self.ready_lbl = tk.Label(bottom, text="Upgrade timing: checking…", bg=BG, fg=MUTED, anchor="w",
                                   justify="left", font=("Segoe UI Semibold", 9), wraplength=700)
         self.ready_lbl.pack(fill="x", pady=(4, 0))
-        bottom.bind("<Configure>", lambda e: self.ready_lbl.configure(wraplength=max(300, e.width - 10)), add="+")
+        self.wrap_to(bottom, self.ready_lbl, 300, 10)
         self.chime_lbl = ttk.Label(bottom, text="", foreground=ACCENT, background=BG, font=("Segoe UI", 9))
         self.chime_lbl.pack(anchor="w", pady=(2, 0))
         lf = ttk.Frame(bottom, style="Card.TFrame")
@@ -2297,7 +2297,7 @@ class App:
                         command=self.chores_changed).grid(row=5, column=0, columnspan=4, sticky="w", pady=(4, 0))
         self.chore_lbl = tk.Label(ch, text="", bg=CARD, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
         self.chore_lbl.grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        ch.bind("<Configure>", lambda e: self.chore_lbl.configure(wraplength=max(300, e.width - 30)), add="+")
+        self.wrap_to(ch, self.chore_lbl, 300, 30)
         self.chore_info()
 
         # --- Windows notifications (each kind off until you switch it on)
@@ -2409,7 +2409,7 @@ class App:
         self.en_note = tk.Label(tab, text="", bg=BG, fg=MUTED, anchor="w", justify="left", font=("Segoe UI", 9),
                                 wraplength=700)
         self.en_note.pack(anchor="w", fill="x", pady=(8, 0))
-        tab.bind("<Configure>", lambda e: self.en_note.configure(wraplength=max(300, e.width - 10)), add="+")
+        self.wrap_to(tab, self.en_note, 300, 10)
 
     def enemies_refresh(self):
         if self.nb.select() != str(self.en_tab):
@@ -2470,7 +2470,7 @@ class App:
             v.pack(fill="x")
             s = tk.Label(f, text="", bg=TILE, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
             s.pack(fill="x")
-            f.bind("<Configure>", lambda e, s=s: self._cfg(s, wraplength=max(120, e.width - 20)), add="+")
+            self.wrap_to(f, s, 120, 20)
             self.tiles[key] = (v, s)
         # wave alert
         al = tk.Frame(live, bg=CARD)
@@ -2517,7 +2517,7 @@ class App:
         self.hover_lbl = tk.Label(tab, text="Point at a wave on a chart for its timing · click it to set the alert",
                                   fg=MUTED, bg=BG, font=("Segoe UI", 11), anchor="nw", justify="left", height=3)
         self.hover_lbl.pack(fill="x", pady=(4, 0))
-        tab.bind("<Configure>", lambda e: self.hover_lbl.configure(wraplength=max(300, e.width - 10)), add="+")
+        self.wrap_to(tab, self.hover_lbl, 300, 10)
 
         self.charts = {}
         for key, title in [("ends", "Where runs end  (% of runs that died on each wave)"),
@@ -2603,6 +2603,30 @@ class App:
         top = max([int(r["end_wave"]) for r in self.runs_rows] + [int(w["wave"]) for w in self.wave_rows]
                   + [self.tracker.best or 0, 20])
         return min(501, top + 1)          # was capped at 100, then 400: runs now go past it
+
+    def wrap_to(self, frame, label, least, pad):
+        """Keep a label's text wrapped to its frame's width (frame width - pad, at least `least`).
+        Loop-proof: re-wrapping changes the label's size, which can resize the frame and fire this
+        again - inside Tk's layout pass that never ended (the helper hung on opening the Controls
+        tab). Small changes are ignored, and after 8 changes within 2 s it stops for a moment."""
+        st = {"n": 0, "t": 0.0}
+
+        def on(e):
+            want = max(least, e.width - pad)
+            try:
+                cur = int(float(label.cget("wraplength") or 0))
+            except (ValueError, tk.TclError):
+                cur = 0
+            if abs(want - cur) < 12:
+                return
+            now = time.time()
+            if now - st["t"] > 2:
+                st["n"], st["t"] = 0, now
+            st["n"] += 1
+            if st["n"] > 8:
+                return
+            label.configure(wraplength=want)
+        frame.bind("<Configure>", on, add="+")
 
     def _cfg(self, w, **kw):
         """w.configure(**kw), skipped when nothing would change: setting a label to the text it
