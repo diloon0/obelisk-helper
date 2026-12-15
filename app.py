@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import event_collector as ec      # noqa: E402
 import rainbow_ping as rp         # noqa: E402
+import rainbow_fp                 # noqa: E402
 import resource_bar as rb         # noqa: E402
 import hud                        # noqa: E402
 import enemies                    # noqa: E402
@@ -264,6 +265,7 @@ class Engine(threading.Thread):
                 seq, self.bomb_seq_next = getattr(self, "bomb_seq_next", None), None
                 self.bomb_last = time.time()
                 self.floor_bombed = True             # once it clears: maybe move up/down a floor
+                self.bd_spotted = now - waited           # for the bomb-timing diagnostics
                 self.fire_bombs(top, seq)
                 if (not getattr(self, "bomb_followups", 0) and self.s.get("farm_contracts", False)  # not follow-ups
                         and not self.star_farming()):                 # star farming overrules it
@@ -738,7 +740,7 @@ class Engine(threading.Thread):
         looked like the bombed floor still being there."""
         now = time.time()
         if ((self.s.get("rainbow_ping", True) or self.s.get("bomber_on", False))
-                and now - getattr(self, "last_floor", 0) > 0.18):
+                and now - getattr(self, "last_floor", 0) > 0.05):
             self.last_floor = now
             self.floor_check(img, L)
 
@@ -916,8 +918,12 @@ class Engine(threading.Thread):
         if not seq:
             return
         self.ptr.release(); self.target = None
+        t0 = time.time()
+        self.bd = []                                   # diagnostics: what each step took (hits/bomb_diag.txt)
         img, L = self.open_bomb_menu(top, "Floor bomber", "didn't bomb this floor")
+        self.bd.append(f"menu {time.time() - t0:.2f}s")
         if img is None:
+            self.bomb_diag(t0, "menu not opened")
             return
         fired = []
         for i, key in enumerate(seq):
@@ -940,6 +946,7 @@ class Engine(threading.Thread):
                 return
             pt, kind = bombs.fire_button(img, L)
             if kind in ("fire_all", "fire_slow") or bombs.fire_mode(img, L)[1] in ("all", "slow"):
+                self.bd.append(f"{name}: fire mode wasn't single (caught)")
                 img, L = self.single_fire_mode(top, img, L, name)
                 if img is None:
                     return
@@ -953,6 +960,7 @@ class Engine(threading.Thread):
                 self.bomber_stuck(f"Floor bomber: no Fire button showing for the {name} - skipped it.")
                 continue
             self.ptr.tap(*pt, hold=0.1)
+            self.bd.append(f"{name} fired @{time.time() - t0:.2f}s")
             fired.append(name)
             if i == len(seq) - 1:
                 break                                  # nothing follows: no need to wait
@@ -962,7 +970,22 @@ class Engine(threading.Thread):
                 break
         if fired:
             self.log("Floor bomber fired: " + ", then ".join(fired) + ".")
+        self.bomb_diag(t0)
         self.preselect(top)
+
+    def bomb_diag(self, t0, note=""):
+        """One line per bombed floor in hits/bomb_diag.txt: how long each step took and whether a
+        check caught something (a select tap that didn't take, a wrong fire mode). Watch-only."""
+        try:
+            spot = getattr(self, "bd_spotted", 0) or t0
+            line = (f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  spotted->start {t0 - spot:.2f}s | "
+                    + " | ".join(getattr(self, "bd", [])) + (f" | {note}" if note else "")
+                    + f" | total {time.time() - t0:.2f}s\n")
+            os.makedirs(HITS, exist_ok=True)
+            with open(os.path.join(HITS, "bomb_diag.txt"), "a", encoding="utf-8") as f:
+                f.write(line)
+        except OSError:
+            pass
 
     def preselect(self, top):
         """Select the floor bomber's first bomb now (one tap, only while the bomb menu is open), so
@@ -1043,16 +1066,22 @@ class Engine(threading.Thread):
         """Select a bomb in the open menu (checked by its yellow frame): the first tap plus two
         retries. -> (img, L, selected?); img is None if you took over or the game was lost."""
         name = bombs.BOMBS[key][0]
+        bd = getattr(self, "bd", None) if who == "Floor bomber" else None
         if bombs.selected(img, L, key):
+            if bd is not None:
+                bd.append(f"{name}: already selected")
             return img, L, True
         for attempt in range(3):
             if attempt and self.took_over():
                 return None, None, False
+            tf = time.time()
             p = bombs.bomb_tap_point(img, L, key)      # found again each time, in the latest frame
+            find_ms = 1000 * (time.time() - tf)
             if not p:
                 break
             self.ptr.tap(*p, hold=0.15)
-            for _ in range(18):                        # ~1.5 s, checked often
+            tt = time.time()
+            for n in range(18):                        # ~1.5 s, checked often
                 time.sleep(0.08)
                 img, L, _ = self._frame(top)
                 if img is None:
@@ -1060,7 +1089,12 @@ class Engine(threading.Thread):
                 if bombs.selected(img, L, key):
                     if attempt:
                         self.log(f"{who}: the {name} got selected on try {attempt + 1}.")
+                    if bd is not None:
+                        bd.append(f"{name}: find {find_ms:.0f}ms, selected on try {attempt + 1}, "
+                                  f"seen {time.time() - tt:.2f}s after the tap ({n + 1} checks)")
                     return img, L, True
+            if bd is not None:
+                bd.append(f"{name}: try {attempt + 1} not selected after 1.5s (caught)")
         if not bombs.bomb_tap_point(img, L, key):
             self.bomber_stuck(f"{who}: can't see the {name} in the bomb menu - skipped it.")
         else:
@@ -1707,20 +1741,18 @@ class Engine(threading.Thread):
         mass = 100 * (frac.sum() - frac.max())
         return round(float(mass), 2), int((frac > rp.BIN_MIN_FRACTION).sum())
 
-    FLOOR_HITS = 4       # sightings in a row (~0.2 s apart) before a floor counts
-    FLOOR_MISSES = 5     # misses in a row (~1 s) before the floor counts as gone
+    FLOOR_HIT = 0.35     # rainbow_fp score: rainbow floors score 0.55-1.0, every other floor under 0.1
+    FLOOR_HITS = 1       # one reading is enough: the overlay appears within a frame and nothing else matches
+    FLOOR_GONE = 0.5     # s of misses in a row (2+ readings) before the floor counts as gone
 
     def mine_showing(self, img, L):
         """The mine's floor arrows are in view (nothing covers the mine)."""
         sc, _ = chores.find(img, L, "floor_up", self.FLOOR_BTN_AREA)
         return sc >= 0.8
 
-    def floor_check(self, img, L=None):
-        """Rainbow floors (the PIL-based Rainbow Ping code). Runs every ~0.2 s - FLOOR_HITS hits in a
-        row (~0.6 s) to be sure - so the bomber can start soon after a floor appears. A miss counts
-        only while the mine is in view (its floor arrows show), so a menu over it isn't a cleared floor."""
-        now = time.time()
-        size = (img.shape[1], img.shape[0])
+    def floor_field(self, img):
+        """The mine field as a PIL picture (for the saved rainbow_*.png), or None."""
+        size, now = (img.shape[1], img.shape[0]), time.time()
         cached = getattr(self, "_floor_cv", None)       # finding the game area is slow: reuse it for 10 s
         if cached and cached[0] == size and now - cached[1] < 10:
             rcv = cached[2]
@@ -1728,19 +1760,32 @@ class Engine(threading.Thread):
             rcv = rp.find_canvas(Image.fromarray(img[..., ::-1]))
             self._floor_cv = (size, now, rcv)
         if not rcv:
+            return None
+        x0, y0, x1, y1 = rp.map_box(rcv, rp.FIELD)
+        return Image.fromarray(np.ascontiguousarray(img[y0:y1, x0:x1, ::-1]))
+
+    def floor_check(self, img, L=None):
+        """Rainbow floors, by the fixed rainbow-star fingerprint (rainbow_fp - ~2 ms). Fed every frame the
+        helper captures (up to ~20 a second), so the bomber starts as soon as a floor appears. A miss
+        counts only while the mine is in view (its floor arrows show), so a menu over it isn't a
+        cleared floor."""
+        if L is None:
             return
-        x0, y0, x1, y1 = rp.map_box(rcv, rp.FIELD)      # only the mine field is converted and scored
-        pil = Image.fromarray(np.ascontiguousarray(img[y0:y1, x0:x1, ::-1]))
-        mass, lit = self._floor_score(pil)
-        hit = mass >= rp.MASS_MIN and lit >= rp.LIT_MIN
-        if not hit and L is not None and not self.mine_showing(img, L):
+        now = time.time()
+        hit = rainbow_fp.score(img, L) >= self.FLOOR_HIT
+        if not hit and not self.mine_showing(img, L):
             return                                      # can't see the mine: no reading
         self.rb_streak = self.rb_streak + 1 if hit else 0
-        # Re-arm once the floor has cleared (3 readings in a row, ~1 s, without a rainbow floor), not
-        # after a fixed cooldown: floors often follow each other within 45 s, and the next one should
-        # be spotted - and bombed - straight away. Each floor still chimes once.
-        self.rb_misses = 0 if hit else getattr(self, "rb_misses", 0) + 1
-        if self.rb_misses >= self.FLOOR_MISSES:
+        # Re-arm once the floor has cleared (FLOOR_GONE s of misses), not after a fixed cooldown:
+        # floors often follow each other closely, and the next one should be spotted - and bombed -
+        # straight away. Each floor still chimes once.
+        if hit:
+            self.rb_misses, self.rb_miss_since = 0, None
+        else:
+            self.rb_misses = getattr(self, "rb_misses", 0) + 1
+            if getattr(self, "rb_miss_since", None) is None:
+                self.rb_miss_since = now
+        if not hit and self.rb_misses >= 2 and now - self.rb_miss_since >= self.FLOOR_GONE:
             self.rb_armed, self.bomb_followups, self.floor_warned = True, 0, False
             if self.floor_bombed:                       # the floor we bombed is gone
                 self.floor_bombed = False
@@ -1749,7 +1794,7 @@ class Engine(threading.Thread):
                     self.step_pending = time.time() + self.STEP_DELAY
         now = time.time()
         bomber = self.s.get("bomber_on", False)
-        if self.rb_streak >= self.FLOOR_HITS and getattr(self, "rb_armed", True) and now - self.rb_last_alert > 5:
+        if self.rb_streak >= self.FLOOR_HITS and getattr(self, "rb_armed", True) and now - self.rb_last_alert > 1.5:
             self.rb_last_alert, self.rb_armed = now, False
             if bomber:
                 self.bomb_pending = now
@@ -1760,6 +1805,9 @@ class Engine(threading.Thread):
             path = os.path.join(HITS, f"rainbow_{datetime.datetime.now():%Y%m%d_%H%M%S}.png")
 
             def save():
+                pil = self.floor_field(img)
+                if pil is None:
+                    return
                 os.makedirs(HITS, exist_ok=True)
                 pil.save(path)
             threading.Thread(target=save, daemon=True).start()
