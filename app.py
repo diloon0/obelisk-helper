@@ -969,7 +969,13 @@ class Engine(threading.Thread):
             if img is None:
                 break
         if fired:
-            self.log("Floor bomber fired: " + ", then ".join(fired) + ".")
+            runs = []                                  # "Infinity Bomb x3" rather than the name three times
+            for n in fired:
+                if runs and runs[-1][0] == n:
+                    runs[-1][1] += 1
+                else:
+                    runs.append([n, 1])
+            self.log("Floor bomber fired: " + ", then ".join(n + (f" x{c}" if c > 1 else "") for n, c in runs) + ".")
         self.bomb_diag(t0)
         self.preselect(top)
 
@@ -2190,18 +2196,20 @@ class App:
         self.v_bomber = tk.BooleanVar(value=self.s.get("bomber_on", False))
         ttk.Checkbutton(bf, text="Auto-bomb spotted floors, firing:", variable=self.v_bomber,
                         command=self.bomber_changed).pack(side="left")
-        names = ["(none)"] + list(bombs.FLOOR_CHOICES.values())
+        # Transmuter, then Plenty, then Infinity Bombs x N - kept in settings as the ordered bomb_seq
         seq = self.s.get("bomb_seq", ["transmuter", "plenty"])
-        self.v_bombs = []
-        for i in range(3):
-            if i:
-                ttk.Label(bf, text="then", style="Card.TLabel").pack(side="left", padx=4)
-            k = seq[i] if i < len(seq) else None
-            v = tk.StringVar(value=bombs.FLOOR_CHOICES.get(k, "(none)"))
-            cb = ttk.Combobox(bf, textvariable=v, values=names, state="readonly", width=15)
-            cb.pack(side="left", padx=(6 if not i else 0, 0))
-            cb.bind("<<ComboboxSelected>>", lambda e: self.bomber_changed())
-            self.v_bombs.append(v)
+        self.v_b_trans = tk.BooleanVar(value="transmuter" in seq)
+        self.v_b_plenty = tk.BooleanVar(value="plenty" in seq)
+        self.v_b_inf = tk.BooleanVar(value="purple" in seq)
+        self.v_b_inf_n = tk.StringVar(value=str(max(1, seq.count("purple") or int(self.s.get("bomb_inf_n", 1)))))
+        for text, var in (("Transmuter Bomb", self.v_b_trans), ("Bomb of Plenty", self.v_b_plenty),
+                          ("Infinity Bomb", self.v_b_inf)):
+            ttk.Checkbutton(bf, text=text, variable=var, command=self.bomber_changed).pack(side="left", padx=(10, 0))
+        ttk.Label(bf, text="x", style="Card.TLabel").pack(side="left", padx=4)
+        sp = ttk.Spinbox(bf, from_=1, to=20, width=3, textvariable=self.v_b_inf_n, command=self.bomber_changed)
+        sp.pack(side="left")
+        sp.bind("<FocusOut>", lambda e: self.bomber_changed())
+        sp.bind("<Return>", lambda e: self.bomber_changed())
         ff = ttk.Frame(rbf, style="Card.TFrame")
         ff.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
         ttk.Label(ff, text="If the floor is still there", style="Card.TLabel").pack(side="left", padx=(22, 4))
@@ -4135,7 +4143,14 @@ class App:
         self.s["bomber_on"] = self.v_bomber.get()
         self.s["farm_contracts"] = self.v_contracts.get()
         by_name = {n: k for k, n in bombs.FLOOR_CHOICES.items()}
-        self.s["bomb_seq"] = [by_name[v.get()] for v in self.v_bombs if v.get() in by_name]
+        try:
+            n_inf = max(1, min(20, int(float(self.v_b_inf_n.get()))))
+        except ValueError:
+            n_inf = int(self.s.get("bomb_inf_n", 1))
+        self.v_b_inf_n.set(str(n_inf))
+        self.s["bomb_inf_n"] = n_inf
+        self.s["bomb_seq"] = (["transmuter"] * self.v_b_trans.get() + ["plenty"] * self.v_b_plenty.get()
+                              + ["purple"] * (n_inf if self.v_b_inf.get() else 0))
         self.s["bomb_followup"] = by_name.get(self.v_fu.get(), "")
         self.s["floor_step"] = {t: k for k, t in FLOOR_STEPS}.get(self.v_step.get(), "off")
         try:
