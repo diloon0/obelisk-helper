@@ -2073,7 +2073,7 @@ class App:
         tk.Label(al, text="🔔 Alert me when a run reaches wave", bg=CARD, fg=FG,
                  font=("Segoe UI", 10)).pack(side="left")
         self.v_alert = tk.StringVar(value=str(self.s.get("alert_wave", 40)))
-        ttk.Spinbox(al, from_=2, to=200, width=5, textvariable=self.v_alert,
+        ttk.Spinbox(al, from_=2, to=501, width=5, textvariable=self.v_alert,
                     command=self.alert_changed).pack(side="left", padx=6)
         self.alert_btn = ttk.Button(al, text="Set alert", command=self.toggle_alert)
         self.alert_btn.pack(side="left")
@@ -2101,7 +2101,7 @@ class App:
         # hide the early waves on the charts (they stop being interesting as builds get stronger)
         ttk.Label(flt, text="Hide waves below", background=BG).pack(side="left", padx=(14, 0))
         self.v_wave_from = tk.StringVar(value=str(self.s.get("runs_from_wave", 1)))
-        sp = ttk.Spinbox(flt, from_=1, to=400, increment=5, width=5, textvariable=self.v_wave_from,
+        sp = ttk.Spinbox(flt, from_=1, to=501, increment=5, width=5, textvariable=self.v_wave_from,
                          command=self.wave_from_changed)
         sp.pack(side="left", padx=6)
         sp.bind("<Return>", lambda e: self.wave_from_changed())
@@ -2197,7 +2197,7 @@ class App:
     def chart_span(self):
         top = max([int(r["end_wave"]) for r in self.runs_rows] + [int(w["wave"]) for w in self.wave_rows]
                   + [self.tracker.best or 0, 20])
-        return min(400, top + 1)          # was capped at 100: runs now go past it
+        return min(501, top + 1)          # was capped at 100, then 400: runs now go past it
 
     def _cfg(self, w, **kw):
         """w.configure(**kw), skipped when nothing would change: setting a label to the text it
