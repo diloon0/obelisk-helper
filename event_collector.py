@@ -389,17 +389,23 @@ CLICK_PAUSE = 5.0         # seconds to back off after you click (or hold a butto
 class ClickWatch(threading.Thread):
     """Watches the real mouse buttons ~60x/s. A press counts as 'using the game' when the
     window under the cursor belongs to the game. Merely moving over the game doesn't count.
-    (The helper's own clicks are posted messages, so they never show up here.)"""
+    (The helper's own clicks are posted messages, so they never show up here.)
+    The back-off ends at once when you click anywhere outside the game (the helper, the taskbar,
+    another window) or another window comes to the front (Alt+Tab) - you've left the game."""
 
     def __init__(self):
         super().__init__(daemon=True)
         self.top = None
-        self.last = 0.0
+        self.last = 0.0              # back-off clock (ended early when you leave the game)
+        self.last_click = 0.0        # when you really last clicked the game (for the idle waits)
+        self.fg_at_click = None
+        self.left_at = 0.0           # when the back-off was last ended early (for the log)
 
     def run(self):
         u.WindowFromPoint.restype = wt.HWND
         u.WindowFromPoint.argtypes = [wt.POINT]
         u.GetAncestor.restype = wt.HWND
+        u.GetForegroundWindow.restype = wt.HWND
         for vk in (0x01, 0x02, 0x04):
             u.GetAsyncKeyState(vk)       # clear any stale "pressed since last check" from before we started
         while True:
@@ -407,14 +413,27 @@ class ClickWatch(threading.Thread):
             top = self.top
             if not top:
                 continue
+            backing_off = self.touching()
             # high bit = held now, low bit = pressed since the last check (catches quick taps)
             down = any(u.GetAsyncKeyState(vk) & 0x8001 for vk in (0x01, 0x02, 0x04))
-            if not down:
+            if down:
+                p = wt.POINT(); u.GetCursorPos(ctypes.byref(p))
+                under = u.WindowFromPoint(p)
+                if under and u.GetAncestor(under, 2) == top:      # GA_ROOT
+                    self.last = self.last_click = time.time()
+                    self.fg_at_click = None
+                    continue
+                if backing_off:                                    # clicked somewhere else: you've left
+                    self.last, self.left_at = 0.0, time.time()
                 continue
-            p = wt.POINT(); u.GetCursorPos(ctypes.byref(p))
-            under = u.WindowFromPoint(p)
-            if under and u.GetAncestor(under, 2) == top:      # GA_ROOT
-                self.last = time.time()
+            # another window came to the front since your click on the game (Alt+Tab...). The window
+            # in front is noted 0.5 s after the click (the game may get focus a moment after the press)
+            if backing_off:
+                fg = u.GetForegroundWindow()
+                if time.time() - self.last < 0.5:
+                    self.fg_at_click = fg
+                elif self.fg_at_click and fg and fg != self.fg_at_click:
+                    self.last, self.left_at = 0.0, time.time()
 
     def touching(self):
         return time.time() - self.last < CLICK_PAUSE

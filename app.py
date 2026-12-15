@@ -759,7 +759,7 @@ class Engine(threading.Thread):
 
     def idle_for(self, now):
         """Seconds since you last clicked the game."""
-        return now - self.clicks.last
+        return now - self.clicks.last_click
 
     def back_to_fight(self, top):
         """From anywhere in the game: the Event button (if the event panel isn't showing), then the
