@@ -257,7 +257,9 @@ class Engine(threading.Thread):
         if self.bomb_pending and not self.touching:
             waited = now - self.bomb_pending
             self.bomb_pending = 0.0
-            if self.dry_run or "--no-lock" in sys.argv:
+            if not self.bomber_active():
+                pass                                     # the drone button went red: don't bomb
+            elif self.dry_run or "--no-lock" in sys.argv:
                 self.log("Floor bomber: would bomb this floor now (dry run - nothing tapped).")
             elif waited > 60:
                 self.log("Floor bomber: you were using the game for a minute after the floor showed - skipped it.")
@@ -1751,6 +1753,46 @@ class Engine(threading.Thread):
     FLOOR_HITS = 1       # one reading is enough: the overlay appears within a frame and nothing else matches
     FLOOR_GONE = 0.5     # s of misses in a row (2+ readings) before the floor counts as gone
 
+    DRONE_BTN = (516, 733, 552, 754)   # the mine's drone-pause button (green = pausing on, red = off)
+
+    def drone_button(self, img, L):
+        """'green', 'red' or None (not visible / covered) - by the colour of the button's face."""
+        x0, y0, x1, y1 = L.box(self.DRONE_BTN)
+        patch = img[max(0, y0):y1, max(0, x0):x1]
+        if patch.size == 0:
+            return None
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        h, sat, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+        green = ((h > 40) & (h < 90) & (sat > 100) & (v > 100)).mean()
+        red = (((h < 10) | (h > 170)) & (sat > 100) & (v > 80)).mean()
+        if green > 0.3 and red < 0.1:
+            return "green"
+        if red > 0.3 and green < 0.1:
+            return "red"
+        return None
+
+    def read_drone_button(self, img, L):
+        """Two matching readings in a row change the known state; an unreadable one keeps it."""
+        st = self.drone_button(img, L)
+        if st is None:
+            return
+        if st != getattr(self, "drone_seen", None):
+            self.drone_seen = st
+            return
+        if st != getattr(self, "drone_state", None):
+            was, self.drone_state = getattr(self, "drone_state", None), st
+            self.emit("drone_btn", st)
+            if was and self.s.get("bomber_on", False) and self.s.get("bomb_by_drones", True):
+                self.log("The drone-pause button turned " + st + " - floor bombing "
+                         + ("on." if st == "green" else "paused until it's green again."))
+
+    def bomber_active(self):
+        """The floor bomber is ticked and - when "only while the drone button is green" is on -
+        the game's drone-pause button was last seen green."""
+        if not self.s.get("bomber_on", False):
+            return False
+        return not self.s.get("bomb_by_drones", True) or getattr(self, "drone_state", None) == "green"
+
     def mine_showing(self, img, L):
         """The mine's floor arrows are in view (nothing covers the mine)."""
         sc, _ = chores.find(img, L, "floor_up", self.FLOOR_BTN_AREA)
@@ -1778,6 +1820,7 @@ class Engine(threading.Thread):
         if L is None:
             return
         now = time.time()
+        self.read_drone_button(img, L)
         hit = rainbow_fp.score(img, L) >= self.FLOOR_HIT
         if not hit and not self.mine_showing(img, L):
             return                                      # can't see the mine: no reading
@@ -1799,7 +1842,7 @@ class Engine(threading.Thread):
                     # not straight away: while the bombs are still flying the game ignores the arrows
                     self.step_pending = time.time() + self.STEP_DELAY
         now = time.time()
-        bomber = self.s.get("bomber_on", False)
+        bomber = self.bomber_active()
         if self.rb_streak >= self.FLOOR_HITS and getattr(self, "rb_armed", True) and now - self.rb_last_alert > 1.5:
             self.rb_last_alert, self.rb_armed = now, False
             if bomber:
@@ -1884,27 +1927,8 @@ class Engine(threading.Thread):
                     self.emit("new_icon", key)
             else:
                 self.cand = None
-        # rainbow floors + drone toggle (uses the PIL-based Rainbow Ping code)
-        pil = Image.fromarray(img[..., ::-1])
-        rcv = rp.find_canvas(pil)
-        if not rcv:
-            return
-        mode = self.s.get("toggle_mode", "none")
-        if mode != "none" and mode in self.rp_templates:
-            state, _ = rp.read_toggle(pil, rcv, self.rp_templates)
-            self.emit("toggle", state)
-            if state in ("hidden", "off"):
-                return
-            if state == mode:
-                if self.tg_warned:
-                    self.log(f"Drone toggle fixed: {rp.MODES[mode]}.")
-                self.tg_wrong, self.tg_warned = 0, False
-            else:
-                self.tg_wrong += 1
-                now = time.time()
-                if self.tg_wrong >= 5 and now - self.tg_last_warn > rp.WRONG_REPEAT:
-                    self.tg_last_warn, self.tg_warned = now, True
-                    self.emit("toggle_wrong", rp.MODES.get(state, "an unrecognised setting"))
+        # (the old "drone toggle should be ..." label check is gone: the drone-pause button's
+        # colour now switches the floor bomber - see read_drone_button)
 
 
 # ============================================================== UI
@@ -2183,11 +2207,11 @@ class App:
         self.v_ping = tk.BooleanVar(value=self.s.get("rainbow_ping", True))
         ttk.Checkbutton(rbf, text="Ping on rainbow floors", variable=self.v_ping,
                         command=self.opts_changed).grid(row=0, column=0, sticky="w")
-        ttk.Label(rbf, text="Drone toggle should be:", style="Card.TLabel").grid(row=0, column=1, padx=(24, 6))
-        self.v_mode = tk.StringVar(value=dict(TOGGLE_MODES).get(self.s.get("toggle_mode", "rainbow")))
-        cb = ttk.Combobox(rbf, textvariable=self.v_mode, values=[t for _, t in TOGGLE_MODES], state="readonly", width=18)
-        cb.grid(row=0, column=2)
-        cb.bind("<<ComboboxSelected>>", lambda e: self.opts_changed())
+        self.v_mode = tk.StringVar(value="Don't check")   # the old drone-setting check: retired
+        self.v_bdrone = tk.BooleanVar(value=self.s.get("bomb_by_drones", True))
+        ttk.Checkbutton(rbf, text="Auto-bomb only while the game's drone-pause button is green",
+                        variable=self.v_bdrone, command=self.bomber_changed).grid(
+            row=0, column=1, columnspan=2, sticky="w", padx=(24, 0))
         self.toggle_lbl = ttk.Label(rbf, text="", style="Muted.TLabel")
         self.toggle_lbl.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
         rbf.columnconfigure(3, weight=1)
@@ -4165,6 +4189,7 @@ class App:
 
     def bomber_changed(self):
         self.s["bomber_on"] = self.v_bomber.get()
+        self.s["bomb_by_drones"] = self.v_bdrone.get()
         self.s["farm_contracts"] = self.v_contracts.get()
         by_name = {n: k for k, n in bombs.FLOOR_CHOICES.items()}
         try:
@@ -4328,13 +4353,9 @@ class App:
         elif kind == "rainbow":
             self.chime("floors", "Rainbow floor spotted!")
             self.notify("floors", "Rainbow floor spotted!", "A rainbow-type floor is showing in the mine.")
-        elif kind == "toggle":
-            st = ev[1]
-            txt = {"hidden": "Drone toggle not visible right now (bomb panel closed?)",
-                   "unknown": "Drone toggle shows an unrecognised setting"}.get(st)
-            self.toggle_lbl.configure(text=txt or f"Drone toggle reads: {rp.MODES.get(st, st)}")
-            if st == self.s.get("toggle_mode"):
-                self.clear_warning("toggle")
+        elif kind == "drone_btn":
+            self.toggle_lbl.configure(text="The game's drone-pause button is " + (
+                "green (drones pause on rainbow floors)" if ev[1] == "green" else "red (drones don't pause)") + ".")
         elif kind == "toggle_wrong":
             want = dict(TOGGLE_MODES).get(self.s.get("toggle_mode"))
             self.chime("toggle", f"Drone toggle is on '{ev[1]}', you wanted '{want}'")
