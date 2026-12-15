@@ -175,3 +175,54 @@ def slot_differs(a, b):
     if a is None or b is None or a.shape != b.shape:
         return False
     return float((np.abs(a - b).max(axis=2) > 40).mean()) > 0.01
+
+
+# ---- quick checks at a remembered spot (the rapid-fire floor bomber): ~1 ms instead of a menu-wide search
+def icon_at(img, L, key, loc, pad=6):
+    """Match score of a bomb's icon within a few px of its remembered top-left `loc`."""
+    t = chores.tpl(BOMBS[key][1], L.s)
+    if t is None or loc is None:
+        return 0.0
+    x, y = loc
+    reg = img[max(0, y - pad):y + t.shape[0] + pad, max(0, x - pad):x + t.shape[1] + pad]
+    if reg.shape[0] < t.shape[0] or reg.shape[1] < t.shape[1]:
+        return 0.0
+    return float(cv2.minMaxLoc(cv2.matchTemplate(reg, t, cv2.TM_CCOEFF_NORMED))[1])
+
+
+def ring_selected(img, L, loc):
+    """The yellow 'selected' frame around the slot whose icon's top-left is `loc`."""
+    k = L.s / chores.TPL_S
+    x0, y0, x1, y1 = (int(round(v * k)) for v in RING)
+    x, y = loc
+    ring = img[max(0, y + y0):y + y1, max(0, x + x0):x + x1]
+    if ring.size == 0:
+        return False
+    hsv = cv2.cvtColor(ring, cv2.COLOR_BGR2HSV)
+    m = (hsv[..., 0] >= 15) & (hsv[..., 0] <= 35) & (hsv[..., 1] > 120) & (hsv[..., 2] > 150)
+    b = max(2, int(round(4 * k)))
+    border = np.zeros(m.shape, bool)
+    border[:b, :] = border[-b:, :] = True
+    border[:, :b] = border[:, -b:] = True
+    return float(m[border].mean()) > 0.15
+
+
+def patch_at(img, L, loc):
+    """slot_patch() at a remembered spot."""
+    k = L.s / chores.TPL_S
+    x0, y0, x1, y1 = (int(round(v * k)) for v in RING)
+    x, y = loc
+    return img[max(0, y + y0):y + y1, max(0, x + x0):x + x1].astype(np.int16)
+
+
+def fire_at(img, L, pt):
+    """Score of the plain Fire button picture centred on a remembered point `pt`."""
+    t = chores.tpl("bomb_fire", L.s)
+    if t is None or pt is None:
+        return 0.0
+    x, y = pt[0] - t.shape[1] // 2, pt[1] - t.shape[0] // 2
+    pad = 6
+    reg = img[max(0, y - pad):y + t.shape[0] + pad, max(0, x - pad):x + t.shape[1] + pad]
+    if reg.shape[0] < t.shape[0] or reg.shape[1] < t.shape[1]:
+        return 0.0
+    return float(cv2.minMaxLoc(cv2.matchTemplate(reg, t, cv2.TM_CCOEFF_NORMED))[1])

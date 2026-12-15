@@ -383,6 +383,13 @@ class Engine(threading.Thread):
 
         # floors are watched for the chime *or* the bomber: switching the chime off mustn't stop the bomber
         self.feed_floor(img, L)
+        # re-learn the bomb menu's spots for rapid fire (e.g. after you clicked the game), off the clock
+        if (self.bomber_active() and not self.touching and not self.bomb_pending and self.idle_for(now) > 3
+                and now - getattr(self, "bomb_mem_try", 0) > 10):
+            self.bomb_mem_try = now
+            keys = [k for k in self.s.get("bomb_seq", []) if k in bombs.BOMBS]
+            if keys and not self.bomb_cache_ok(L, keys) and bombs.menu_open(img, L):
+                self.remember_bomb_menu(img, L)
         if now - self.last_slow > 1.0:
             self.last_slow = now
             self.slow_checks(img, L, top, visible)
@@ -923,6 +930,14 @@ class Engine(threading.Thread):
         self.ptr.release(); self.target = None
         t0 = time.time()
         self.bd = []                                   # diagnostics: what each step took (hits/bomb_diag.txt)
+        left = self.rapid_fire(top, seq, t0)
+        if left is not None:                            # fired from memory
+            if not left:
+                self.bomb_diag(t0)
+                self.preselect(top)
+                return
+            seq = left                                  # these didn't go off: the careful way below
+            self.bd.append("careful: " + ", ".join(bombs.BOMBS[k][0] for k in seq))
         img, L = self.open_bomb_menu(top, "Floor bomber", "didn't bomb this floor")
         self.bd.append(f"menu {time.time() - t0:.2f}s")
         if img is None:
@@ -962,7 +977,7 @@ class Engine(threading.Thread):
             if not pt:
                 self.bomber_stuck(f"Floor bomber: no Fire button showing for the {name} - skipped it.")
                 continue
-            self.ptr.tap(*pt, hold=0.1)
+            self.ptr.tap(*pt)  # standard 0.05 s hold (checked and retried)
             self.bd.append(f"{name} fired @{time.time() - t0:.2f}s")
             fired.append(name)
             if i == len(seq) - 1:
@@ -996,6 +1011,91 @@ class Engine(threading.Thread):
         except OSError:
             pass
 
+    RAPID_GAP = 0.1        # s between the rapid-fire taps (select / Fire)
+
+    def bomb_cache_ok(self, L, keys):
+        """The remembered bomb-menu spots are still trustworthy: same game layout, every bomb needed
+        is remembered, and nothing has happened since that could have moved or changed them (you
+        clicking the game, the "fire all bombs" barrage), and they're under 10 minutes old."""
+        c = getattr(self, "bomb_cache", None)
+        return bool(c and c["layout"] == (L.pt(0, 0), round(L.s, 4)) and all(k in c["slots"] for k in keys)
+                    and c["t"] > self.clicks.last_click and c["t"] > getattr(self, "barrage_last", 0)
+                    and time.time() - c["t"] < 600)
+
+    def remember_bomb_menu(self, img, L):
+        """Find (the slow way) the spots of every bomb the floor bomber may fire and the Fire button,
+        for rapid_fire(). Only while the menu is open in single-fire mode."""
+        keys = set(self.s.get("bomb_seq", [])) | {self.s.get("bomb_followup", "")}
+        keys = [k for k in keys if k in bombs.BOMBS]
+        pt, kind = bombs.fire_button(img, L)
+        if kind != "fire" or not pt:
+            return
+        slots = {}
+        for k in keys:
+            sc, loc = bombs.find_bomb(img, L, k)
+            if sc < 0.9:
+                return
+            t = chores.tpl(bombs.BOMBS[k][1], L.s)
+            slots[k] = (loc, (loc[0] + t.shape[1] // 2, loc[1] + t.shape[0] // 2))
+        self.bomb_cache = {"t": time.time(), "layout": (L.pt(0, 0), round(L.s, 4)), "slots": slots, "fire": pt}
+
+    def rapid_fire(self, top, seq, t0):
+        """Fire the floor bomber's bombs from remembered spots: select / Fire taps RAPID_GAP apart,
+        with no searching or waiting in between, then one check afterwards that every bomb's slot
+        changed (its count went down). -> None if it couldn't be done this way (nothing tapped),
+        else the list of bombs that didn't go off (the careful way fires those)."""
+        if any(k not in bombs.BOMBS for k in seq):
+            return None
+        img, L, _ = self._frame(top)
+        if img is None or not self.bomb_cache_ok(L, seq):
+            return None
+        c = self.bomb_cache
+        slots, fire = c["slots"], c["fire"]
+        # still exactly as remembered? every icon in its spot, and a plain Fire button (= single fire)
+        if any(bombs.icon_at(img, L, k, slots[k][0]) < 0.85 for k in set(seq)) or bombs.fire_at(img, L, fire) < 0.85:
+            self.bomb_cache = None
+            self.bd.append("rapid: menu not as remembered")
+            return None
+        before = {k: bombs.patch_at(img, L, slots[k][0]) for k in set(seq)}
+        cur = next((k for k in set(seq) if bombs.ring_selected(img, L, slots[k][0])), None)
+        if self.took_over():
+            return []
+        taps = []
+        for i, key in enumerate(seq):
+            if key != cur:
+                self.ptr.tap(*slots[key][1], hold=0.05)
+                time.sleep(self.RAPID_GAP)
+                cur = key
+            self.ptr.tap(*fire, hold=0.05)
+            taps.append(f"{bombs.BOMBS[key][0]} @{time.time() - t0:.2f}s")
+            if i < len(seq) - 1:
+                time.sleep(self.RAPID_GAP)
+        self.bd.append("rapid: " + ", ".join(taps))
+        time.sleep(0.25)                                  # then check: each bomb's count should have gone down
+        img2, L2, _ = self._frame(top)
+        if img2 is None:
+            return []
+        missed = [k for k in dict.fromkeys(seq) if not bombs.slot_differs(before[k], bombs.patch_at(img2, L2, slots[k][0]))]
+        if bombs.button_colour(img2, L2, fire) == "orange":
+            self.bomb_cache = None                         # asking to confirm a Fire All: not ours - leave it
+            self.log("Floor bomber: the Fire button is asking to confirm (Fire All?) - didn't press it.", "warn")
+            return []
+        names = [bombs.BOMBS[k][0] for k in seq]
+        runs = []
+        for n in names:
+            if runs and runs[-1][0] == n:
+                runs[-1][1] += 1
+            else:
+                runs.append([n, 1])
+        self.log("Floor bomber fired: " + ", then ".join(n + (f" x{k}" if k > 1 else "") for n, k in runs)
+                 + (" (rapid)." if not missed else f" (rapid; {', '.join(bombs.BOMBS[k][0] for k in missed)} "
+                    "didn't seem to go off - trying the careful way)."))
+        self.bd.append(f"verified @{time.time() - t0:.2f}s" + (f", missed {missed}" if missed else ", all fired"))
+        if missed:
+            self.bomb_cache = None
+            return [k for k in seq if k in missed]
+        return []
+
     def preselect(self, top):
         """Select the floor bomber's first bomb now (one tap, only while the bomb menu is open), so
         the next floor goes straight to Fire. Selecting never fires anything."""
@@ -1005,11 +1105,15 @@ class Engine(threading.Thread):
             return
         time.sleep(0.15)                               # let the Fire press land first
         img, L, _ = self._frame(top)
-        if img is None or not bombs.menu_open(img, L) or bombs.selected(img, L, key):
+        if img is None or not bombs.menu_open(img, L):
+            return
+        if not self.bomb_cache_ok(L, [k for k in seq if k in bombs.BOMBS]):
+            self.remember_bomb_menu(img, L)            # for the next floor's rapid fire (~0.3 s, off the clock)
+        if bombs.selected(img, L, key):
             return
         p = bombs.bomb_tap_point(img, L, key)
         if p:
-            self.ptr.tap(*p, hold=0.15)
+            self.ptr.tap(*p, hold=0.05)
 
     def farm_contracts(self, top):
         """After bombing a floor: tap the Contracts menu shortcut, its up-arrow button once, then
@@ -1062,7 +1166,7 @@ class Engine(threading.Thread):
         if state != "closed":                  # tapping it while open would close the menu
             self.bomber_stuck(f"{who}: can't see the bomb menu or its (closed) button - {why}.")
             return None, None
-        self.ptr.tap(*b, hold=0.15)
+        self.ptr.tap(*b)  # standard 0.05 s hold (checked and retried)
         for _ in range(8):
             time.sleep(0.3)
             img, L, _ = self._frame(top)
@@ -1088,7 +1192,7 @@ class Engine(threading.Thread):
             find_ms = 1000 * (time.time() - tf)
             if not p:
                 break
-            self.ptr.tap(*p, hold=0.15)
+            self.ptr.tap(*p)  # standard 0.05 s hold (checked and retried)
             tt = time.time()
             for n in range(18):                        # ~1.5 s, checked often
                 time.sleep(0.08)
@@ -1143,7 +1247,7 @@ class Engine(threading.Thread):
             if self.took_over():
                 return None, None, "stop"
             if bombs.button_colour(img, L, pt) != "orange":
-                self.ptr.tap(*pt, hold=0.15)
+                self.ptr.tap(*pt)  # standard 0.05 s hold (checked and retried)
             for _ in range(15):                         # ~1.2 s, checked often
                 time.sleep(0.08)
                 img, L, _ = self._frame(top)
@@ -1171,7 +1275,7 @@ class Engine(threading.Thread):
             if bombs.button_colour(img, L, pt) != "orange":
                 fired = True                            # no longer asking: the confirm went through
                 break
-            self.ptr.tap(*pt, hold=0.15)
+            self.ptr.tap(*pt)  # standard 0.05 s hold (checked and retried)
             for _ in range(25):                         # ~2 s, checked often
                 time.sleep(0.08)
                 img, L, _ = self._frame(top)
@@ -1198,6 +1302,7 @@ class Engine(threading.Thread):
     def fire_barrage(self, top):
         """The timed chore: fire every bomb of each kind in bombs.BARRAGE (Infinity, D20, Battery,
         Cherry, Gem), in that order."""
+        self.barrage_last = time.time()                # it switches fire modes: re-learn the bomb menu
         every = float(self.s.get("barrage_every_min", 10)) * 60
         self.next_barrage = time.time() + every
         if self.dry_run or "--no-lock" in sys.argv:
@@ -1291,7 +1396,7 @@ class Engine(threading.Thread):
             if self.took_over():
                 return None, None
             was = mode
-            self.ptr.tap(*spot, hold=0.15)
+            self.ptr.tap(*spot)  # standard 0.05 s hold (checked and retried)
             # wait for the button to actually show a different mode before deciding anything: the
             # game can take a moment to redraw it, and tapping again too soon skips past a mode
             got = None
@@ -1327,7 +1432,7 @@ class Engine(threading.Thread):
         for attempt in range(3):                    # make sure the Store really opened before searching it
             if attempt and self.took_over():
                 return
-            self.ptr.tap(*sb, hold=0.15)
+            self.ptr.tap(*sb)  # standard 0.05 s hold (checked and retried)
             for _ in range(8):
                 time.sleep(0.25)
                 img, L, _ = self._frame(top)
