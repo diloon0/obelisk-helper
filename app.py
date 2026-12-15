@@ -435,6 +435,10 @@ class Engine(threading.Thread):
         if now < getattr(self, "star_travel_next", 0):
             return False
         self.star_wait_said = False
+        why = "no telescope badge" if sym is None else ("badge symbol not learned yet" if ref is None
+                                                         else "the badge shows another star")
+        self.log(f"Star farming: {why} - travelling to the {name} floor.")
+        self.save_shot(img, "starfarm")
         self.star_travel(top, L, name)
         return True
 
@@ -548,6 +552,7 @@ class Engine(threading.Thread):
     STAR_SCAN = 0.15      # s between star scans (~16 ms of CPU each)
     STAR_TAPS = 3         # taps on one star before giving up on it
     STAR_RETAP = 0.45     # s to wait after a tap before deciding it missed
+    STAR_GONE = 0.3       # a caught star vanishes within ~0.15 s of the tap (filmed Dec 15): seen later = missed
 
     def star_step(self, now, img, L):
         """Shooting stars on the base mining screen: find them (stars.find_stars), follow each one
@@ -566,6 +571,8 @@ class Engine(threading.Thread):
         for i, tr in before.items():
             if i in alive or not tr.get("taps") or tr.get("dry"):
                 continue
+            if tr["seen"] > tr["tap_t"] + self.STAR_GONE:     # it was still there after the tap: not this
+                continue
             _, x, y = tr["pts"][-1]
             if mx0 + edge < x < mx1 - edge and my0 + edge < y < my1 - edge:   # not just drifted off-screen
                 self.stars_caught += 1
@@ -576,10 +583,12 @@ class Engine(threading.Thread):
             taps = tr.get("taps", 0)
             if taps >= self.STAR_TAPS or now - tr.get("tap_t", 0) < self.STAR_RETAP or not T.ready(tr, L):
                 continue
+            if taps and tr["seen"] <= tr["tap_t"] + self.STAR_GONE:
+                continue          # not seen since the tap: it was caught (the track lingers for a second)
             pt = T.tap_point(tr, now, L)
             if not pt:
                 continue
-            tr["taps"], tr["tap_t"] = taps + 1, now
+            tr["taps"], tr["tap_t"], tr["tap_pt"] = taps + 1, now, pt
             if test:
                 tr["dry"] = True
                 if not taps:
@@ -589,7 +598,16 @@ class Engine(threading.Thread):
                 _, x, y = tr["pts"][-1]
                 r = int(90 * L.s)
                 self.save_shot(img[max(0, y - r):y + r, max(0, x - r):x + r], "star")
+            t_tap = time.time()
             self.ptr.tap(*pt)
+            try:                                     # tap timing record (hits/, stays on this PC)
+                os.makedirs(HITS, exist_ok=True)
+                _, lx, ly = tr["pts"][-1]
+                with open(os.path.join(HITS, "star_taps.txt"), "a") as f:
+                    f.write(f"{t_tap:.3f} track {tr['id']} tap {taps + 1} at {pt[0]},{pt[1]} seen {lx},{ly} "
+                            f"@{tr['pts'][-1][0]:.3f} v {T.velocity(tr)[0]:+.0f},{T.velocity(tr)[1]:+.0f}\n")
+            except Exception:
+                pass
             if taps + 1 == self.STAR_TAPS:
                 self.log(f"A shooting star was still there after {self.STAR_TAPS} taps - left it.")
             return                                   # one tap per scan
