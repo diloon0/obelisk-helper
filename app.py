@@ -46,6 +46,7 @@ LOGFILE = os.path.join(HERE, "obelisk_helper.log")
 MARKS_CSV = os.path.join(HERE, "data", "marks.csv")
 RESOURCES_CSV = os.path.join(HERE, "data", "resources.csv")   # resource totals every 30 s (coins per hour)
 HITS = os.path.join(HERE, "hits")
+STAR_BADGES = os.path.join(HERE, "data", "star_badges")      # each star's badge symbol, learned on arrival
 u, k32 = ctypes.windll.user32, ctypes.windll.kernel32
 
 DEFAULT_NAMES = {"gems": "Gems", "snowflakes": "Snowflakes", "baubles": "Baubles", "socks": "Socks",
@@ -264,7 +265,8 @@ class Engine(threading.Thread):
                 self.bomb_last = time.time()
                 self.floor_bombed = True             # once it clears: maybe move up/down a floor
                 self.fire_bombs(top, seq)
-                if not getattr(self, "bomb_followups", 0) and self.s.get("farm_contracts", False):  # not follow-ups
+                if (not getattr(self, "bomb_followups", 0) and self.s.get("farm_contracts", False)  # not follow-ups
+                        and not self.star_farming()):                 # star farming overrules it
                     self.farm_contracts(top)
                 return
         if self.do_chores(now, top, img, L, visible):
@@ -272,7 +274,7 @@ class Engine(threading.Thread):
         if self.step_pending and now >= self.step_pending and not self.touching:
             waited = now - self.step_pending
             self.step_pending = 0.0
-            if waited <= 60:
+            if waited <= 60 and not self.star_farming():   # star farming overrules the floor step
                 self.step_floor(top)
                 return
         if self.maybe_close_seasonal(now, top, img, L):
@@ -385,11 +387,164 @@ class Engine(threading.Thread):
 
         if not self.running:
             self.ptr.release(); self.set_status("Collector paused"); return
+        if self.star_farming() and self.star_farm_check(now, top, img, L):
+            return
         if self.s.get("stars_on", False):
             self.star_step(now, img, L)            # even while you're using the game (one quick tap)
         self.collect(now, top, hsv, L, visible)
 
     # ---------------------------------------------------------- shooting stars
+    def star_farming(self):
+        return bool(self.s.get("star_farm_on", False) and self.s.get("star_farm"))
+
+    STAR_CHECK = 10.0     # s between looks at the telescope badge
+
+    def star_farm_check(self, now, top, img, L):
+        """Star farming: keep the game on the floor where the chosen star spawns. The telescope
+        badge (middle-left of the mining screen) is the judge: it only shows on a floor where a star
+        is spawning, with that star's symbol. Looked at every STAR_CHECK s, and a few seconds after
+        each :00 / :30 (when the game moves the stars). Missing twice in a row, or showing another
+        star's symbol -> travel there through the Stargazing menu, once you're away from the game.
+        -> True if it travelled (or tried) this tick."""
+        due = now - getattr(self, "star_check_t", 0) >= self.STAR_CHECK
+        lt = time.localtime(now)
+        rot = lt.tm_min % 30 == 0 and 3 <= lt.tm_sec <= 15 and now - getattr(self, "star_check_t", 0) >= 3
+        if not (due or rot):
+            return False
+        self.star_check_t = now
+        name = self.s.get("star_farm")
+        sym = chores.star_badge(img, L)
+        ref = self.star_badge_ref(name)
+        if sym is not None and ref is not None and chores.same_symbol(ref, sym):
+            self.star_misses = 0
+            return False
+        # no badge, another star's badge, or this star's badge not learned yet (travel once to learn it)
+        self.star_misses = getattr(self, "star_misses", 0) + 1
+        if self.star_misses < 2 and ref is not None:
+            self.star_check_t = now - self.STAR_CHECK + 3                  # look again in 3 s
+            return False
+        if self.dry_run or "--no-lock" in sys.argv:
+            if self.star_misses == 2:
+                self.log(f"Star farming: not on the {name} floor - would travel there now (dry run).")
+            return False
+        if self.touching or self.idle_for(now) < float(self.s.get("idle_return_s", 90)):
+            if not getattr(self, "star_wait_said", False):
+                self.star_wait_said = True
+                self.log(f"Star farming: not on the {name} floor - will travel there once you're away.")
+            return False
+        if now < getattr(self, "star_travel_next", 0):
+            return False
+        self.star_wait_said = False
+        self.star_travel(top, L, name)
+        return True
+
+    def star_badge_ref(self, name):
+        """The badge symbol of star `name`, as learned right after travelling to it (kept in data/)."""
+        refs = self.__dict__.setdefault("star_refs", {})
+        if name not in refs:
+            f = os.path.join(STAR_BADGES, name + ".png")
+            refs[name] = cv2.imread(f) if os.path.exists(f) else None
+        return refs[name]
+
+    def _frame_keep(self, top, L):
+        """A capture plus its Layout - the given one if the canvas can't be found (the Stargazing
+        menu has no mauve top bar; the window hasn't moved in the meantime)."""
+        img = ec.capture(top)
+        if img is None:
+            return None, L
+        cv = ec.find_canvas(img)
+        return img, (ec.Layout(cv) if cv else L)
+
+    def _wait_for(self, top, L, find, tries=10, pause=0.3):
+        for _ in range(tries):
+            time.sleep(pause)
+            if self.took_over():
+                return None, L, None
+            img, L = self._frame_keep(top, L)
+            if img is None:
+                return None, L, None
+            p = find(img, L)
+            if p:
+                return img, L, p
+        return img, L, None
+
+    def star_travel(self, top, L, name):
+        """X button -> Stargazing -> (Stars page) -> the chosen star's red up-arrow -> back to the
+        event's Fight view. Every tap is on something recognised by picture; on the Stargazing
+        menu only the Stars page tab and the card's own arrow are ever tapped (never the buy or
+        upgrade buttons), and the list is only scrolled by dragging on empty sky beside the cards."""
+        self.star_travel_next = time.time() + 120                  # if anything fails: not again for 2 min
+        self.ptr.release(); self.target = None
+        who = "Star farming"
+        img, L = self._frame_keep(top, L)
+        if img is None:
+            return
+        if not chores.stargazing_button(img, L) and not chores.star_tab(img, L):
+            x = chores.menu_x(img, L)
+            if not x:
+                self.log(f"{who}: can't see the X (main menu) button below the event - didn't travel.")
+                return
+            self.ptr.tap(*x)
+            img, L, p = self._wait_for(top, L, chores.stargazing_button)
+            if not p:
+                self.log(f"{who}: opened the main menu but can't see the Stargazing button - going back.")
+                self.star_leave(top, L)
+                return
+        if not chores.star_tab(img, L):
+            self.ptr.tap(*chores.stargazing_button(img, L))
+            img, L, p = self._wait_for(top, L, chores.star_tab)
+            if not p:
+                self.log(f"{who}: tapped Stargazing but its menu didn't show - going back.")
+                self.star_leave(top, L)
+                return
+        arrow = chores.star_card_arrow(img, L, name)
+        if not arrow:                                 # maybe on the Upgrades page: the Stars tab
+            self.ptr.tap(*chores.star_tab(img, L))
+            img, L, arrow = self._wait_for(top, L, lambda i, l: chores.star_card_arrow(i, l, name), tries=6)
+        for _ in range(6):                            # further down the list: scroll on the empty sky
+            if arrow or img is None or self.took_over():
+                break
+            self.drag(top, L, 820, 420, x=1440)
+            img, L, arrow = self._wait_for(top, L, lambda i, l: chores.star_card_arrow(i, l, name), tries=4)
+        if not arrow:
+            if not self.took_over():
+                self.log(f"{who}: couldn't find the {name} card in the Stargazing menu - going back.")
+                self.emit("needs_you", f"Star farming couldn't find the {name} card in the Stargazing menu.")
+                self.star_leave(top, L)
+            return
+        self.ptr.tap(*arrow)
+        time.sleep(1.5)
+        self.star_leave(top, L)
+        img, L = self._frame_keep(top, L)
+        sym = chores.star_badge(img, L) if img is not None else None
+        if sym is not None:
+            self.__dict__.setdefault("star_refs", {})[name] = sym
+            self.star_misses, self.star_travel_next = 0, 0
+            try:
+                os.makedirs(STAR_BADGES, exist_ok=True)
+                cv2.imwrite(os.path.join(STAR_BADGES, name + ".png"), sym)
+            except Exception:
+                pass
+            self.log(f"{who}: travelled to the floor where {name} stars are spawning.")
+        else:
+            self.log(f"{who}: tapped {name}'s arrow, but the telescope badge isn't showing - will try again in 2 min.")
+
+    def star_leave(self, top, L):
+        """Out of the main menu / Stargazing and back to the event's Fight view."""
+        for _ in range(3):
+            img, L = self._frame_keep(top, L)
+            if img is None or self.took_over():
+                return
+            if not (chores.star_tab(img, L) or chores.stargazing_button(img, L)):
+                break
+            x = chores.menu_x(img, L)
+            if not x:
+                break
+            self.ptr.tap(*x)
+            time.sleep(0.8)
+        if not self.back_to_fight(top):
+            self.log("Star farming: couldn't get back to the event's Fight view.")
+
     STAR_SCAN = 0.15      # s between star scans (~16 ms of CPU each)
     STAR_TAPS = 3         # taps on one star before giving up on it
     STAR_RETAP = 0.45     # s to wait after a tap before deciding it missed
@@ -1847,6 +2002,25 @@ class App:
                         command=self.opts_changed).grid(row=0, column=0, sticky="w")
         self.stars_lbl = ttk.Label(stf, text="", style="Muted.TLabel")
         self.stars_lbl.grid(row=0, column=1, sticky="w", padx=(18, 0))
+        self.v_sfarm = tk.BooleanVar(value=self.s.get("star_farm_on", False))
+        names = chores.star_names()
+        self.v_sname = tk.StringVar(value=self.s.get("star_farm") or (names[-1] if names else ""))
+        fr = ttk.Frame(stf, style="Card.TFrame")
+        fr.grid(row=2, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ttk.Checkbutton(fr, text="Star farming: keep the game on the floor where", variable=self.v_sfarm,
+                        command=self.opts_changed).pack(side="left")
+        cb = ttk.Combobox(fr, textvariable=self.v_sname, values=names, state="readonly", width=10)
+        cb.pack(side="left", padx=6)
+        cb.bind("<<ComboboxSelected>>", lambda e: self.opts_changed())
+        tk.Label(fr, text="stars spawn", bg=CARD, fg=FG).pack(side="left")
+        tk.Label(stf, text="Every 10 s (and just after each :00 and :30) it looks for the telescope badge at the "
+                           "mining screen's left edge. If it's gone or shows another star, it travels there once "
+                           "you're away: X button, Stargazing, Stars page, the star's red up-arrow, back to Fight. "
+                           "While star farming is on, it overrules Farm Contracts and the floor bomber's up/down "
+                           "step: those are skipped (the bomber still bombs). Turn star farming off and they carry on "
+                           "as before.",
+                 bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
+                 ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
         tk.Label(stf, text="Works while the collector runs, even while you're using the game: one quick tap per "
                            "star, aimed a little ahead of it, never on the game's buttons or panels. A star is only "
                            "tapped once it has drifted steadily for a moment. A picture of each one goes in hits/.",
@@ -3807,6 +3981,8 @@ class App:
         self.s["collect_flakes"] = self.v_flakes.get()
         self.s["collect_ores"] = self.v_ores.get()
         self.s["stars_on"] = self.v_stars.get()
+        self.s["star_farm_on"] = self.v_sfarm.get()
+        self.s["star_farm"] = self.v_sname.get()
         self.engine.dry_run = self.v_dry.get()
         self.s["rainbow_ping"] = self.v_ping.get()
         self.s["toggle_mode"] = {t: k for k, t in TOGGLE_MODES}.get(self.v_mode.get(), "none")

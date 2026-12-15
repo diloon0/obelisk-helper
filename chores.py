@@ -208,3 +208,74 @@ def lootbug_popup_x(img, L):
     if cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED).max() < 0.85:
         return None
     return x + t.shape[1] // 2, y + t.shape[0] // 2
+
+
+# ---------------------------------------------------------------- stargazing (star farming)
+# Cut Dec 15 from live captures at TPL_S. The Stargazing menu has no mauve top bar, so the canvas
+# can't be found there: callers keep the Layout from before they opened the menu.
+MENU_X_AREA = (1290, 985, 1380, 1060)      # the red X button below the event panel (opens the main menu)
+MAIN_MENU_AREA = (900, 100, 1700, 1060)    # the main menu's buttons (Stargazing among them)
+STAR_TAB_AREA = (1060, 910, 1170, 1000)    # Stargazing's "Stars" page tab (bright, or dimmed when open)
+STAR_CARDS_AREA = (980, 150, 1520, 960)    # where the star cards scroll
+STAR_BADGE_AREA = (150, 545, 240, 630)     # mining screen, middle-left: telescope + symbol box
+ARROW_FROM_NAME = (-198.5, 49.7)           # card's red up-arrow centre, from its name label's centre (ref px)
+
+
+def star_names():
+    """Star cards the helper can recognise by name (templates/nav/star_name_<Name>.png)."""
+    if not os.path.isdir(TDIR):
+        return []
+    return sorted(f[10:-4] for f in os.listdir(TDIR) if f.startswith("star_name_") and f.endswith(".png")
+                  and "~" not in f and not f.endswith("_mask.png"))
+
+
+def menu_x(img, L):
+    return _centre(img, L, "menu_x", MENU_X_AREA, 0.9)
+
+
+def stargazing_button(img, L):
+    return _centre(img, L, "stargazing_btn", MAIN_MENU_AREA, 0.9)
+
+
+def star_tab(img, L):
+    return _centre(img, L, "star_tab", STAR_TAB_AREA, 0.85)
+
+
+def star_card_arrow(img, L, name):
+    """The red up-arrow on star `name`'s card, if that card's name label and its arrow are both
+    recognised where they belong. -> (x, y) or None."""
+    c = _centre(img, L, "star_name_" + name, STAR_CARDS_AREA, 0.9)
+    if not c:
+        return None
+    ax, ay = c[0] + ARROW_FROM_NAME[0] * L.s, c[1] + ARROW_FROM_NAME[1] * L.s
+    g = 25 * L.s
+    t = tpl("star_card_arrow", L.s)
+    x0, y0 = int(ax - t.shape[1] / 2 - g), int(ay - t.shape[0] / 2 - g)
+    reg = img[max(0, y0):int(ay + t.shape[0] / 2 + g), max(0, x0):int(ax + t.shape[1] / 2 + g)]
+    if reg.shape[0] < t.shape[0] or reg.shape[1] < t.shape[1]:
+        return None
+    r = cv2.matchTemplate(reg, t, cv2.TM_CCOEFF_NORMED)
+    _, sc, _, (lx, ly) = cv2.minMaxLoc(r)
+    if sc < 0.9:
+        return None
+    return max(0, x0) + lx + t.shape[1] // 2, max(0, y0) + ly + t.shape[0] // 2
+
+
+def star_badge(img, L):
+    """The telescope badge (only shown on a floor where a star is spawning right now).
+    -> (symbol crop next to the telescope, for telling which star) or None."""
+    sc, loc = find(img, L, "star_badge", STAR_BADGE_AREA)
+    if sc < 0.85 or loc is None:
+        return None
+    k = L.s / TPL_S
+    x, y = loc[0] + int(37 * k), loc[1] + int(2 * k)
+    return img[y:y + int(26 * k), x:x + int(26 * k)].copy()
+
+
+def same_symbol(a, b):
+    """Two badge symbol crops show the same star?"""
+    if a is None or b is None:
+        return False
+    if a.shape != b.shape:
+        b = cv2.resize(b, (a.shape[1], a.shape[0]))
+    return float(cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED).max()) >= 0.8
