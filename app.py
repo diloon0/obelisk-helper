@@ -772,12 +772,17 @@ class Engine(threading.Thread):
             self.bomber_stuck(f"{who}: tapped the {name} 3 times but it didn't get selected - skipped it.")
         return img, L, False
 
-    def fire_all_of(self, top, img, L, key, who):
+    def fire_all_of(self, top, img, L, key, who, restore=True):
         """Fire every bomb of one kind: select it, switch its mode button to the mushroom cloud
         (Fire All), press Fire All, wait for the button to turn orange (the game asks to confirm),
         press it again, then switch the mode back to single fire. Each press is checked on screen
-        and retried if it didn't register. -> (img, L, 'fired' | 'none' | 'failed' | 'stop')."""
+        and retried if it didn't register. With restore=False the mode is left on Fire All (the
+        barrage fires several kinds in a row and switches back once at the end; the mode is shared
+        by all bombs, so the next kind is already on Fire All and needs no taps).
+        -> (img, L, 'fired' | 'none' | 'failed' | 'stop')."""
         name = bombs.BOMBS[key][0]
+        back = (lambda img, L: self.set_fire_mode(top, img, L, name, "single", who)) if restore \
+            else (lambda img, L: (img, L))
         img, L, ok = self.select_bomb(top, img, L, key, who)
         if img is None:
             return None, None, "stop"
@@ -789,7 +794,7 @@ class Engine(threading.Thread):
         pt = bombs.fire_all_button(img, L)
         if not pt:
             self.bomber_stuck(f"{who}: couldn't switch the {name} to Fire All - didn't fire it.")
-            img, L = self.set_fire_mode(top, img, L, name, "single", who)
+            img, L = back(img, L)
             return img, L, ("stop" if img is None else "failed")
         before = bombs.slot_patch(img, L, key)
 
@@ -801,8 +806,8 @@ class Engine(threading.Thread):
                 return None, None, "stop"
             if bombs.button_colour(img, L, pt) != "orange":
                 self.ptr.tap(*pt, hold=0.15)
-            for _ in range(8):
-                time.sleep(0.15)
+            for _ in range(15):                         # ~1.2 s, checked often
+                time.sleep(0.08)
                 img, L, _ = self._frame(top)
                 if img is None:
                     return None, None, "stop"
@@ -814,12 +819,12 @@ class Engine(threading.Thread):
             if slot_changed():
                 # with a single bomb left the game fires it straight away, without asking
                 self.log(f"{who}: fired the last {name} (the game didn't ask to confirm a single one).")
-                img, L = self.set_fire_mode(top, img, L, name, "single", who)
+                img, L = back(img, L)
                 return img, L, ("stop" if img is None else "fired")
         if not asked:
             self.log(f"{who}: pressed Fire All for the {name} 3 times but it never asked to confirm - "
                      "probably none left, so nothing fired.")
-            img, L = self.set_fire_mode(top, img, L, name, "single", who)
+            img, L = back(img, L)
             return img, L, ("stop" if img is None else "none")
         fired = False
         for attempt in range(3):                        # confirm (the orange button) until it fires
@@ -829,8 +834,8 @@ class Engine(threading.Thread):
                 fired = True                            # no longer asking: the confirm went through
                 break
             self.ptr.tap(*pt, hold=0.15)
-            for _ in range(10):
-                time.sleep(0.2)
+            for _ in range(25):                         # ~2 s, checked often
+                time.sleep(0.08)
                 img, L, _ = self._frame(top)
                 if img is None:
                     return None, None, "stop"
@@ -847,7 +852,7 @@ class Engine(threading.Thread):
         else:
             self.bomber_stuck(f"{who}: the {name}'s Fire All kept asking to confirm after 3 presses - "
                               "left it; please take a look.")
-        img, L = self.set_fire_mode(top, img, L, name, "single", who)
+        img, L = back(img, L)
         if img is None:
             return None, None, "stop"
         return img, L, ("fired" if fired else "failed")
@@ -866,8 +871,11 @@ class Engine(threading.Thread):
             self.next_barrage = time.time() + min(every, 300)
             return
         done, empty = [], []
+        t0 = time.time()
         for key in bombs.BARRAGE:
-            img, L, res = self.fire_all_of(top, img, L, key, "Fire all bombs")
+            # Fire All is switched on for the first kind and left on: the mode is shared, so the
+            # later kinds only need selecting (set_fire_mode just checks it's still Fire All)
+            img, L, res = self.fire_all_of(top, img, L, key, "Fire all bombs", restore=False)
             if res == "stop":
                 self.next_barrage = time.time() + min(every, 300)
                 return
@@ -875,9 +883,12 @@ class Engine(threading.Thread):
                 done.append(bombs.BOMBS[key][0])
             elif res == "none":
                 empty.append(bombs.BOMBS[key][0])
+        img, L = self.set_fire_mode(top, img, L, "bombs", "single", "Fire all bombs")   # back to single, once
+        if img is None:
+            return
         self.barrage_last = time.time()
         self.log("Fire all bombs: done - " + (", ".join(done) if done else "nothing fired")
-                 + (f" (none left: {', '.join(empty)})" if empty else "") + ".")
+                 + (f" (none left: {', '.join(empty)})" if empty else "") + f" ({time.time() - t0:.0f} s).")
         self.preselect(top)
 
     FLOOR_BTN_AREA = (790, 480, 862, 650)    # the mine's floor arrows (double, up, down, Auto)
@@ -946,8 +957,8 @@ class Engine(threading.Thread):
             # wait for the button to actually show a different mode before deciding anything: the
             # game can take a moment to redraw it, and tapping again too soon skips past a mode
             got = None
-            for _ in range(12):
-                time.sleep(0.15)
+            for _ in range(22):                         # ~1.8 s, checked often
+                time.sleep(0.08)
                 img, L, _ = self._frame(top)
                 if img is None:
                     return None, None
