@@ -171,14 +171,14 @@ class Engine(threading.Thread):
         self.EG = enemy_stats.Glyphs()
         self.ebook = enemy_stats.Book(write="--no-lock" not in sys.argv)
         self.enemy_opened = {}           # (mode, run, wave, enemy) -> times the enemy panel was opened
-        self.stats_due = True            # read at startup, then only when you press "Read stats now"
+        self.stats_due = False           # only when you press "Read stats now" (no read at startup)
         self.stats_next_try = 0.0
         # Refinery tab (upgrade levels): only when you press "Read refinery upgrades", never on its own
         self.refinery_due = False
         self.refinery_next_try = 0.0
         self.refinery_tries = 0
-        # Snowflakes tab (upgrade levels): its own read, at startup and on "Read snowflake upgrades"
-        self.snow_due = True
+        # Snowflakes tab (upgrade levels): only on "Read snowflake upgrades" (no read at startup)
+        self.snow_due = False
         self.snow_next_try = 0.0
         self.snow_tries = 0
         self.clicks = ec.ClickWatch()    # pauses the helper for a few seconds after you click the game
@@ -337,7 +337,7 @@ class Engine(threading.Thread):
                     self.stats_next_try = now + 20
                     self.log("Couldn't read the stats panel this time - will try again shortly.")
             return
-        # Snowflakes tab: switches tabs, so only when due (startup, or the button) and you're not clicking
+        # Snowflakes tab: switches tabs, so only when due (the button) and you're not clicking
         if (not self.touching and not self.dry_run and fight_view and now >= self.snow_next_try
                 and "--no-lock" not in sys.argv and self.snow_due and not self.stats_due):
             self.set_status("Reading your snowflake upgrades…")
