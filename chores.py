@@ -217,7 +217,7 @@ MENU_X_AREA = (1290, 985, 1380, 1060)      # the red X button below the event pa
 MAIN_MENU_AREA = (900, 100, 1700, 1060)    # the main menu's buttons (Stargazing among them)
 STAR_TAB_AREA = (1060, 910, 1170, 1000)    # Stargazing's "Stars" page tab (bright, or dimmed when open)
 STAR_CARDS_AREA = (980, 150, 1520, 960)    # where the star cards scroll
-STAR_BADGE_AREA = (150, 545, 240, 630)     # mining screen, middle-left: telescope + symbol box
+STAR_BADGE_AREA = (150, 380, 260, 650)     # mining screen, left edge: telescope + symbol box (moves with HUD settings)
 ARROW_FROM_NAME = (-198.5, 49.7)           # card's red up-arrow centre, from its name label's centre (ref px)
 
 
