@@ -260,6 +260,7 @@ class Engine(threading.Thread):
             if not self.bomber_active():
                 pass                                     # the drone button went red: don't bomb
             elif self.dry_run or "--no-lock" in sys.argv:
+                self.floor_bombed = True
                 self.log("Floor bomber: would bomb this floor now (dry run - nothing tapped).")
             elif waited > 60:
                 self.log("Floor bomber: you were using the game for a minute after the floor showed - skipped it.")
@@ -1778,7 +1779,9 @@ class Engine(threading.Thread):
             return
         if st != getattr(self, "drone_seen", None):
             self.drone_seen = st
-            return
+            if getattr(self, "drone_state", None) is not None:
+                return                                   # a change needs a second reading
+
         if st != getattr(self, "drone_state", None):
             was, self.drone_state = getattr(self, "drone_state", None), st
             self.emit("drone_btn", st)
@@ -1860,6 +1863,12 @@ class Engine(threading.Thread):
                 os.makedirs(HITS, exist_ok=True)
                 pil.save(path)
             threading.Thread(target=save, daemon=True).start()
+        elif self.rb_streak >= self.FLOOR_HITS and bomber and not self.bomb_pending and not self.floor_bombed:
+            # spotted while the bomber was off (drone button red, or just started): it was never
+            # bombed, so it gets the usual bombs now - not a follow-up
+            self.floor_bombed = True                    # (set again when the bombs go off)
+            self.bomb_pending = now
+            self.log("The rainbow floor spotted earlier hasn't been bombed yet - bombing it now.")
         elif self.rb_streak >= self.FLOOR_HITS and bomber and not self.bomb_pending:
             # The same floor is still here after bombing (tough rocks survived): follow up
             wait = float(self.s.get("bomb_followup_s", 12))
