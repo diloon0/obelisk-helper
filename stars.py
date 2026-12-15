@@ -1,16 +1,20 @@
-"""Drifting stars on the base mining screen (left half of the game window).
+"""Drifting ("shooting") stars on the base mining screen (left half of the game window).
 
-A star is a pale gold five-point star with a dark-red zodiac symbol in the middle. It spins
-while it drifts across the mining area, trailing a few small yellow sparkles, and is lost once
-it leaves the screen. Spinning is why there's no picture template here: the test only uses
-things a rotation can't change, namely how much pale gold there is, how much dark red there is
-inside it, and that the red sits in the middle.
+A star is a lemon-gold five-point star with a dark outline and a coloured symbol in the middle
+(23 kinds, each its own colour: red Aries, green Taurus, ...). It spins while it drifts across the
+mining area, trailing a few small yellow sparkles, and is lost once it leaves the screen. One tap
+catches it (it vanishes). Spinning is why there's no picture template here: the test only uses
+things a rotation can't change - how much lemon gold there is, how much dark coloured symbol
+there is inside it (any colour), and that the symbol sits in the middle.
 
-What else on that screen is yellow and red, and why it doesn't count (measured Dec 13, L.s 1.47):
-  - the glowing cracks and gold nuggets are a much more saturated gold (S about 225, the star about 130)
-  - the chest and potion icons, the ship, the bomb panel and the cards have at most about 1,050
-    pale-gold pixels; a whole star has about 1,900-2,600, with 300-450 dark red inside it
-  - the sparkle trail is small (about 32 px) and has hardly any red
+Why lemon gold (hue 23-36) and not just "pale gold": the golden-clouds biome is pale gold all over,
+but orange-gold (hue 11-22); measured Dec 15 on a cloud floor the lemon mask stays clean there while
+still covering the star. What else is lemon gold, and why it doesn't count (L.s 1.47):
+  - the potion bar and nuggets at the left edge, a drone, the yellow bands of rainbow-floor stars and
+    a bomb icon in the bomb panel: either too little lemon gold, no dark symbol in the middle, or
+    they don't move - StarTracker.ready() only lets a track be tapped once it has drifted steadily
+    for a few readings, which nothing but a star does
+  - a star has about 720-1,900 lemon-gold pixels (bbox incl. trail 55-170 px) and 330-1,300 symbol px
 
 find_stars() reads one frame. StarTracker joins readings from frame to frame into tracks, so
 each star's speed is known and where it will be a moment later can be predicted
@@ -42,28 +46,29 @@ def find_stars(img, L):
         return []
     hsv = cv2.cvtColor(f, cv2.COLOR_BGR2HSV)
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    pale = ((h >= 16) & (h <= 36) & (s >= 60) & (s <= 190) & (v >= 200)).astype(np.uint8)
-    red = (((h <= 8) | (h >= 170)) & (s >= 120) & (v >= 90)).astype(np.uint8)
-    k2 = (L.s / REF_S) ** 2
-    m = cv2.dilate(pale, np.ones((7, 7), np.uint8))
+    lemon = cv2.inRange(hsv, (23, 70, 215), (36, 200, 255)) & 1
+    # the symbol: dark and coloured, any hue except the star's own gold/brown outline
+    sym = ((s >= 90) & (v >= 40) & (v <= 170) & ~((h >= 12) & (h <= 40))).astype(np.uint8)
+    k = L.s / REF_S
+    k2 = k * k
+    m = cv2.dilate(lemon, np.ones((9, 9), np.uint8))
     n, lab, st, cen = cv2.connectedComponentsWithStats(m, 8)
     out = []
     for i in range(1, n):
         bx, by, bw, bh, _ = st[i]
-        if not (45 * L.s / REF_S <= bw <= 140 * L.s / REF_S and 45 * L.s / REF_S <= bh <= 140 * L.s / REF_S):
+        if not (45 * k <= bw <= 170 * k and 45 * k <= bh <= 170 * k):
             continue
         reg = lab[by:by + bh, bx:bx + bw] == i
-        n_pale = int(pale[by:by + bh, bx:bx + bw][reg].sum())
-        rr = red[by:by + bh, bx:bx + bw] & reg
-        n_red = int(rr.sum())
-        if n_pale < 1100 * k2 or n_red < 180 * k2:
+        if int(lemon[by:by + bh, bx:bx + bw][reg].sum()) < 700 * k2:
             continue
-        # the red symbol sits in the middle of the star
-        ys, xs = np.nonzero(rr)
-        cx, cy = bx + bw / 2, by + bh / 2
-        if math.hypot(xs.mean() + bx - cx, ys.mean() + by - cy) > 0.3 * max(bw, bh):
+        ss = sym[by:by + bh, bx:bx + bw] & reg
+        if int(ss.sum()) < 250 * k2:
             continue
-        # the star's centre is the red symbol's centre (the pale blob also takes in the trail)
+        # the symbol sits in the middle of the star
+        ys, xs = np.nonzero(ss)
+        if math.hypot(xs.mean() - bw / 2, ys.mean() - bh / 2) > 0.3 * max(bw, bh):
+            continue
+        # the star's centre is the symbol's centre (the lemon blob also takes in the trail)
         out.append((int(xs.mean()) + bx + x0, int(ys.mean()) + by + y0, int(max(bw, bh))))
     return out
 
@@ -107,6 +112,22 @@ class StarTracker:
         d = float((ts * ts).sum())
         return (float((ts * np.array([q[1] for q in p])).sum() / d),
                 float((ts * np.array([q[2] for q in p])).sum() / d))
+
+    MIN_SPEED = 25      # reference px/s: slower than this is not a drifting star (stars do ~40-60)
+
+    def ready(self, tr, L):
+        """True once this track looks like a drifting star: seen at least 3 times over 0.3 s or
+        more, moving steadily (a static or flickering false sighting never gets here)."""
+        p = tr["pts"]
+        if len(p) < 3 or p[-1][0] - p[0][0] < 0.3:
+            return False
+        vx, vy = self.velocity(tr)
+        if math.hypot(vx, vy) < self.MIN_SPEED * L.s:
+            return False
+        # straight line: no reading more than ~25 ref px off the fitted path
+        t0, x0, y0 = p[-1]
+        return all(math.hypot(x - (x0 + vx * (t - t0)), y - (y0 + vy * (t - t0))) <= 25 * L.s
+                   for t, x, y in p)
 
     def predict(self, tr, t):
         t0, x, y = tr["pts"][-1]

@@ -35,6 +35,7 @@ import chores                     # noqa: E402
 import bombs                      # noqa: E402
 import notify                     # noqa: E402
 import refinery                   # noqa: E402
+import stars                      # noqa: E402
 PET_KEYS = [f"{p['name']} Lv" for p in pets.PETS]
 BUILD_KEYS = stats.STATS + PET_KEYS
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
@@ -145,6 +146,7 @@ class Engine(threading.Thread):
         self.ptr = ec.Pointer()
         self.target, self.target_since, self.missing = None, 0.0, 0
         self.skip, self.flake_hist, self.flake_ignore = [], [], []
+        self.star_tracker, self.last_star_scan, self.stars_caught = stars.StarTracker(), 0.0, 0
         self.mouse_state, self.hidden_since, self.status = {}, None, ""
         # rainbow state
         self.rb_streak, self.rb_last_alert = 0, 0.0
@@ -383,7 +385,59 @@ class Engine(threading.Thread):
 
         if not self.running:
             self.ptr.release(); self.set_status("Collector paused"); return
+        if self.s.get("stars_on", False):
+            self.star_step(now, img, L)            # even while you're using the game (one quick tap)
         self.collect(now, top, hsv, L, visible)
+
+    # ---------------------------------------------------------- shooting stars
+    STAR_SCAN = 0.15      # s between star scans (~16 ms of CPU each)
+    STAR_TAPS = 3         # taps on one star before giving up on it
+    STAR_RETAP = 0.45     # s to wait after a tap before deciding it missed
+
+    def star_step(self, now, img, L):
+        """Shooting stars on the base mining screen: find them (stars.find_stars), follow each one
+        (stars.StarTracker) and tap it once it's clearly a drifting star, aimed a little ahead of
+        where it's going. Never inside the game's own buttons and panels (stars.NO_TAP). A star
+        that vanishes after a tap counts as caught; one still there gets up to STAR_TAPS taps."""
+        if now - self.last_star_scan < self.STAR_SCAN:
+            return
+        self.last_star_scan = now
+        T = self.star_tracker
+        before = {tr["id"]: tr for tr in T.tracks}
+        tracks = T.update(now, stars.find_stars(img, L), L)
+        alive = {tr["id"] for tr in tracks}
+        mx0, my0, mx1, my1 = L.box(stars.MINE)
+        edge = 60 * L.s
+        for i, tr in before.items():
+            if i in alive or not tr.get("taps") or tr.get("dry"):
+                continue
+            _, x, y = tr["pts"][-1]
+            if mx0 + edge < x < mx1 - edge and my0 + edge < y < my1 - edge:   # not just drifted off-screen
+                self.stars_caught += 1
+                self.emit("star", self.stars_caught)
+                self.log("Caught a shooting star" + (f" (tap {tr['taps']})." if tr["taps"] > 1 else "."))
+        test = self.dry_run or "--no-lock" in sys.argv
+        for tr in tracks:
+            taps = tr.get("taps", 0)
+            if taps >= self.STAR_TAPS or now - tr.get("tap_t", 0) < self.STAR_RETAP or not T.ready(tr, L):
+                continue
+            pt = T.tap_point(tr, now, L)
+            if not pt:
+                continue
+            tr["taps"], tr["tap_t"] = taps + 1, now
+            if test:
+                tr["dry"] = True
+                if not taps:
+                    self.log("Shooting star: would tap it now (dry run - nothing tapped).")
+                continue
+            if not taps and self.s.get("star_shot", True):      # a picture of each star, for later
+                _, x, y = tr["pts"][-1]
+                r = int(90 * L.s)
+                self.save_shot(img[max(0, y - r):y + r, max(0, x - r):x + r], "star")
+            self.ptr.tap(*pt)
+            if taps + 1 == self.STAR_TAPS:
+                self.log(f"A shooting star was still there after {self.STAR_TAPS} taps - left it.")
+            return                                   # one tap per scan
 
     # ---------------------------------------------------------- stats panel
     def read_panel(self, top, L, bar, is_open, read_once, vote):
@@ -1782,6 +1836,22 @@ class App:
         ttk.Checkbutton(opts, text="Ores", variable=self.v_ores, command=self.opts_changed).pack(side="left", padx=12)
         ttk.Checkbutton(opts, text="Dry run (detect only, no clicks)", variable=self.v_dry,
                         command=self.opts_changed).pack(side="left")
+
+        # --- shooting stars (base mining screen)
+        head = self.section(ctl, "Shooting stars", "stars")
+        stf = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 8))
+        stf.pack(fill="x")
+        self.fold(head, stf)
+        self.v_stars = tk.BooleanVar(value=self.s.get("stars_on", False))
+        ttk.Checkbutton(stf, text="Tap shooting stars on the mining screen", variable=self.v_stars,
+                        command=self.opts_changed).grid(row=0, column=0, sticky="w")
+        self.stars_lbl = ttk.Label(stf, text="", style="Muted.TLabel")
+        self.stars_lbl.grid(row=0, column=1, sticky="w", padx=(18, 0))
+        tk.Label(stf, text="Works while the collector runs, even while you're using the game: one quick tap per "
+                           "star, aimed a little ahead of it, never on the game's buttons or panels. A star is only "
+                           "tapped once it has drifted steadily for a moment. A picture of each one goes in hits/.",
+                 bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
+                 ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         # --- rainbow
         head = self.section(ctl, "Floor spotter & bomber", "bomber")
@@ -3736,6 +3806,7 @@ class App:
     def opts_changed(self):
         self.s["collect_flakes"] = self.v_flakes.get()
         self.s["collect_ores"] = self.v_ores.get()
+        self.s["stars_on"] = self.v_stars.get()
         self.engine.dry_run = self.v_dry.get()
         self.s["rainbow_ping"] = self.v_ping.get()
         self.s["toggle_mode"] = {t: k for k, t in TOGGLE_MODES}.get(self.v_mode.get(), "none")
@@ -3941,6 +4012,8 @@ class App:
         elif kind == "needs_you":
             self.warn("needs_you", ev[1])
             self.notify("needs_you", "Obelisk Helper needs you", ev[1])
+        elif kind == "star":
+            self.stars_lbl.configure(text=f"{ev[1]} caught since the helper started")
         elif kind == "lootbug":
             self.bugs_looted = getattr(self, "bugs_looted", 0) + 1
             self.chore_info()
