@@ -9,7 +9,7 @@
 
 Keep the game window maximized (the number reader is tuned for that size).
 """
-import ctypes, ctypes.wintypes as wt, os, sys, json, time, threading, queue, collections, datetime, winsound
+import ctypes, ctypes.wintypes as wt, math, os, sys, json, time, threading, queue, collections, datetime, winsound
 import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox
 import numpy as np
@@ -394,6 +394,59 @@ class Engine(threading.Thread):
         self.collect(now, top, hsv, L, visible)
 
     # ---------------------------------------------------------- shooting stars
+    def super_star_watch(self, now, img, L):
+        """Super stars (1 in 100 stars; one tap catches one) haven't been seen by the helper yet, so
+        they aren't tapped. Watch only: while a large, mostly-blue shape is on the mining screen, save
+        pictures of it (hits/superstar_*.jpg, at most 3 a second, 40 an hour) so a detector can be
+        made from them. Only a blob that drifts steadily counts (rainbow-floor stars and blue rocks don't)."""
+        if now < getattr(self, "super_quiet_until", 0):
+            return
+        x0, y0, x1, y1 = L.box(stars.MINE)
+        f = img[y0:y1:2, x0:x1:2]                     # half size is plenty to spot something this big
+        hsv = cv2.cvtColor(f, cv2.COLOR_BGR2HSV)
+        m = cv2.inRange(hsv, (95, 120, 180), (130, 255, 255))
+        if cv2.countNonZero(m) < 600:
+            return
+        n, lab, st, _ = cv2.connectedComponentsWithStats(cv2.dilate(m, np.ones((5, 5), np.uint8)), 8)
+        prev2, prev = getattr(self, "super_prev2", []), getattr(self, "super_prev", [])
+        self.super_prev2, self.super_prev = prev, []
+        for i in range(1, n):
+            if st[i][4] < 750:
+                continue
+            bx, by, bw, bh = st[i][:4]
+            cx, cy, a = bx + bw / 2, by + bh / 2, st[i][4]
+            self.super_prev.append((cx, cy, a))
+            # drifting: over the last three looks (0.6 s) a similar blob moved 4-60 px (half size) each
+            # time, in about the same direction - blue rocks don't move, and when they're mined or
+            # regrow their outline jumps about rather than drifting
+            def steady(px, py, pa):
+                if not (0.6 <= a / pa <= 1.6 and 4 <= math.hypot(cx - px, cy - py) <= 60):
+                    return False
+                for qx, qy, qa in prev2:
+                    d1, d2 = (cx - px, cy - py), (px - qx, py - qy)
+                    l1, l2 = math.hypot(*d1), math.hypot(*d2)
+                    if (0.6 <= pa / qa <= 1.6 and 4 <= l2 <= 60 and 0.5 <= l1 / l2 <= 2
+                            and (d1[0] * d2[0] + d1[1] * d2[1]) / (l1 * l2) >= 0.8):
+                        return True
+                return False
+            if any(steady(*p_) for p_ in prev):
+                hour = int(now // 3600)
+                if getattr(self, "super_hour", None) != hour:
+                    self.super_hour, self.super_saved = hour, 0
+                if self.super_saved == 0:
+                    self.log("Something big and blue is drifting on the mining screen (a super star?) - "
+                             "saving pictures of it to hits/superstar_*, not tapping it.")
+                self.super_saved += 1
+                if self.super_saved >= 40:
+                    self.super_quiet_until = (hour + 1) * 3600
+                try:
+                    os.makedirs(HITS, exist_ok=True)
+                    cv2.imwrite(os.path.join(HITS, f"superstar_{datetime.datetime.now():%Y%m%d_%H%M%S_%f}.jpg"),
+                                img[y0:y1, x0:x1], [cv2.IMWRITE_JPEG_QUALITY, 92])
+                except Exception:
+                    pass
+                break
+
     def star_farming(self):
         return bool(self.s.get("star_farm_on", False) and self.s.get("star_farm"))
 
@@ -579,6 +632,9 @@ class Engine(threading.Thread):
                 self.emit("star", self.stars_caught)
                 self.log("Caught a shooting star" + (f" (tap {tr['taps']})." if tr["taps"] > 1 else "."))
         test = self.dry_run or "--no-lock" in sys.argv
+        if now - getattr(self, "super_look_t", 0) >= 0.3:
+            self.super_look_t = now
+            self.super_star_watch(now, img, L)
         for tr in tracks:
             taps = tr.get("taps", 0)
             if taps >= self.STAR_TAPS or now - tr.get("tap_t", 0) < self.STAR_RETAP or not T.ready(tr, L):
