@@ -220,25 +220,73 @@ class Engine(threading.Thread):
                 self.running = not self.running
                 self.emit("running", self.running)
             key_was = key
+            self.tick_stage = "start"
             try:
                 self.tick(now)
             except Exception as e:  # keep the worker alive no matter what
                 self.ptr.release()
                 self.log(f"Error: {e!r}")
+                self.tick_stage = "error"
                 time.sleep(1)
+            self.note_tick(now)
         self.ptr.release()
+
+    STAR_GAP = 1.5        # s without a look for stars (while they're switched on) worth a diagnostic line
+
+    @property
+    def tick_stage(self):
+        return self.__dict__.get("_stage", "start")
+
+    @tick_stage.setter
+    def tick_stage(self, name):
+        """Time spent in each part of the tick, for the star-gap diagnostics."""
+        t = time.time()
+        prev, t0 = self.__dict__.get("_stage", "start"), self.__dict__.get("_stage_t", t)
+        times = self.__dict__.setdefault("gap_times", {})
+        times[prev] = times.get(prev, 0.0) + (t - t0)
+        self._stage, self._stage_t = name, t
+
+    def note_tick(self, now):
+        """Counts where each tick ended (for the star-gap line)."""
+        ends = self.__dict__.setdefault("gap_ends", {})
+        ends[self.tick_stage] = ends.get(self.tick_stage, 0) + 1
+        self.tick_stage = "between ticks"
+
+    def note_star_look(self):
+        """Called as the star tapper takes its look. Since the previous look more than STAR_GAP s
+        went by? -> one line in hits/star_gaps.txt: the time spent in each part of the tick in
+        between, and where those ticks ended (finds what keeps stars from being tapped)."""
+        self.tick_stage = "stars"                          # closes the time of the previous part
+        t = time.time()
+        gap = t - getattr(self, "star_prev_look", t)
+        self.star_prev_look = t
+        if gap > self.STAR_GAP:
+            times, ends = self.__dict__.get("gap_times", {}), self.__dict__.get("gap_ends", {})
+            tm = ", ".join(f"{k} {v:.1f}s" for k, v in sorted(times.items(), key=lambda kv: -kv[1]) if v >= 0.05)
+            en = ", ".join(f"{k} x{c}" for k, c in sorted(ends.items(), key=lambda kv: -kv[1]))
+            try:
+                os.makedirs(HITS, exist_ok=True)
+                with open(os.path.join(HITS, "star_gaps.txt"), "a") as f:
+                    f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  no star look for {gap:.1f}s"
+                            f" | time in: {tm} | ticks ended at: {en}\n")
+            except Exception:
+                pass
+        self.gap_times, self.gap_ends = {}, {}
 
     TICK_PERIOD = 0.16
     FLAKE_SCAN = 0.3
 
     def tick(self, now):
+        self.tick_stage = "no window"
         top, child = ec.find_windows()
         if not top or not child:
             self.ptr.release(); self.set_status("Game window not found"); time.sleep(1); return
         self.ptr.top, self.ptr.child = top, child
+        self.tick_stage = "no capture"
         img = ec.capture(top)
         if img is None:
             self.ptr.release(); self.set_status("Game minimized - restore it (covered is fine)"); time.sleep(0.5); return
+        self.tick_stage = "no canvas"
         cv = ec.find_canvas(img)
         if not cv:
             self.ptr.release(); self.set_status("Can't find the game area"); time.sleep(0.5); return
@@ -254,6 +302,7 @@ class Engine(threading.Thread):
         self.clicks.top = top
         self.touching = self.clicks.touching()          # you clicked the game in the last few seconds
         # a spotted floor first: lootbugs, the freebie and the barrage can wait a few seconds
+        self.tick_stage = "bombing"
         if self.bomb_pending and not self.touching:
             waited = now - self.bomb_pending
             self.bomb_pending = 0.0
@@ -274,16 +323,20 @@ class Engine(threading.Thread):
                         and not self.star_farming()):                 # star farming overrules it
                     self.farm_contracts(top)
                 return
+        self.tick_stage = "chores"
         if self.do_chores(now, top, img, L, visible):
             return
+        self.tick_stage = "floor step"
         if self.step_pending and now >= self.step_pending and not self.touching:
             waited = now - self.step_pending
             self.step_pending = 0.0
             if waited <= 60 and not self.star_farming():   # star farming overrules the floor step
                 self.step_floor(top)
                 return
+        self.tick_stage = "close seasonal"
         if self.maybe_close_seasonal(now, top, img, L):
             return
+        self.tick_stage = "back to fight"
         if visible or corrupt:
             self.off_fight_since = None
         else:
@@ -291,6 +344,7 @@ class Engine(threading.Thread):
             if self.maybe_return_to_fight(now, top, img, L):
                 return
 
+        self.tick_stage = "reads"
         hud_read = None                                    # (wave read, boss shown, enemy name) this tick
         if corrupt and now - self.last_hud > 0.5:          # corruption: the main record, stats, builds
             self.last_hud = now
@@ -382,6 +436,7 @@ class Engine(threading.Thread):
             return
 
         # floors are watched for the chime *or* the bomber: switching the chime off mustn't stop the bomber
+        self.tick_stage = "floor watch"
         self.feed_floor(img, L)
         # re-learn the bomb menu's spots for rapid fire (e.g. after you clicked the game), off the clock
         if (self.bomber_active() and not self.touching and not self.bomb_pending and self.idle_for(now) > 3
@@ -392,14 +447,20 @@ class Engine(threading.Thread):
                 self.remember_bomb_menu(img, L)
         if now - self.last_slow > 1.0:
             self.last_slow = now
+            self.tick_stage = "slow checks"
             self.slow_checks(img, L, top, visible)
 
+        self.tick_stage = "paused"
         if not self.running:
             self.ptr.release(); self.set_status("Collector paused"); return
+        self.tick_stage = "star farming"
         if self.star_farming() and self.star_farm_check(now, top, img, L):
             return
+        self.tick_stage = "stars"
         if self.s.get("stars_on", False):
+            self.note_star_look()
             self.star_step(now, img, L)            # even while you're using the game (one quick tap)
+        self.tick_stage = "collect"
         self.collect(now, top, hsv, L, visible)
 
     # ---------------------------------------------------------- shooting stars
@@ -647,6 +708,8 @@ class Engine(threading.Thread):
         if now - getattr(self, "super_look_t", 0) >= 0.3:
             self.super_look_t = now
             self.super_star_watch(now, img, L)
+        if any(T.ready(tr, L) and now - tr["seen"] < 0.5 for tr in tracks):
+            self.star_live_t = now                       # chores hold off while a star drifts by
         for tr in tracks:
             taps = tr.get("taps", 0)
             if taps >= self.STAR_TAPS or now - tr.get("tap_t", 0) < self.STAR_RETAP or not T.ready(tr, L):
@@ -868,6 +931,20 @@ class Engine(threading.Thread):
         -> True if it did something (the frame is stale then)."""
         if self.dry_run or "--no-lock" in sys.argv or self.touching:
             return False
+        if now - getattr(self, "chore_done_t", 0) < 1.0:
+            return False                                 # a look for stars between two chores
+        # a star drifting across right now: the chores (6-10 s blind) can wait until it's tapped
+        if now - getattr(self, "star_live_t", 0) < 0.6:
+            self.chore_wait_t = getattr(self, "chore_wait_t", 0) or now
+            if now - self.chore_wait_t < 30:
+                return False
+        self.chore_wait_t = 0
+        if self._do_chores(now, top, img, L, visible):
+            self.chore_done_t = time.time()
+            return True
+        return False
+
+    def _do_chores(self, now, top, img, L, visible):
         idle = self.idle_for(now) >= float(self.s.get("idle_return_s", 90))
         force = self.freebie_force
         if self.s.get("lootbug_on", True) and idle and now - self.last_bug_check > 3:
