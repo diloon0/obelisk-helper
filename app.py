@@ -21,6 +21,7 @@ sys.path.insert(0, HERE)
 import event_collector as ec      # noqa: E402
 import rainbow_ping as rp         # noqa: E402
 import rainbow_fp                 # noqa: E402
+import replay
 import resource_bar as rb         # noqa: E402
 import hud                        # noqa: E402
 import enemies                    # noqa: E402
@@ -193,6 +194,10 @@ class Engine(threading.Thread):
         self.freebie_force = False                # "Claim now" on the Controls tab
         self.next_barrage = time.time() + 120     # the timed fire-all-bombs chore: first 2 min after starting
         self.barrage_force = False                # "Fire now" on the Controls tab
+        # F9: save the last 30 s of frames + what each tick did (hits/replay_*), even if the worker is stuck
+        self.replay = replay.Replay(HITS, LOGFILE, self._replay_saved)
+        if "--no-lock" not in sys.argv:
+            self.replay.watch_key()
 
     # ---------------------------------------------------------- helpers
     def emit(self, kind, *data):
@@ -200,6 +205,13 @@ class Engine(threading.Thread):
 
     def log(self, msg):
         self.emit("log", msg)
+
+    def _replay_saved(self, folder, n, secs):
+        if folder:
+            self.log(f"F9: saved the last {secs:.0f} s ({n} frames, what each tick did, and where the helper "
+                     f"was at that moment) to hits/{os.path.basename(folder)}.")
+        else:
+            self.log(f"F9: couldn't save the replay: {secs}")
 
     def set_status(self, st):
         if st != self.status:
@@ -210,6 +222,10 @@ class Engine(threading.Thread):
     def run(self):
         key_was = False
         last = 0.0
+        if self.s.get("obs_autostart", True) and "--no-lock" not in sys.argv:
+            note = replay.start_obs()
+            if note:
+                self.log(note)
         while not self.stop_flag:
             # one tick about every TICK_PERIOD s (at least a 0.06 s rest between ticks): the same pace
             # as before ticks got faster, so the time saved is CPU saved rather than extra captures
@@ -250,6 +266,20 @@ class Engine(threading.Thread):
         """Counts where each tick ended (for the star-gap line)."""
         ends = self.__dict__.setdefault("gap_ends", {})
         ends[self.tick_stage] = ends.get(self.tick_stage, 0) + 1
+        try:                                               # one line per tick for the F9 replay
+            t = time.time()
+            bits = [f"{self.tick_stage:<14} {(t - now) * 1000:5.0f} ms", "running" if self.running else "PAUSED"]
+            if self.touching:
+                bits.append("you're using the game")
+            if self.bomb_pending:
+                bits.append("floor waiting to be bombed")
+            trs = [f"#{tr['id']} seen {t - tr['seen']:.1f}s ago, {len(tr['pts'])} pts, {tr.get('taps', 0)} taps"
+                   for tr in self.star_tracker.tracks]
+            if trs:
+                bits.append("stars: " + "; ".join(trs))
+            self.replay.add_tick(" | ".join(bits), t)
+        except Exception:
+            pass
         self.tick_stage = "between ticks"
 
     def note_star_look(self):
@@ -811,6 +841,7 @@ class Engine(threading.Thread):
         freebie - goes to the rainbow-floor check (at most every ~0.2 s). Without this the check
         was blind for 5-10 s after a bombing, so a cleared floor followed by another rainbow floor
         looked like the bombed floor still being there."""
+        self.replay.add_frame(img)
         now = time.time()
         if ((self.s.get("rainbow_ping", True) or self.s.get("bomber_on", False))
                 and now - getattr(self, "last_floor", 0) > 0.05):
@@ -2354,6 +2385,9 @@ class App:
         ttk.Checkbutton(opts, text="Ores", variable=self.v_ores, command=self.opts_changed).pack(side="left", padx=12)
         ttk.Checkbutton(opts, text="Dry run (detect only, no clicks)", variable=self.v_dry,
                         command=self.opts_changed).pack(side="left")
+        self.v_obs = tk.BooleanVar(value=self.s.get("obs_autostart", True))
+        ttk.Checkbutton(opts, text="Start OBS's replay buffer with the helper (F9 saves both replays)",
+                        variable=self.v_obs, command=self.opts_changed).pack(side="left", padx=12)
 
         # --- shooting stars (base mining screen)
         head = self.section(ctl, "Shooting stars", "stars")
@@ -4370,6 +4404,7 @@ class App:
         self.s["collect_flakes"] = self.v_flakes.get()
         self.s["collect_ores"] = self.v_ores.get()
         self.s["stars_on"] = self.v_stars.get()
+        self.s["obs_autostart"] = self.v_obs.get()
         self.s["star_farm_on"] = self.v_sfarm.get()
         self.s["star_farm"] = self.v_sname.get()
         self.engine.dry_run = self.v_dry.get()
