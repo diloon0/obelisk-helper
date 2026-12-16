@@ -1,25 +1,27 @@
-"""How long runs take: per-wave durations from the wave log, time from run start to each wave,
-and estimates for the run in progress (when it reaches a wave, how much longer it lasts).
+"""Running totals over finished runs, for the Runs tab (rebuilt Dec 15: simple sums, no models).
 
-A wave's duration is the time between its "wave ended" row and the previous wave's row in the
-same run (wave 1: from the run's start, for runs watched from the start). The median is used, so a
-boon screen left open (the game pauses) or a gap in watching doesn't skew it.
+Per wave number, over the selected finished runs:
+  - how long a run had been going when it finished that wave (runs watched from their start)
+  - each run's health % at the end of that wave, with that run's end wave
+And per run: its end wave and length. Built once (at startup, or when "Show runs" changes);
+each run is added with add_run() as it ends - nothing rescans the 90k+ wave rows mid-run.
 """
-import datetime, statistics
+import collections
+import datetime
+import statistics
 
 
 _T_CACHE = {}
 
 
 def _t(s):
-    """'2026-12-13 19:14:25' -> timestamp. Remembered: the Runs tab rebuilds its model from every
-    wave row (77,000+), and strptime on each of them every time was most of that tab's cost."""
+    """'2026-12-13 19:14:25' -> timestamp (None if it isn't one)."""
     try:
         return _T_CACHE[s]
     except (KeyError, TypeError):
         pass
     try:
-        v = datetime.datetime.strptime(s, "%Y-%m-%d %H:%M:%S").timestamp()
+        v = datetime.datetime.fromisoformat(s).timestamp()
     except (TypeError, ValueError):
         v = None
     try:
@@ -29,93 +31,124 @@ def _t(s):
     return v
 
 
-class Model:
-    def __init__(self, wave_rows, runs_rows, fallback=None):
-        """wave_rows / runs_rows: the selected runs. fallback: a Model to borrow waves this
-        selection has no (or too little) data for."""
-        starts = {str(r.get("run_id")): _t(r.get("start")) for r in runs_rows
-                  if str(r.get("seen_from_start")) == "1"}
-        per = {}
-        prev = {}
-        for r in wave_rows:
-            rid, t = str(r.get("run_id")), _t(r.get("time"))
-            try:
-                w = int(r["wave"])
-            except (KeyError, ValueError, TypeError):
-                continue
-            if t is None:
-                continue
-            p = prev.get(rid)
-            if p and p[0] == w - 1:
-                d = t - p[1]
-            elif w == 1 and starts.get(rid):
-                d = t - starts[rid]
-            else:
-                d = None
-            if d is not None and 2 <= d <= 300:
-                per.setdefault(w, []).append(d)
-            prev[rid] = (w, t)
-        self.n = {w: len(v) for w, v in per.items()}
-        self.dur = {w: statistics.median(v) for w, v in per.items() if len(v) >= 3}
-        if fallback:
-            for w, d in fallback.dur.items():
-                self.dur.setdefault(w, d)
-        # run lengths, for "how much longer will this run last"
-        self.runs = []
-        for r in runs_rows:
-            try:
-                end = int(r["end_wave"])
-            except (KeyError, ValueError, TypeError):
-                continue
-            dur = None
-            if str(r.get("seen_from_start")) == "1" and str(r.get("duration_s", "")).isdigit():
-                dur = float(r["duration_s"])
-            self.runs.append((end, dur))
+def _int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
 
-    def wave_time(self, w):
-        """Typical seconds spent on wave w (nearest known wave if w has no data)."""
-        if w in self.dur:
-            return self.dur[w]
-        if not self.dur:
-            return 20.0
-        near = min(self.dur, key=lambda k: (abs(k - w), -k))
-        return self.dur[near]
+
+class Totals:
+    def __init__(self, runs_rows, wave_rows, min_build=None):
+        """runs_rows / wave_rows: everything recorded. min_build: only runs from that build on
+        (None = all runs)."""
+        self.min_build = min_build
+        self.runs = []                                 # (end wave, length in s or None, run_id)
+        self.ends = collections.Counter()              # end wave -> runs
+        self.elapsed = collections.defaultdict(list)   # wave -> s since run start when it ended
+        self.health = collections.defaultdict(list)    # wave -> [(health %, that run's end wave)]
+        self._med = {}
+        self._hp_avg = None
+        by_run = collections.defaultdict(list)
+        for w in wave_rows:
+            by_run[str(w.get("run_id"))].append(w)
+        for r in runs_rows:
+            self.add_run(r, by_run.get(str(r.get("run_id")), ()))
+
+    def keeps(self, run_row):
+        if self.min_build is None:
+            return True
+        b = _int(run_row.get("build_id"))
+        return b is not None and b >= self.min_build
+
+    def add_run(self, r, waves):
+        """A finished run (its runs.csv row) and its wave rows."""
+        end = _int(r.get("end_wave"))
+        if end is None or not self.keeps(r):
+            return
+        seen = str(r.get("seen_from_start")) == "1"
+        dur = float(r["duration_s"]) if seen and str(r.get("duration_s", "")).isdigit() else None
+        self._hp_avg = None
+        self.runs.append((end, dur, str(r.get("run_id"))))
+        self.ends[end] += 1
+        start = _t(r.get("start")) if seen else None
+        for w in waves:
+            wv = _int(w.get("wave"))
+            if wv is None:
+                continue
+            pct = w.get("health_pct", "")
+            if pct not in ("", None, "None"):
+                try:
+                    self.health[wv].append((float(pct), end))
+                except ValueError:
+                    pass
+            if start is not None:
+                t = _t(w.get("time"))
+                if t is not None and 0 < t - start < 6 * 3600:
+                    self.elapsed[wv].append(t - start)
+                    self._med.pop(wv, None)
+
+    # ------------------------------------------------------------ per-wave numbers
+    def at(self, w):
+        """Usual seconds from a run's start to the end of wave w (median, so a paused boon screen
+        doesn't skew it), or None with fewer than 3 runs."""
+        if w not in self._med:
+            v = self.elapsed.get(w)
+            self._med[w] = statistics.median(v) if v and len(v) >= 3 else None
+        return self._med[w]
 
     def to_reach(self, w):
-        """Seconds from a run's start until it reaches wave w (= finishes wave w-1)."""
-        return sum(self.wave_time(k) for k in range(1, w))
+        """Usual seconds from a run's start until it reaches wave w (= finishes wave w-1). Past the
+        waves with data: the last known time plus the recent per-wave pace."""
+        if w <= 1:
+            return 0.0
+        v = self.at(w - 1)
+        if v is not None:
+            return v
+        known = [k for k in self.elapsed if k < w - 1 and self.at(k) is not None]
+        if not known:
+            return 20.0 * (w - 1)
+        k = max(known)
+        older = [j for j in known if j <= k - 10]
+        lo = max(older) if older else None
+        pace = (self.at(k) - self.at(lo)) / (k - lo) if lo else self.at(k) / k
+        return self.at(k) + max(1.0, pace) * (w - 1 - k)
 
-    def run_length(self, end, dur):
-        # a death mid-wave: count half of the wave it died on
-        return dur if dur is not None else self.to_reach(end) + self.wave_time(end) / 2
+    def wave_time(self, w):
+        return max(1.0, self.to_reach(w + 1) - self.to_reach(w))
 
-    def reached(self, w):
-        """Finished runs that got to wave w."""
-        return [(e, d) for e, d in self.runs if e >= w]
+    def health_avg(self):
+        """{wave: average health %} over the selected runs (for the chart)."""
+        if self._hp_avg is None:
+            self._hp_avg = {w: sum(p for p, _ in v) / len(v) for w, v in self.health.items() if v}
+        return self._hp_avg
 
+    def ends_pct(self):
+        n = sum(self.ends.values())
+        return {w: 100 * c / n for w, c in self.ends.items()} if n else {}
+
+    # ------------------------------------------------------------ the run in progress
     def expected_end(self, w):
         """(average end wave, best end wave, runs) of the runs that reached wave w, or None."""
-        rs = self.reached(w)
-        if not rs:
-            return None
-        ends = [e for e, _ in rs]
-        return sum(ends) / len(ends), max(ends), len(ends)
+        n = s = 0
+        best = None
+        for e, c in self.ends.items():
+            if e >= w:
+                n += c
+                s += e * c
+                best = e if best is None else max(best, e)
+        return (s / n, best, n) if n else None
 
     def remaining(self, w, in_wave):
-        """Expected seconds left in a run that is on wave w and has spent in_wave s on it.
-        Averaged over the runs that got this far; a run that went further counts its extra time."""
-        rs = self.reached(w)
-        if not rs:
-            return self.wave_time(w) / 2
+        """Expected seconds left in a run that is on wave w and has spent in_wave s on it."""
         base = self.to_reach(w) + in_wave
-        left = [max(0.0, self.run_length(e, d) - base) for e, d in rs]
-        return sum(left) / len(left)
+        left = [max(0.0, (d if d is not None else self.to_reach(e) + self.wave_time(e) / 2) - base)
+                for e, d, _ in self.runs if e >= w]
+        return sum(left) / len(left) if left else self.wave_time(w) / 2
 
     def eta(self, target, cur, in_wave):
-        """Seconds until a run reaches wave `target`, the current run being on wave `cur` for
-        in_wave s. -> (seconds, this_run): this_run False means the current run is already at or
-        past it, so the estimate is for the next run (this run's expected remaining time plus the
-        usual time from a run's start to that wave)."""
+        """Seconds until a run reaches wave `target` (the current run being on `cur` for in_wave s).
+        -> (seconds, this_run): this_run False = it's for the next run."""
         if target > cur:
             return max(0.0, self.to_reach(target) - self.to_reach(cur) - in_wave), True
         return self.remaining(cur, in_wave) + self.to_reach(target), False

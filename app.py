@@ -22,7 +22,6 @@ import event_collector as ec      # noqa: E402
 import rainbow_ping as rp         # noqa: E402
 import rainbow_fp                 # noqa: E402
 import replay
-import bg_calc
 import resource_bar as rb         # noqa: E402
 import hud                        # noqa: E402
 import enemies                    # noqa: E402
@@ -32,7 +31,6 @@ import enemy_stats                # noqa: E402
 import planner                    # noqa: E402
 import pets                       # noqa: E402
 import snowtab                    # noqa: E402
-import value                      # noqa: E402
 import runtime                    # noqa: E402
 import chores                     # noqa: E402
 import bombs                      # noqa: E402
@@ -93,7 +91,6 @@ CHIMES = [("floors", "Rainbow / golden floor", "Three ascending trills"),
           ("best_wave", "New best wave", "Off"),
           ("milestone", "Resource milestone", "Fanfare"),
           ("snow_afford", "Snowflake upgrade affordable", "Fanfare"),
-          ("upgrade_timing", "Good time to upgrade", "Fanfare"),
           ("pet", "Pet levelled up", "Fanfare")]
 
 
@@ -2203,11 +2200,9 @@ class App:
         self.afford_alerted = None       # (track, level) we already chimed for
         self.pet_levels = self.s.get("pet_levels")          # confirmed [Jingle Bug, Coal Sprite]
         self.pet_pending = (None, 0)                         # (reading, times seen in a row)
-        self.ready_q, self.ready_busy, self.ready_again, self.ready_state = queue.Queue(), False, False, None
         self._build()
         self.engine.start()
         self.root.after(150, self.poll)
-        self.root.after(1500, self.ready_refresh)
         self.log("Obelisk Helper started. Press Start (or F8) to begin collecting.")
         if self._snow_reset is not None:
             self.log("Fresh start for corruption mode: snowflake upgrade levels set to 0 (the old ones, "
@@ -2288,10 +2283,6 @@ class App:
                                    font=("Segoe UI Semibold", 10), padx=10, pady=6, wraplength=440)
         self.notice_lbl.pack(side="left", fill="x", expand=True)
         self.wrap_to(self.notice, self.notice_lbl, 200, 420)
-        self.ready_lbl = tk.Label(bottom, text="Upgrade timing: checking…", bg=BG, fg=MUTED, anchor="w",
-                                  justify="left", font=("Segoe UI Semibold", 9), wraplength=700)
-        self.ready_lbl.pack(fill="x", pady=(4, 0))
-        self.wrap_to(bottom, self.ready_lbl, 300, 10)
         self.chime_lbl = ttk.Label(bottom, text="", foreground=ACCENT, background=BG, font=("Segoe UI", 9))
         self.chime_lbl.pack(anchor="w", pady=(2, 0))
         lf = ttk.Frame(bottom, style="Card.TFrame")
@@ -2327,19 +2318,14 @@ class App:
         nb.add(stats_tab, text="Stats")
         up_tab = ttk.Frame(nb, padding=(0, 8))
         nb.add(up_tab, text="Upgrades")
-        val_tab = ttk.Frame(nb, padding=(0, 8))
-        nb.add(val_tab, text="Value")
-        self.val_tab = val_tab
         self._build_runs(runs_tab)
         self._build_stats(stats_tab)
         self._build_upgrades(up_tab)
-        self._build_value(val_tab)
         en_tab = ttk.Frame(nb, padding=(0, 8))
         nb.add(en_tab, text="Enemies")
         self.en_tab = en_tab
         self._build_enemies(en_tab)
-        nb.bind("<<NotebookTabChanged>>", lambda e: self.value_maybe_refresh())
-        nb.bind("<<NotebookTabChanged>>", lambda e: self.enemies_refresh(), add="+")
+        nb.bind("<<NotebookTabChanged>>", lambda e: self.enemies_refresh())
         nb.bind("<<NotebookTabChanged>>", lambda e: self.runs_shown(), add="+")
         if "--show-runs" in sys.argv:
             nb.select(runs_tab)
@@ -2347,8 +2333,6 @@ class App:
             nb.select(stats_tab)
         if "--show-upgrades" in sys.argv:
             nb.select(up_tab)
-        if "--show-value" in sys.argv:
-            nb.select(val_tab)
         if "--show-controls" in sys.argv:
             nb.select(ctl)
 
@@ -2745,7 +2729,7 @@ class App:
         self.alert_hits = []                   # times a kept alert went off (since it was set)
         if self.s.get("alert_keep", False) and self.s.get("alert_armed", False):
             self.root.after(500, self.toggle_alert)  # a kept alert survives a restart of the helper
-        self.rt = runtime.Model([], [])
+        self.rt, self._rt_key = runtime.Totals([], []), "none"
         self._live_wave, self._wave_began = None, None
         flt = ttk.Frame(tab)
         flt.pack(fill="x", pady=(10, 0))
@@ -2787,19 +2771,26 @@ class App:
             c.bind("<Button-1>", lambda e, k=key: self.chart_click(k, e.x))
             self.charts[key] = c
 
-    def run_filter(self):
-        """Runs from the chosen build through to the latest one ("All runs" = everything)."""
-        f = self.v_hpf.get()
-        bid = int(f.split()[1]) if f.startswith("Build ") else None
+    def totals(self):
+        """Running totals (runtime.Totals) over the runs picked in "Show runs". Built once per
+        selection (~0.15 s); after that each finished run is added as it ends (totals_add_run)."""
+        f = self.v_hpf.get() if hasattr(self, "v_hpf") else "All runs"
+        key = int(f.split()[1]) if f.startswith("Build ") else None
+        if self._rt_key != key:
+            self.rt = runtime.Totals(self.runs_rows, self.wave_rows, key)
+            self._rt_key = key
+        return self.rt
 
-        def keep(row):
-            if bid is None:
-                return True
-            b = str(row.get("build_id", ""))
-            return b.isdigit() and int(b) >= bid
-        runs = [r for r in self.runs_rows if keep(r)]
-        waves = [w for w in self.wave_rows if keep(w) and w["health_pct"] != ""]
-        return runs, waves
+    def totals_add_run(self, row):
+        """A run just ended: add it (and its waves, the newest rows) to the totals."""
+        if self._rt_key == "none":
+            return                                   # not built yet: it'll include this run
+        rid, waves = str(row.get("run_id")), []
+        for w in reversed(self.wave_rows):
+            if str(w.get("run_id")) != rid:
+                break
+            waves.append(w)
+        self.totals().add_run(row, waves[::-1])
 
     def build_label(self, b):
         """e.g. 'Build 26 onward · 12-02 16:13 · Armor 14 -> 19, Spawn Time 7.6s -> 7.2s'"""
@@ -2825,17 +2816,6 @@ class App:
         except tk.TclError:
             pass
 
-    def run_stats(self):
-        runs, waves = self.run_filter()
-        ends = collections.Counter(int(r["end_wave"]) for r in runs)
-        n = sum(ends.values())
-        ends_pct = {w: 100 * c / n for w, c in ends.items()} if n else {}
-        hp = collections.defaultdict(list)
-        for w in waves:
-            hp[int(w["wave"])].append(float(w["health_pct"]))
-        hp_avg = {w: sum(v) / len(v) for w, v in hp.items()}
-        return runs, ends, ends_pct, hp, hp_avg
-
     def wave_from_changed(self):
         """'Hide waves below': saved, so it survives a restart."""
         try:
@@ -2853,8 +2833,8 @@ class App:
         return max(1, min(int(self.s.get("runs_from_wave", 1)), N - 9))
 
     def chart_span(self):
-        top = max([int(r["end_wave"]) for r in self.runs_rows] + [int(w["wave"]) for w in self.wave_rows]
-                  + [self.tracker.best or 0, 20])
+        top = max([int(r["end_wave"]) for r in self.runs_rows]
+                  + [self.tracker.wave or 0, self.tracker.best or 0, 20])
         return min(501, top + 1)          # was capped at 100, then 400: runs now go past it
 
     def wrap_to(self, frame, label, least, pad):
@@ -2941,37 +2921,29 @@ class App:
         self.hp_cb.configure(values=["All runs"] + [self.build_label(b) for b in reversed(self.builds)])
         per = collections.Counter(str(r.get("build_id", "")) for r in self.runs_rows)
         self.hp_tint = [False] + [per[str(b["build_id"])] > 10 for b in reversed(self.builds)]
-        runs, ends, ends_pct, hp, hp_avg = self.run_stats()
-        if runs:
-            ws = sorted(int(r["end_wave"]) for r in runs)
-            self.run_sum.configure(text=f"{len(runs)} runs · average end wave {sum(ws) / len(ws):.1f} · "
+        rt = self.totals()
+        if rt.runs:
+            ws = sorted(e for e, _, _ in rt.runs)
+            self.run_sum.configure(text=f"{len(ws)} runs · average end wave {sum(ws) / len(ws):.1f} · "
                                         f"median {ws[len(ws) // 2]} · best {ws[-1]}")
         else:
             self.run_sum.configure(text="No finished runs recorded yet")
-        # timing model for the selected runs (waves they have too little data on come from all runs)
-        sel_w = self.run_filter()[1]
-        # (rebuilt only when a wave or run was added or the selection changed: a rebuild reads every row)
-        key_all = (len(self.wave_rows), len(self.runs_rows))
-        if getattr(self, "_rt_key", None) != key_all:
-            self.rt_all = runtime.Model(self.wave_rows, self.runs_rows)
-            self._rt_key, self._rt_sel_key = key_all, None
-        key_sel = key_all + (self.v_hpf.get(),)
-        if self._rt_sel_key != key_sel:
-            self.rt = (runtime.Model(sel_w, runs, fallback=self.rt_all) if len(runs) < len(self.runs_rows)
-                       else self.rt_all)
-            self._rt_sel_key = key_sel
         N = self.chart_span()
-        self._bars(self.charts["ends"], ends_pct, N, "#7cc4ff", lambda v: f"{v:.0f}%")
-        self._bars(self.charts["health"], hp_avg, N, GOOD, lambda v: f"{v:.0f}%", ymax=100)
-        self.draw_live_run(runs, hp, hp_avg, N)
+        self._bars(self.charts["ends"], rt.ends_pct(), N, "#7cc4ff", lambda v: f"{v:.0f}%")
+        self._bars(self.charts["health"], rt.health_avg(), N, GOOD, lambda v: f"{v:.0f}%", ymax=100)
+        self.draw_live_run(N)
 
     def live_waves(self):
         """{wave: health %} for the waves this run has finished so far."""
-        rid = str(self.tracker.run_id)
-        return {int(w["wave"]): float(w["health_pct"]) for w in self.wave_rows
-                if str(w.get("run_id")) == rid and str(w.get("health_pct", "")) not in ("", "None")}
+        rid, out = str(self.tracker.run_id), {}
+        for w in reversed(self.wave_rows):           # this run's rows are the newest ones
+            if str(w.get("run_id")) != rid:
+                break
+            if str(w.get("health_pct", "")) not in ("", "None"):
+                out[int(w["wave"])] = float(w["health_pct"])
+        return out
 
-    def draw_live_run(self, runs, hp, hp_avg, N):
+    def draw_live_run(self, N):
         """Overlay this run on the charts and compare it with the runs picked in "Show runs"."""
         mine = self.live_waves()
         c = self.charts["health"]
@@ -2990,8 +2962,8 @@ class App:
                 ce.create_line(x, 6, x, int(ce["height"]) - 20, fill="white", dash=(3, 2))
                 ce.create_text(x + 4, 8, text="now", anchor="w", fill="white", font=("Segoe UI", 8))
 
-        rid = str(self.tracker.run_id)
-        others = [r for r in runs if str(r.get("run_id")) != rid]
+        rt = self.totals()                           # finished runs only: never this one
+        others = rt.runs
         T = self.tiles
         for key in ("last", "vs", "past", "alike"):
             T[key][0].configure(text="–", fg=FG); T[key][1].configure(text="")
@@ -3001,8 +2973,7 @@ class App:
         w = max(mine)
         pct = mine[w]
         # the same wave in the selected runs (this run left out)
-        theirs = [float(x["health_pct"]) for x in self.run_filter()[1]
-                  if int(x["wave"]) == w and str(x.get("run_id")) != rid]
+        theirs = [p for p, _ in rt.health.get(w, ())]
         avg = sum(theirs) / len(theirs) if theirs else None
         col = FG if avg is None else GOOD if pct >= avg + 3 else WARN if pct <= avg - 3 else FG
         T["last"][0].configure(text=f"Wave {w} · {pct:.0f}%", fg=col)
@@ -3015,14 +2986,11 @@ class App:
         T["vs"][0].configure(text=f"{better:.0f}%", fg=col)
         T["vs"][1].configure(text=f"of {len(theirs)} runs had less health at wave {w} · their average {avg:.0f}%")
         if others:
-            reached = 100 * sum(1 for r in others if int(r["end_wave"]) > w) / len(others)
+            reached = 100 * sum(1 for e, _, _ in others if e > w) / len(others)
             T["past"][0].configure(text=f"{reached:.0f}%")
             T["past"][1].configure(text=f"of {len(others)} selected runs finished wave {w}")
         # how far did runs that were about this healthy at this wave go?
-        ends = {str(r.get("run_id")): int(r["end_wave"]) for r in others}
-        alike = [ends[str(x.get("run_id"))] for x in self.run_filter()[1]
-                 if int(x["wave"]) == w and str(x.get("run_id")) in ends
-                 and abs(float(x["health_pct"]) - pct) <= 10]
+        alike = [e for p, e in rt.health.get(w, ()) if abs(p - pct) <= 10]
         if len(alike) >= 3:
             T["alike"][0].configure(text=f"Wave {sum(alike) / len(alike):.1f}")
             T["alike"][1].configure(text=f"on average · best {max(alike)} · {len(alike)} runs within 10% "
@@ -3063,16 +3031,17 @@ class App:
         w = int((x - L) // pw) + lo
         if not lo <= w <= N:
             self.hover_lbl.configure(text=""); return
-        runs, ends, ends_pct, hp, hp_avg = self.run_stats()
+        rt = self.totals()
+        ends, ends_pct = rt.ends, rt.ends_pct()
         if key == "ends":
             reached = sum(c2 for wv, c2 in ends.items() if wv >= w)
             n = sum(ends.values())
             txt = (f"Wave {w}: {ends.get(w, 0)} of {n} runs ended here ({ends_pct.get(w, 0):.0f}%) · "
                    f"{100 * reached / n:.0f}% of runs reached wave {w}") if n else f"Wave {w}: no runs yet"
         else:
-            v = hp.get(w)
-            txt = (f"Wave {w}: average {hp_avg[w]:.0f}% health left (lowest {min(v):.0f}%, highest {max(v):.0f}%, "
-                   f"{len(v)} waves)") if v else f"Wave {w}: no data yet"
+            v = [p for p, _ in rt.health.get(w, ())]
+            txt = (f"Wave {w}: average {sum(v) / len(v):.0f}% health left (lowest {min(v):.0f}%, highest {max(v):.0f}%, "
+                   f"{len(v)} runs)") if v else f"Wave {w}: no data yet"
         self.hover_lbl.configure(text=txt + "\n" + self.wave_timing(w), fg=ACCENT)
 
     def chart_click(self, key, x):
@@ -3098,18 +3067,18 @@ class App:
         if cur is None or self.tracker.dead:
             return "", None
         now = now or time.time()
-        secs, this_run = self.rt.eta(w, cur, self.in_wave(now))
+        secs, this_run = self.totals().eta(w, cur, self.in_wave(now))
         at = datetime.datetime.fromtimestamp(now + secs).strftime("%H:%M")
         return f"in ~{runtime.fmt(secs)} (≈{at})", this_run
 
     def wave_timing(self, w):
-        avg = self.rt.to_reach(w)
+        avg = self.totals().to_reach(w)
         txt = f"⏱ Runs reach wave {w} about {runtime.fmt(avg)} after they start"
         eta, this_run = self.eta_text(w)
         if eta and this_run:
             txt += f" · this run: {eta}"
         elif eta:
-            left = self.rt.remaining(self.tracker.wave, self.in_wave())
+            left = self.totals().remaining(self.tracker.wave, self.in_wave())
             txt += (f" · this run is past it, so the next run: {eta}"
                     f" = ~{runtime.fmt(left)} left in this run + {runtime.fmt(avg)}")
         return txt
@@ -3246,7 +3215,7 @@ class App:
             self._cfg(self.run_wave, text=f"Wave {cur}", fg=GOOD if tr.best and cur >= tr.best else FG)
             self._cfg(self.run_live, text=f"Run #{tr.run_id}  ·  best wave {tr.best}" +
                                     ("  ·  new best!" if tr.best and cur >= tr.best else ""))
-            usual = self.rt.to_reach(cur) + self.in_wave(now)
+            usual = self.totals().to_reach(cur) + self.in_wave(now)
             if tr.seen_from_start and tr.run_start:
                 el = now - tr.run_start
                 d = el - usual
@@ -3256,10 +3225,10 @@ class App:
             else:
                 self._cfg(T["time"][0], text=f"~{runtime.fmt(usual)}")
                 self._cfg(T["time"][1], text="estimated (joined this run partway)")
-            ex = self.rt.expected_end(cur)
+            ex = self.totals().expected_end(cur)
             if ex:
                 avg_end, best_end, n = ex
-                left = self.rt.remaining(cur, self.in_wave(now))
+                left = self.totals().remaining(cur, self.in_wave(now))
                 self._cfg(T["end"][0], text=f"Wave {avg_end:.1f}")
                 self._cfg(T["end"][1], text=f"in ~{runtime.fmt(left)} · best {best_end} · from {n} runs that "
                                            f"reached wave {cur}")
@@ -3295,8 +3264,8 @@ class App:
                 self.enemies_refresh()
             else:
                 self.runs_rows.append(row)
+                self.totals_add_run(row)
                 self.log(f"Run ended on wave {row['end_wave']} (max health {row['max_health']}).")
-                self.ready_refresh()
             self.redraw_runs_soon(now=kind != "wave_done")
         tr = self.tracker
         self.engine_track("corruption", tr)
@@ -3308,13 +3277,9 @@ class App:
             self._max_cand = (health[1], n)
             if n >= 6:
                 self.max_confirmed = health[1]
-        mx = getattr(self, "max_confirmed", None)
-        if (self.cur_build and mx and self.cur_build.get("max_health")
-                and int(mx) > int(self.cur_build["max_health"])):     # max health only goes up
-            vals = {k: self.cur_build.get(k, "") for k in stats.STATS}
-            self.new_build(vals, mx, f"max health is now {mx}")
-            self.warn("max_health", f"Max health went up to {mx} - other stats may have changed too. "
-                                    "Consider refreshing your stats.")
+        # (A max health rise used to start a new build. It mostly comes from best-wave milestones,
+        # which the planning treats as part of the run, not a new build - and each build cost a
+        # 5 s recalculation. Runs still record their max health; builds come from stat reads.)
         self.check_alert()
         self.check_best()
         self.update_live(t)
@@ -3330,248 +3295,6 @@ class App:
                 self.log(f"Normal-mode run ended on wave {row['end_wave']} (added to the archive).")
         self.n_seen = t
         self.update_live(t)
-
-    # ---------------------------------------------------------- value tab (demonstrated upgrade value)
-    def _build_value(self, tab):
-        head = ttk.Frame(tab)
-        head.pack(fill="x")
-        ttk.Label(head, text="Demonstrated value of upgrades", style="Head.TLabel").pack(side="left")
-        ttk.Button(head, text="Recalculate", command=lambda: self.value_maybe_refresh(force=True)).pack(side="right")
-        self.val_modes = {"All waves": lambda w: True,
-                          "Boss waves (5, 10, 15…)": lambda w: w % 5 == 0,
-                          "Normal waves": lambda w: w % 5 != 0,
-                          "Highroll (best quarter of runs)": lambda w: True,
-                          "Kill speed (coins per hour)": lambda w: True}
-        self.v_valmode = tk.StringVar(value="All waves")
-        cb = ttk.Combobox(head, textvariable=self.v_valmode, values=list(self.val_modes), state="readonly", width=30)
-        cb.pack(side="right", padx=8)
-        cb.bind("<<ComboboxSelected>>", lambda e: self.value_maybe_refresh())
-        self.val_desc = ttk.Label(tab, text=("Every time your fight stats changed: HP left at the end of each wave in the runs just "
-                             "after, minus the same wave in the runs just before (the wave you died on never counts). "
-                             "Stats bought together are shown together - their credit isn't split. A change with "
-                             "only a run or two behind it is folded into the next one. The thin line is the likely "
-                             "range; hatched bars could still be noise."),
-                  foreground=MUTED, background=BG, font=("Segoe UI", 9), wraplength=700,
-                  justify="left")
-        self.val_desc.pack(anchor="w", pady=(4, 0))
-        self.val_desc_avg = self.val_desc.cget("text")
-        self.val_note = ttk.Label(tab, text="", foreground=MUTED, background=BG, font=("Segoe UI", 9),
-                                  wraplength=700, justify="left")
-        self.val_note.pack(side="bottom", anchor="w", pady=(6, 0))
-        box = tk.Frame(tab, bg=CARD)
-        box.pack(fill="both", expand=True, pady=(8, 0))
-        self.val_canvas = tk.Canvas(box, height=300, bg=CARD, highlightthickness=0)
-        sb = ttk.Scrollbar(box, command=self.val_canvas.yview)
-        self.val_canvas.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.val_canvas.pack(side="left", fill="both", expand=True)
-        self.val_canvas.bind("<Configure>", lambda e: self.draw_value())
-
-        def wheel(e):
-            self.val_canvas.yview_scroll(int(-e.delta / 120) * 3, "units")
-        self.val_canvas.bind("<Enter>", lambda e: self.val_canvas.bind_all("<MouseWheel>", wheel))
-        self.val_canvas.bind("<Leave>", lambda e: self.val_canvas.unbind_all("<MouseWheel>"))
-        self.val_res, self.val_key, self.val_busy = None, None, False
-        self.val_q = queue.Queue()
-
-    def value_maybe_refresh(self, force=False):
-        """Recalculate when the Value tab is showing and the data changed (it takes a second or two)."""
-        if self.nb.select() != str(self.val_tab) and not force:
-            return
-        mode = self.v_valmode.get()
-        key = (len(self.builds), len(self.wave_rows), mode, len(self.marks))
-        if key == self.val_key and not force:
-            return
-        if self.val_busy:
-            self.val_again = True                    # recalculate once the current one finishes
-            return
-        self.val_busy, self.val_key, self.val_again = True, key, False
-        self.val_note.configure(text="Calculating…")
-        keep = self.val_modes.get(mode, lambda w: True)
-        builds = list(self.builds)
-        waves = [w for w in self.wave_rows if str(w.get("wave", "")).isdigit() and keep(int(w["wave"]))]
-        few_waves = 2 if mode.startswith("Boss") else value.FEW_WAVES     # only 1 wave in 5 is a boss
-        marks = dict(self.marks)
-        metric = ("highroll" if mode.startswith("Highroll") else "speed" if mode.startswith("Kill speed")
-                  else "wave_end")
-
-        top_wave = max([int(w["wave"]) for w in waves] or [0])
-        keep_waves = [n for n in range(1, top_wave + 1) if keep(n)]
-
-        def work():
-            try:                                 # in its own process: it can't hold up the worker
-                self.val_q.put(bg_calc.purchases(marks=marks, few_waves=few_waves, metric=metric,
-                                                 keep_waves=keep_waves))
-                return
-            except Exception:
-                pass
-            try:
-                self.val_q.put(value.purchases(builds, waves, few_waves=few_waves, metric=metric, marks=marks))
-            except Exception as e:
-                self.val_q.put(e)
-        threading.Thread(target=work, daemon=True).start()
-
-    def on_value(self, res):
-        self.val_busy = False
-        if isinstance(res, Exception):
-            self.report_error("working out upgrade value", res)
-            return
-        self.val_res = res
-        self.draw_value()
-        if getattr(self, "val_again", False):
-            self.value_maybe_refresh()
-
-    def draw_value(self):
-        c = self.val_canvas
-        c.delete("all")
-        res = self.val_res
-        W = max(c.winfo_width(), 400)
-        if not res or not res["changes"]:
-            c.configure(scrollregion=(0, 0, W, 80))
-            c.create_text(W / 2, 40, text="Not enough data yet" if res is not None else "Open this tab to calculate",
-                          fill=MUTED, font=("Segoe UI", 10))
-            return
-        changes, solo = res["changes"], res["solo"]
-        hr = bool(changes) and "wall" in changes[0]
-        u = res.get("unit", "HP")
-        spd = u == "%"
-        fmt = (lambda v: f"{v:+.1f}%") if spd else (lambda v: f"{v:+.1f} HP")
-        self.val_desc.configure(text=(
-            "Kill speed: how much faster the same waves were cleared after each change - that many % more kills, "
-            "so coins from kills, per hour (Coin Bonus multiplies on top and isn't shown). Max Health can't change "
-            "it, so a Max-Health-only change is a noise check that should read 0%. Your own taps also speed up "
-            "waves, so time spent playing along blurs it." if spd else
-            self.val_desc_avg if not hr else
-            "Highroll: your best wave is what earns rewards, so each change is scored by your luckiest runs - the "
-            "average health of your best quarter of runs at the end of the wave before the boss wall (the boss "
-            "most runs die to; a run that died earlier counts as 0). Needs 10+ runs on each side; the thin line "
-            "is the likely range."))
-
-        def scale(rows, left, right):
-            lo = min([0.0] + [d["lo"] for d in rows])
-            hi = max([0.5] + [d["hi"] for d in rows])
-            pad = (hi - lo) * 0.05
-            lo, hi = lo - pad, hi + pad
-            return lambda v: left + (right - left) * (v - lo) / (hi - lo)
-
-        def bar(X, y, d, col, sure):
-            c.create_line(X(d["lo"]), y, X(d["hi"]), y, fill=col, width=1)
-            c.create_line(X(d["lo"]), y - 4, X(d["lo"]), y + 4, fill=col)
-            c.create_line(X(d["hi"]), y - 4, X(d["hi"]), y + 4, fill=col)
-            c.create_rectangle(min(X(0), X(d["value"])), y - 5, max(X(0), X(d["value"])), y + 5,
-                               fill=col, width=0, stipple="" if sure else "gray50")
-
-        def axis(X, y0, y1):
-            c.create_line(X(0), y0, X(0), y1, fill=MUTED)
-            c.create_text(X(0), y0 - 8, text="no change", fill=MUTED, font=("Segoe UI", 8))
-
-        y = 8
-        # ---- 1) per stat, only from purchases made on their own
-        c.create_text(10, y + 8, text="Per purchase - stats that were bought on their own", anchor="w", fill=FG,
-                      font=("Segoe UI Semibold", 10))
-        y += 24
-        if solo:
-            L, R, rowh = 250, 70, 34
-            X = scale(solo, L, W - R)
-            c.create_text(W - R - 4, y + 4, text="faster →" if spd else "more health left →", anchor="e", fill=MUTED, font=("Segoe UI", 8))
-            c.create_text(L + 4, y + 4, text="← slower" if spd else "← less", anchor="w", fill=MUTED, font=("Segoe UI", 8))
-            y += 14
-            axis(X, y, y + rowh * len(solo))
-            for i, d in enumerate(solo):
-                yc = y + rowh * i + rowh / 2
-                if i % 2:
-                    c.create_rectangle(0, yc - rowh / 2, W, yc + rowh / 2, fill="#30323a", width=0)
-                sure = not d["few"] and (d["lo"] > 0 or d["hi"] < 0)
-                col = MUTED if d["few"] else GOOD if d["value"] > 0 else WARN
-                sign = "-" if d["key"] in stats.LOWER_IS_BETTER else "+"
-                unit = value.UNIT.get(d["key"], "")
-                c.create_text(10, yc - 6, text=d["stat"], anchor="w", fill=MUTED if d["few"] else FG,
-                              font=("Segoe UI Semibold", 10))
-                sub = (f"per {sign}{d['step']:g}{unit} · from {d['purchases']:g} purchase"
-                       f"{'s' if d['purchases'] != 1 else ''}" + (" · few runs" if d["few"] else ""))
-                c.create_text(10, yc + 8, text=sub, anchor="w", fill=MUTED, font=("Segoe UI", 8))
-                bar(X, yc, d, col, sure)
-                c.create_text(W - 8, yc, text=fmt(d["value"]), anchor="e", fill=col,
-                              font=("Consolas", 10, "bold"))
-            y += rowh * len(solo) + 10
-        else:
-            c.create_text(10, y + 6, text="No stat has been bought on its own yet.", anchor="w", fill=MUTED,
-                          font=("Segoe UI", 9))
-            y += 24
-        # ---- 2) every change, newest first
-        y += 10
-        c.create_line(0, y, W, y, fill=LINE)
-        y += 8
-        c.create_text(10, y + 8, text="Every change to your fight stats - newest first", anchor="w", fill=FG,
-                      font=("Segoe UI Semibold", 10))
-        y += 24
-        L, R = 190, 70
-        X = scale(changes, L, W - R)
-        y += 12
-        y_axis = y
-        for i, d in enumerate(changes):
-            y0 = y
-            only_mh = list(d["stats"]) == ["max_health"]
-            sure = not d["few"] and (d["lo"] > 0 or d["hi"] < 0)
-            col = ACCENT if only_mh else MUTED if d["few"] else GOOD if d["value"] > 0 else WARN
-            t = c.create_text(10, y0 + 5, text="; ".join(d["changes"]), anchor="nw", width=W - 20,
-                              fill=FG if not d["few"] else MUTED, font=("Segoe UI Semibold", 9))
-            x0_, y1_, x1_, y2_ = c.bbox(t)
-            b = d["first_build"] if d["first_build"] == d["last_build"] else f"{d['first_build']}-{d['last_build']}"
-            lines = [f"Build {b} · {d['time'][5:16]}",
-                     f"runs {d['runs_before']} → {d['runs_after']} · {d['waves']} waves" if "wall" not in d else
-                     f"runs {d['runs_before']} → {d['runs_after']}"]
-            if "wall" in d:
-                lines.append(f"reached wave {d['wall']}: {100 * d['reach_before']:.0f}% → {100 * d['reach_after']:.0f}%")
-            if only_mh:
-                lines.append(f"noise check: should be {fmt(d.get('expect', d['max_health']))}")
-            elif d["max_health"] and not spd:
-                lines.append(f"{d['max_health']:+g} HP of it is max health")
-            if d["few"]:
-                lines.append("few runs - could be noise")
-            ys = y2_ + 3
-            for j, ln in enumerate(lines):
-                c.create_text(10, ys + 12 * j, text=ln, anchor="nw", fill=MUTED, font=("Segoe UI", 8))
-            y = ys + 12 * len(lines) + 6
-            yc = (ys + y - 6) / 2
-            bar(X, yc, d, col, sure)
-            if only_mh:                                     # where the yardstick should land
-                ex = d.get("expect", d["max_health"])
-                c.create_line(X(ex), yc - 8, X(ex), yc + 8, fill=ACCENT, width=2)
-            c.create_text(W - 8, yc, text=fmt(d["value"]), anchor="e", fill=col,
-                          font=("Consolas", 10, "bold"))
-            if i % 2:
-                c.tag_lower(c.create_rectangle(0, y0, W, y, fill="#30323a", width=0))
-        c.tag_raise(c.create_line(X(0), y_axis, X(0), y, fill=MUTED))
-        c.create_text(X(0), y_axis - 8, text="no change", fill=MUTED, font=("Segoe UI", 8))
-        y += 10
-        c.configure(scrollregion=(0, 0, W, y))
-
-        mode = self.v_valmode.get()
-        keep = self.val_modes.get(mode, lambda w: True)
-        nw = sum(1 for w in self.wave_rows if str(w.get("build_id", "")).isdigit()
-                 and str(w.get("wave", "")).isdigit() and keep(int(w["wave"])))
-        txt = f"{mode}: {nw:,} wave ends across {len(self.builds)} builds. "
-        if spd:
-            txt = f"{mode}: % faster at clearing the same waves, from {nw:,} wave timings. "
-        if hr:
-            txt = (f"{mode}: the HP numbers are the change in health your best quarter of runs had at the end of "
-                   f"the wave before the boss wall (shown on each row), so they swing far more than averages. ")
-        checks = [d for d in changes if list(d["stats"]) == ["max_health"] and not d["few"]]
-        if checks and spd:
-            d = checks[0]
-            txt += (f"Noise check: build {d['first_build']} only added max health, which can't change kill speed - "
-                    f"it measured {d['value']:+.1f}%, so any single row can be off by about "
-                    f"±{max(abs(d['value']), (d['hi'] - d['lo']) / 2):.0f}%. ")
-        elif checks:
-            d = checks[0]
-            txt += (f"Noise check: build {d['first_build']} only added {d['max_health']:+g} max health, which must "
-                    f"show as exactly {d['max_health']:+g} HP - it measured {d['value']:+.1f}, so any single "
-                    f"row can be off by about ±{max(abs(d['value'] - d['max_health']), (d['hi'] - d['lo']) / 2):.0f} HP. ")
-        sure = [d["stat"] for d in solo if not d["few"] and d["lo"] > 0]
-        txt += (("Clearly faster so far: " if spd else "Clearly helping so far: ") + ", ".join(sure) + ". ") if sure             else "No single stat stands out clearly yet. "
-        txt += "Only fight stats count; resource stats (Spawn Time, Coin Bonus…) don't split the comparison."
-        self.val_note.configure(text=txt)
 
     # ---------------------------------------------------------- upgrades tab (snowflake planner)
     def _build_upgrades(self, tab):
@@ -3920,7 +3643,6 @@ class App:
         self.marks[bid] = note
         tracker._append(MARKS_CSV, ["build_id", "time", "note"],
                         {"build_id": bid, "time": self.cur_build.get("time", ""), "note": note})
-        self.value_maybe_refresh()
 
     def mark_of(self, b):
         return self.marks.get(str(b.get("build_id"))) if b else None
@@ -4053,7 +3775,6 @@ class App:
             self.marks[str(row["build_id"])] = note
             ch = [f"✎ {note}"] + ch
         self.log(f"New build #{row['build_id']} ({reason})" + (": " + "; ".join(ch) if ch else "."), "good")
-        self.ready_refresh()
         self.redraw_runs()
         self.refresh_stats()
 
@@ -4312,44 +4033,6 @@ class App:
         if "snowflakes" in vals and hasattr(self, "lv_vars"):
             self.snowflakes_update(snow_old, vals["snowflakes"])
 
-    # ---------------------------------------------------------- upgrade timing
-    def ready_refresh(self):
-        """Is your latest stat change measured yet? Recalculated after every run and new build (~5 s, in a
-        separate process - bg_calc)."""
-        if self.ready_busy:
-            self.ready_again = True
-            return
-        if not self.builds:
-            return
-        self.ready_busy, self.ready_again = True, False
-        builds, waves, marks = list(self.builds), list(self.wave_rows), dict(self.marks)
-        latest = builds[-1]["build_id"]
-
-        def work():
-            try:                                 # in its own process: ~5 s of pure Python that, in a
-                self.ready_q.put(bg_calc.purchases(marks=marks, latest=latest))   # thread, stalled the worker
-                return
-            except Exception:
-                pass
-            try:
-                self.ready_q.put(value.readiness(value.purchases(builds, waves, marks=marks), latest))
-            except Exception as e:
-                self.ready_q.put(e)
-        threading.Thread(target=work, daemon=True).start()
-
-    def on_ready(self, r):
-        self.ready_busy = False
-        if isinstance(r, Exception):
-            self.report_error("checking upgrade timing", r)
-        else:
-            self.ready_lbl.configure(text=r["text"], fg=GOOD if r["state"] == "ready" else MUTED)
-            if r["state"] == "ready" and self.ready_state == "wait":     # just became ready (never at startup)
-                self.chime("upgrade_timing", f"Good time to upgrade - {r['change']} is measured "
-                                            f"(±{r['hw']:.0f} HP from {r['runs']} runs)")
-            self.ready_state = r["state"]
-        if self.ready_again:
-            self.ready_refresh()
-
     # ---------------------------------------------------------- chimes + warnings
     def chime_sound(self, key):
         default = next((d for k, _, d in CHIMES if k == key), "Fanfare")
@@ -4569,24 +4252,6 @@ class App:
                     self.on_plan(*item)
                 except Exception as e:
                     self.report_error("updating the upgrade plan", e)
-            while True:
-                try:
-                    res = self.val_q.get_nowait()
-                except queue.Empty:
-                    break
-                try:
-                    self.on_value(res)
-                except Exception as e:
-                    self.report_error("drawing upgrade value", e)
-            while True:
-                try:
-                    r = self.ready_q.get_nowait()
-                except queue.Empty:
-                    break
-                try:
-                    self.on_ready(r)
-                except Exception as e:
-                    self.report_error("showing upgrade timing", e)
         finally:
             self.root.after(150, self.poll)
 
