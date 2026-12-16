@@ -45,6 +45,7 @@ tracker.WRITE = not TESTING
 SETTINGS = os.path.join(HERE, "settings.json")
 LOGFILE = os.path.join(HERE, "obelisk_helper.log")
 MARKS_CSV = os.path.join(HERE, "data", "marks.csv")
+GEMS_CSV = os.path.join(HERE, "data", "gems.csv")             # your gem count about once a minute
 RESOURCES_CSV = os.path.join(HERE, "data", "resources.csv")   # resource totals every 30 s (coins per hour)
 HITS = os.path.join(HERE, "hits")
 STAR_BADGES = os.path.join(HERE, "data", "star_badges")      # each star's badge symbol, learned on arrival
@@ -2107,7 +2108,25 @@ class Engine(threading.Thread):
                 self.emit("needs_you", "A rainbow floor is still there after the floor bomber's 3 follow-ups "
                                        "- it needs finishing off by hand.")
 
+    GEM_EVERY = 60.0                      # s between gem-count log lines
+
+    def gem_check(self, img, L):
+        """About once a minute: read the gem count in the game's top bar. Two reads in a row (a few
+        seconds apart) must agree before it's logged, so a momentary misread never is."""
+        now = time.time()
+        if now < getattr(self, "gem_next", 0):
+            return
+        g = hud.read_gems(img, L, self.D)
+        prev = getattr(self, "gem_cand", None)
+        self.gem_cand = g
+        if g is None or g != prev:
+            self.gem_next = now + 3                  # try again shortly
+            return
+        self.gem_next, self.gem_cand = now + self.GEM_EVERY, None
+        self.emit("gems", g, now)
+
     def slow_checks(self, img, L, top, visible):
+        self.gem_check(img, L)
         # resource bar (visible on every event tab): accept a reading only when two in a row agree.
         # (Corruption mode's purple coin and snowflake count as Coins and Snowflakes - see rb.ALIASES.)
         if True:
@@ -3980,6 +3999,15 @@ class App:
     RES_LOG_EVERY = 30            # seconds between rows of data/resources.csv
     RES_KEYS = list(DEFAULT_NAMES)
 
+    def on_gems(self, g, t):
+        """Gem count (the game's top bar), about once a minute: in the log and data/gems.csv."""
+        old = getattr(self, "gems_last", None)
+        self.gems_last = g
+        ch = "" if old is None or old == g else f" ({g - old:+,})"
+        self.log(f"Gems: {g:,}{ch}")
+        if "--no-lock" not in sys.argv:
+            tracker._append(GEMS_CSV, ["time", "gems"], {"time": tracker._ts(t), "gems": g})
+
     def log_resources(self, vals, t):
         """Every 30 s: your resource totals (coins first) with the run, wave and best wave, in
         data/resources.csv - so coins per hour can be measured against how far your runs get.
@@ -4090,6 +4118,7 @@ class App:
         if hasattr(self, "stats_read_btn"):
             self.stats_read_btn.configure(style="Alert.TButton" if stale else "TButton")
 
+    BAR_MIN_DROP = 50                # event bars: smaller drops aren't worth a comment
     COIN_MIN_SPEND = 1000            # no coin upgrade left costs less; smaller "drops" are misreads (often ~560)
 
     def spendable(self, key):
@@ -4116,6 +4145,8 @@ class App:
         if not self.spendable(key):
             return
         if key == "gems" and amount < self.COIN_MIN_SPEND:
+            return
+        if self.is_bar(key) and amount < self.BAR_MIN_DROP:
             return
         self.drops[key] = self.drops.get(key, 0) + amount
         self.log(f"⚠ {self.name_of(key)} went down by {amount:,} - you probably spent some.", "warn")
@@ -4289,6 +4320,8 @@ class App:
             self.on_hud_n(ev[1], ev[2], ev[3], ev[4])
         elif kind == "resources":
             self.on_resources(ev[1], ev[2])
+        elif kind == "gems":
+            self.on_gems(ev[1], ev[2])
         elif kind == "new_icon":
             self.order = []                 # force a rebuild with the new icon
         elif kind == "rainbow":

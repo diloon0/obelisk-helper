@@ -16,6 +16,7 @@ WAVE_BOX = (1230, 307, 1480, 336)      # "Wave:N [Boss]   Best Wave:M"   (refere
 HEALTH_BOX = (1066, 228, 1262, 254)    # "Health cur/max" inside the player's green bar
 BAR_ROW = (1076, 232, 1257, 233)       # a thin strip of the health bar above the text
 MAX_ERR = 0.22
+GEM_BOX = (590, 121, 698, 142)         # the gem count in the game's top bar (right-aligned, left of the gem icon)
 
 
 class Digits:
@@ -187,6 +188,26 @@ def read_health(img, L, D):
     if f is not None and abs(f - c / mx) > 0.08:
         return None
     return c, mx
+
+
+def read_gems(img, L, D):
+    """Your gem count from the game's top bar -> int or None."""
+    r = _pieces(img, L, GEM_BOX)
+    if not r:
+        return None
+    ps, grey, lab = r
+    ps = [p for p in ps if p["h"] >= 9 * L.s]
+    if not ps:
+        return None
+    base = float(np.median([p["y"] + p["h"] for p in ps]))
+    ps = [p for p in ps if abs(p["y"] + p["h"] - base) <= 2 * L.s]
+    for a, b in zip(ps, ps[1:]):                  # one number: no word gaps
+        if b["x"] - (a["x"] + a["w"]) > 7 * L.s:
+            return None
+    g, e = _classify(rb._cells({"grey": grey}, lab, ps, L.s, D), D)
+    if not g or e > MAX_ERR:
+        return None
+    return int(g)
 
 
 def learn(samples):

@@ -112,6 +112,24 @@ def _best_digit(c, T):
     return labels[i], float(per[i])
 
 
+def _best_digit2(c, T):
+    """_best_digit, plus the error of the best example of any *other* digit."""
+    _, labels, arr, starts, buf = _stacked(T)
+    np.subtract(arr, np.asarray(c, dtype=arr.dtype), out=buf)
+    np.abs(buf, out=buf)
+    per = np.minimum.reduceat(buf.reshape(len(buf), -1).mean(axis=1), starts)
+    order = np.argsort(per, kind="stable")
+    i = int(order[0])
+    return labels[i], float(per[i]), float(per[order[1]]) if len(order) > 1 else 9.0
+
+
+# A digit that isn't a near-exact match must beat every other digit clearly, or the number counts as
+# unread this time (the bar takes the middle of several reads, so it just waits for a clean one).
+# Dec 16, two-row corruption bar: 602 read as 802, 3388 as 3380, 8 as 0 - each by a margin under
+# 1.3x, while every right digit won by over 1.5x or matched within 0.05.
+CLEAR_ERR, CLEAR_MARGIN = 0.05, 1.4
+
+
 def _cells(m, lab, run, s, T=None):
     """One normalised cell per digit. Each text piece (glyph + its shadow) is split by
     width into digit-sized cells; the cell keeps the stroke's position, so a narrow
@@ -325,11 +343,12 @@ def read_bar(bgr, L, T, learn_new=False, unknown=None):
         val = None
         run, dot = _split_dot(run, L.s)
         if run and T.digits:
-            ds, worst = [], 0.0
+            ds, worst, close = [], 0.0, False
             for c in _cells(m, lab, run, L.s, D):
-                d, e = _best_digit(c, D)
+                d, e, e2 = _best_digit2(c, D)
                 ds.append(d); worst = max(worst, e)
-            val = _value(ds, dot) if ds and worst < DIGIT_MAX_ERR else None
+                close = close or (e > CLEAR_ERR and e2 < e * CLEAR_MARGIN)
+            val = _value(ds, dot) if ds and worst < DIGIT_MAX_ERR and not close else None
         base = key.split("~")[0]             # "ice~small": the same resource drawn smaller (a crowded bar)
         out.append((ALIASES.get(base, base), val))
     return out
