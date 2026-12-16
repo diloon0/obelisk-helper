@@ -3974,24 +3974,32 @@ class App:
                 d.configure(text=f"{'▲' if better else '▼'} was {old}", foreground=GOOD if better else WARN)
             else:
                 d.configure(text="")
-        self.hist.configure(state="normal")
-        self.hist.delete("1.0", "end")
+        # The build history goes in with ONE insert call: hundreds of separate Tk calls each hand
+        # Python's lock to the worker and wait for it back, which took ~2.8 s and starved the
+        # worker (stars went untapped) every time a new build came in.
+        by_build = collections.defaultdict(list)
+        for r in self.runs_rows:
+            by_build[str(r.get("build_id", ""))].append(r)
+        parts = []
         for i, bb in enumerate(reversed(self.builds)):
             idx = len(self.builds) - 1 - i
             ch = self.build_diff(self.builds[idx - 1] if idx > 0 else None, bb)
             if self.mark_of(bb):
                 ch = [f"✎ {self.mark_of(bb)}"] + ch
-            runs = [r for r in self.runs_rows if str(r.get("build_id", "")) == str(bb["build_id"])]
+            runs = by_build.get(str(bb["build_id"]), [])
             avg = f"{sum(int(r['end_wave']) for r in runs) / len(runs):.1f}" if runs else "-"
-            self.hist.insert("end", f"#{bb['build_id']}  {bb['time'][5:16]}  ")
-            self.hist.insert("end", f"{len(runs)} runs, avg end wave {avg}\n", "muted")
             if ch:
                 line = "    " + "; ".join(ch)
             elif idx == 0:
                 line = "    first build recorded"
             else:
                 line = "    (no stat changes)"
-            self.hist.insert("end", line + "\n")
+            parts += [f"#{bb['build_id']}  {bb['time'][5:16]}  ", (),
+                      f"{len(runs)} runs, avg end wave {avg}\n", ("muted",), line + "\n", ()]
+        self.hist.configure(state="normal")
+        self.hist.delete("1.0", "end")
+        if parts:
+            self.hist.insert("end", *parts)
         self.hist.configure(state="disabled")
 
     def new_build(self, values, max_hp, reason):
@@ -4736,6 +4744,9 @@ def start_crash_watch(app):
 
 def main():
     u.SetProcessDPIAware()
+    # the window and the worker share Python's lock: hand it over every 1 ms instead of 5, so a
+    # burst of Tk calls in the window can't hold the worker up for seconds (and vice versa)
+    sys.setswitchinterval(0.001)
     try:   # own taskbar identity, so the button shows the helper's icon rather than Python's
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ObeliskHelper.App")
     except Exception:
