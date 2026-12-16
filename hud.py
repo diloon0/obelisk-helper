@@ -44,12 +44,16 @@ def _pieces(img, L, box):
     return sorted(ps, key=lambda p: p["x"]), grey, lab
 
 
-def _classify(cells, D):
+def _classify(cells, D, strict=False):
+    """strict: a digit that only narrowly beats another one makes the read fail (as on the resource
+    bar) - on Dec 16 a max health of 4630 was sometimes read as 4030 late in a run."""
     out, worst = [], 0.0
     for c in cells:
         if not D.digits:
             return None, 1.0
-        d, e = rb._best_digit(c, D)
+        d, e, e2 = rb._best_digit2(c, D)
+        if strict and e > rb.CLEAR_ERR and e2 < e * rb.CLEAR_MARGIN:
+            return None, 1.0
         out.append(d); worst = max(worst, e)
     return "".join(out), worst
 
@@ -163,8 +167,8 @@ def read_wave(img, L, D):
         return None
     grey, lab, wave, best = r
     m = {"grey": grey}
-    w, e1 = _classify(rb._cells(m, lab, wave, L.s, D), D)
-    b, e2 = _classify(rb._cells(m, lab, best, L.s, D), D)
+    w, e1 = _classify(rb._cells(m, lab, wave, L.s, D), D, strict=True)
+    b, e2 = _classify(rb._cells(m, lab, best, L.s, D), D, strict=True)
     if not w or not b or max(e1, e2) > MAX_ERR:
         return None
     return int(w), int(b)
@@ -177,8 +181,8 @@ def read_health(img, L, D):
         return None
     grey, lab, left, right = r
     m = {"grey": grey}
-    c, e1 = _classify(rb._cells(m, lab, left, L.s, D), D)
-    mx, e2 = _classify(rb._cells(m, lab, right, L.s, D), D)
+    c, e1 = _classify(rb._cells(m, lab, left, L.s, D), D, strict=True)
+    mx, e2 = _classify(rb._cells(m, lab, right, L.s, D), D, strict=True)
     if not c or not mx or max(e1, e2) > MAX_ERR:
         return None
     c, mx = int(c), int(mx)

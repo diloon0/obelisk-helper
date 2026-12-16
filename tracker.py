@@ -4,6 +4,10 @@
    the last health reading taken during that wave (health as the wave ended).
  * A run "ends" when the wave number drops (the player died and restarted at
    wave 1); the run's end wave is the wave it died on.
+ * When the counter skips ahead (a boss wave or a covered wave line got too few
+   reads, or you were in a menu for a bit), the skipped waves are filled in: the
+   wave before gets its health, the last skipped one the health read just before
+   the new wave showed, any others none, with times spread evenly in between.
  * If readings stop for a while (event hidden, game minimized), we don't guess
    what happened in between.
 Records are appended to CSV files in ./data/.
@@ -98,6 +102,10 @@ class RunTracker:
         self.last_enemy = None      # the enemy being fought most recently
         self.next_seen = 0          # reads of (current wave + 1) since the current wave began
         self.best_at_wave = None    # the best wave as it was when the current wave began
+        self.wave_last_t = None     # last time the current wave was read (for filling in skipped waves)
+        self.health_w = None        # health at that read
+        self.pend_t = None          # when the pending wave was first read
+        self.health_pre = None      # health just before it was
 
     @staticmethod
     def _next_run_id(path):
@@ -164,6 +172,7 @@ class RunTracker:
                 if self.pending == wave[0]:
                     self.dead = False
                     self.wave, self.health = wave[0], health
+                    self.wave_last_t, self.health_w = t, health
                     self.next_seen, self.best_at_wave = 0, self.best
                     self.run_start, self.seen_from_start = t, (wave[0] == 1)
                 self.pending = wave[0]
@@ -185,11 +194,14 @@ class RunTracker:
                         self.run_id += 1
                     self.lost_wave = None
                     self.wave, self.run_start = w, t
+                    self.wave_last_t, self.health_w = t, health
                     self.next_seen, self.best_at_wave = 0, None   # best's history unknown after a gap
                     self.seen_from_start = (w == 1)
                     self.health = health
                 self.pending = w
                 return events
+            if w == self.wave:
+                self.wave_last_t, self.health_w = t, (health or self.health_w)
             if w != self.wave:
                 if _lost_digit(w, self.wave):  # e.g. "30" read as "3" during the boss fight
                     return events
@@ -204,11 +216,18 @@ class RunTracker:
                         return events
                 if self.pending != w:          # need two matching reads before acting
                     self.pending, self.pend_n = w, 1
+                    self.pend_t, self.health_pre = t, self.health
                     return events
                 self.pend_n = getattr(self, "pend_n", 1) + 1
                 if w > self.wave + 1 and self.pend_n < 6:
                     # a jump of several waves is usually a misread (the wave-5 boss's "5" read as
                     # "55"): believe it only after ~3 s of matching reads
+                    return events
+                if w > self.wave + 1 and self._skip_secs(w) < self.FILL_MIN_S * (w - self.wave - 1):
+                    # ...and only if the waves in between had time to go by (each takes 4+ s): "223"
+                    # read as "225" for a few seconds mustn't move the counter on (a later 224 then
+                    # looked like a drop, which ended the run). The pending read stays, with the time
+                    # it was first seen, so a misread that persists never passes this.
                     return events
                 events += self._transition(self.wave, w, t)
                 self.wave, self.health = w, health
@@ -229,21 +248,49 @@ class RunTracker:
         "Elf 4, Tree 7, Snowman 9" (a read is about every half second)."""
         return ", ".join(f"{k} {v}" for k, v in self.enemy_seen.items())
 
+    def _row(self, wave, t, health, enemy):
+        return {"time": _ts(t), "run_id": self.run_id, "wave": wave,
+                "health": health[0] if health else "", "max_health": health[1] if health else "",
+                "health_pct": round(100 * health[0] / health[1], 1) if health else "",
+                "build_id": self.build_id, "enemy": enemy}
+
+    MAX_FILL = 40          # fill in at most this many skipped waves...
+    FILL_MIN_S = 3.0       # ...and only if at least this long went by per skipped wave (waves take 4+ s)
+
+    def _skip_secs(self, new):
+        """Seconds from the last read of the current wave to the first read of `new` (inf if unknown)."""
+        a = self.wave_last_t
+        if a is None or self.pend_t is None or self.pending != new or self.pend_t < a:
+            return float("inf")
+        return self.pend_t - a
+
     def _transition(self, old, new, t):
         ev = []
+        rows = []
         if new == old + 1:
-            row = {"time": _ts(t), "run_id": self.run_id, "wave": old,
-                   "health": self.health[0] if self.health else "", "max_health": self.health[1] if self.health else "",
-                   "health_pct": round(100 * self.health[0] / self.health[1], 1) if self.health else "",
-                   "build_id": self.build_id,
-                   "enemy": self._enemy()}
-            if self.write:
-                _append(self.waves_csv, WAVE_FIELDS, row)
-            ev.append(("wave_done", row))
+            rows.append(self._row(old, t, self.health, self._enemy()))
         elif new < old:
             ev += self._end_run(old, t)
             self.run_start, self.seen_from_start = t, (new == 1)
-        # a jump of more than one wave: we missed something; record nothing
+        else:
+            # a jump of more than one wave: the waves in between got too few reads (a boss standing
+            # in front of the wave line, the enemy panel or a menu covering it). Since Dec 16 they're
+            # filled in rather than lost - a lost boss wave used to take the wave before it along.
+            # Times are spread evenly from the last read of `old` to the first read of `new`
+            # (observe() has already refused jumps that came quicker than waves can go by).
+            a = self.wave_last_t
+            b = self.pend_t if self.pend_t is not None and a is not None and self.pend_t >= a else t
+            k = new - old
+            if a is not None and k <= self.MAX_FILL:
+                for i in range(k):
+                    w = old + i
+                    hp = self.health_w if i == 0 else (self.health_pre if i == k - 1 else None)
+                    rows.append(self._row(w, a + (i + 1) * (b - a) / k, hp, self._enemy() if i == 0 else ""))
+        for row in rows:
+            if self.write:
+                _append(self.waves_csv, WAVE_FIELDS, row)
+            ev.append(("wave_done", row))
+        self.wave_last_t, self.health_w = t, None
         self.next_seen, self.best_at_wave = 0, self.best
         self.enemy_seen = {}
         self._flush_enemies()            # the names read while the new wave was being confirmed
