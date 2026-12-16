@@ -720,7 +720,11 @@ class Engine(threading.Thread):
         self.last_star_scan = now
         T = self.star_tracker
         before = {tr["id"]: tr for tr in T.tracks}
-        tracks = T.update(now, stars.find_stars(img, L), L)
+        sup = stars.find_super_stars(img, L) if self.s.get("super_stars_on", True) else []
+        tracks = T.update(now, stars.find_stars(img, L) + sup, L)
+        for tr in tracks:                                # super stars join the same tracking and tapping
+            if tr["seen"] == now and any((tr["pts"][-1][1], tr["pts"][-1][2]) == (x, y) for x, y, _ in sup):
+                tr["super"] = True
         alive = {tr["id"] for tr in tracks}
         mx0, my0, mx1, my1 = L.box(stars.MINE)
         edge = 60 * L.s
@@ -733,11 +737,10 @@ class Engine(threading.Thread):
             if mx0 + edge < x < mx1 - edge and my0 + edge < y < my1 - edge:   # not just drifted off-screen
                 self.stars_caught += 1
                 self.emit("star", self.stars_caught)
-                self.log("Caught a shooting star" + (f" (tap {tr['taps']})." if tr["taps"] > 1 else "."))
+                what = "a super star!" if tr.get("super") else "a shooting star"
+                self.log("Caught " + what + (f" (tap {tr['taps']})." if tr["taps"] > 1 else
+                                             ("" if tr.get("super") else ".")))
         test = self.dry_run or "--no-lock" in sys.argv
-        if now - getattr(self, "super_look_t", 0) >= 0.3:
-            self.super_look_t = now
-            self.super_star_watch(now, img, L)
         if any(T.ready(tr, L) and now - tr["seen"] < 0.5 for tr in tracks):
             self.star_live_t = now                       # chores hold off while a star drifts by
         for tr in tracks:

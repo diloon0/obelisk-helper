@@ -147,3 +147,33 @@ class StarTracker:
             if a0 <= x <= a1 and b0 <= y <= b1:
                 return None
         return int(x), int(y)
+
+
+# Super stars (1 in ~100 stars; one tap catches one): a big icy-blue five-point star, a pale fill
+# (BGR ~246,223,173 = hue 99, sat 76) inside a darker blue outline, with small blue sparkles.
+# Measured Dec 15 on 31 pictures of 3 super stars (L.s 1.47): the pale fill is one blob of
+# 5,300-5,500 px in a ~112x112 box with a star's solidity of 0.60-0.62, whichever way it spins.
+# The cloud floor's pale sky is one huge blob; blue rocks and rainbow-floor stars are saturated.
+SUPER_FILL = ((93, 50, 228), (106, 105, 255))
+
+
+def find_super_stars(img, L):
+    """-> list of (x, y, size) in capture pixels, one per super star seen in this frame."""
+    x0, y0, x1, y1 = L.box(MINE)
+    f = img[y0:y1:2, x0:x1:2]                   # half size: the star is still ~56 px across
+    if f.size == 0:
+        return []
+    m = cv2.inRange(cv2.cvtColor(f, cv2.COLOR_BGR2HSV), *SUPER_FILL)
+    k = L.s / REF_S
+    n, lab, st, cen = cv2.connectedComponentsWithStats(m, 8)
+    out = []
+    for i in range(1, n):
+        bx, by, bw, bh, a = st[i]
+        if not (950 * k * k <= a <= 1800 * k * k and 44 * k <= bw <= 70 * k and 44 * k <= bh <= 70 * k):
+            continue
+        pts = cv2.findNonZero((lab[by:by + bh, bx:bx + bw] == i).astype(np.uint8))
+        solid = a / max(1.0, cv2.contourArea(cv2.convexHull(pts)))
+        if not 0.5 <= solid <= 0.74:
+            continue
+        out.append((int(cen[i][0] * 2) + x0, int(cen[i][1] * 2) + y0, int(max(bw, bh) * 2)))
+    return out
