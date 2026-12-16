@@ -332,3 +332,138 @@ class Book:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.pending, f)
             os.replace(tmp, PENDING)
+
+
+# ================================================================ deep-wave reads (Dec 16)
+# For the wave-500 planner: raw panel values at waves 200+, to test whether enemies scale faster than
+# a straight line late in a run, or whether some debuffs don't apply. Separate from the book above:
+# its own switch, its own file, raw values only. Every field is read from ONE frame; a read counts
+# when 3 frames show the same name and identical values (enemies of one type on one wave have the
+# same stats, whichever one the panel follows). The panel picture behind each read is kept.
+DEEP_CSV = os.path.join(DATA, "enemy_deep.csv")
+DEEP_FRAMES = os.path.join(DATA, "enemy_deep_frames.csv")     # images-only mode: every frame's read
+DEEP_IMG = os.path.join(DATA, "enemy_deep_img")
+DEEP_CROP = (1255, 180, 1495, 570)       # the whole panel: name, health header, descriptions, 9 rows
+DEEP_KEYS = ["attack_damage", "armor", "accuracy", "dodge", "crit_chance", "crit_damage", "health_regen",
+             "attack_time", "coins_dropped"]
+DEEP_FIELDS = (["time", "run_id", "build_id", "wave_before", "wave_after", "wave_sure", "enemy", "is_boss",
+                "max_health", "health_now"] + DEEP_KEYS + ["frames_agreeing", "image"])
+FRAME_FIELDS = (["time", "run_id", "wave_before", "wave_after", "opening", "frame", "enemy",
+                 "max_health", "health_now"] + DEEP_KEYS + ["problems", "image"])
+CLEAR_ERR, CLEAR_MARGIN = 0.05, 1.4      # as on the resource bar: a narrow win counts as unread
+
+
+def _classify2(G, c, allowed):
+    """-> (best char, its error, best error of any other char)"""
+    sc = sorted((float(np.abs(c - t).mean(axis=(1, 2)).min()), ch) for ch, t in G.flat.items()
+                if allowed is None or ch in allowed)
+    return sc[0][1], sc[0][0], (sc[1][0] if len(sc) > 1 else 9.0)
+
+
+def _read_value_strict(img, L, G, yc, allowed, fmt, flake_check=True):
+    runs = stats._row_runs(img, L, yc, VALUE_X, flake_check=flake_check)
+    if not runs:
+        return None, "covered"
+    s = ""
+    for c in runs[-1]:
+        ch, e, e2 = _classify2(G, c, allowed)
+        if e > stats.MAX_ERR:
+            return None, "unclear"
+        if e > CLEAR_ERR and e2 < e * CLEAR_MARGIN:
+            return None, f"close call at '{s}?'"
+        s += ch
+    if fmt.endswith("/s") and s.endswith("/5"):
+        s = s[:-1] + "s"
+    if not re.fullmatch(fmt, s):
+        return None, f"'{s}'"
+    return s, None
+
+
+class HpDigits(hud.Digits):
+    """The HUD digits plus examples cut from the enemy's red health bar (Dec 16): the red behind the
+    white digits made most of them close calls against the player-bar examples alone."""
+    def __init__(self):
+        super().__init__()
+        if os.path.isdir(TDIR):
+            for f in os.listdir(TDIR):
+                if f.startswith("hpdigit_") and f.endswith(".npy"):
+                    d, extra = f[8:-4], np.load(os.path.join(TDIR, f))
+                    self.digits[d] = np.concatenate([self.digits[d], extra]) if d in self.digits else extra
+
+
+def read_health(img, L, D):
+    """The enemy's "Health cur/max" -> (cur, max) or None (close calls refused). D: HpDigits."""
+    r = hud._pieces(img, L, HEALTH_BOX)
+    if not r:
+        return None
+    ps, grey, lab = r
+    ps = [p for p in ps if p["h"] >= 6 * L.s]
+    if len(ps) < 4:
+        return None
+    med = float(np.median([p["h"] for p in ps]))
+    slash = [p for p in ps if p["h"] >= 1.25 * med]
+    if len(slash) != 1:
+        return None
+    sl = slash[0]
+    right = []
+    for p in [p for p in ps if p["x"] > sl["x"] + sl["w"] - 1]:
+        if right and p["x"] - (right[-1]["x"] + right[-1]["w"]) > 7 * L.s:
+            break
+        right.append(p)
+    left = []
+    for p in reversed([p for p in ps if p["x"] + p["w"] <= sl["x"] + 1]):
+        edge = left[-1]["x"] if left else sl["x"]
+        if edge - (p["x"] + p["w"]) > 7 * L.s:
+            break
+        left.append(p)
+    left.reverse()
+    if not left or not right:
+        return None
+    m = {"grey": grey}
+    c, e1 = hud._classify(hud.rb._cells(m, lab, left, L.s, D), D, strict=True)
+    mx, e2 = hud._classify(hud.rb._cells(m, lab, right, L.s, D), D, strict=True)
+    if not c or not mx or max(e1, e2) > hud.MAX_ERR:
+        return None
+    return int(c), int(mx)
+
+
+def read_deep(img, L, G, D):
+    """One frame -> ({max_health, health_now, attack_damage, ...}, problems). The dict only has every
+    field when every field read cleanly and passed its format check; problems lists what didn't."""
+    probs, out = [], {}
+    ys = rows(img, L)
+    if ys is None:
+        return out, ["rows"]
+    for name, key, yc in zip(STATS, DEEP_KEYS, ys):
+        val, bad = _read_value_strict(img, L, G, yc, ALLOWED[name], FORMAT[name],
+                                      flake_check=(name != "Coins Dropped"))
+        if val is None:
+            probs.append(f"{key}: {bad}")
+        else:
+            out[key] = val
+    h = read_health(img, L, D)
+    if h is None:
+        probs.append("health: unread")
+    elif h[0] > h[1]:
+        probs.append(f"health: {h[0]} > {h[1]}")
+    else:
+        out["health_now"], out["max_health"] = str(h[0]), str(h[1])
+    return out, probs
+
+
+def deep_key(name, vals):
+    """What 3 frames must agree on: the name and every value except current health (it falls as the
+    enemy is hit, and differs between individuals)."""
+    return (name, vals["max_health"]) + tuple(vals[k] for k in DEEP_KEYS)
+
+
+def crop(img, L):
+    """The panel's picture (a copy, so the full frame can be let go)."""
+    x0, y0, x1, y1 = L.box(DEEP_CROP)
+    h, w = img.shape[:2]
+    return img[max(0, y0):min(h, y1), max(0, x0):min(w, x1)].copy()
+
+
+def save_crop(pic, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    cv2.imwrite(path, pic)

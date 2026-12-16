@@ -91,7 +91,7 @@ class RunTracker:
         self.max_hp = None
         self.best = None
         self.last_seen = 0.0
-        self.run_id = self._next_run_id(runs_csv)
+        self.run_id = self._next_run_id(runs_csv, waves_csv)
         self.run_start = None
         self.seen_from_start = False
         self.build_id = ""          # current stats build (set by the app)
@@ -108,9 +108,20 @@ class RunTracker:
         self.health_pre = None      # health just before it was
 
     @staticmethod
-    def _next_run_id(path):
-        runs = load(path)
-        return (max(int(r["run_id"]) for r in runs) + 1) if runs else 1
+    def _next_run_id(path, waves_path=None):
+        """One past the highest run id in runs.csv - and in waves.csv, whose last run has no runs.csv row
+        when its end wasn't seen (e.g. the helper was closed): on Dec 16 the next run was given that
+        run's number too, and the two were mixed up."""
+        ids = [int(r["run_id"]) for r in load(path)]
+        if waves_path and os.path.exists(waves_path):
+            with open(waves_path, "rb") as f:                      # only the last rows (the file is big)
+                f.seek(max(0, os.path.getsize(waves_path) - 20000))
+                tail = f.read().decode("utf-8", "ignore").splitlines()[1:]
+            for line in tail:
+                parts = line.split(",")
+                if len(parts) > 1 and parts[1].isdigit():
+                    ids.append(int(parts[1]))
+        return (max(ids) + 1) if ids else 1
 
     def observe(self, wave, health, t=None, enemy=None):
         """wave: (wave, best) or None; health: (cur, max) or None; enemy: name in the enemy box or None.
@@ -219,9 +230,11 @@ class RunTracker:
                     self.pend_t, self.health_pre = t, self.health
                     return events
                 self.pend_n = getattr(self, "pend_n", 1) + 1
-                if w > self.wave + 1 and self.pend_n < 6:
+                if w > self.wave + 1 and self.pend_n < 3:
                     # a jump of several waves is usually a misread (the wave-5 boss's "5" read as
-                    # "55"): believe it only after ~3 s of matching reads
+                    # "55"): believe it only after 3 matching reads (6 until Dec 16 - but with the enemy
+                    # panel up the line only shows ~0.5 s between enemies; the time check below now
+                    # catches misreads)
                     return events
                 if w > self.wave + 1 and self._skip_secs(w) < self.FILL_MIN_S * (w - self.wave - 1):
                     # ...and only if the waves in between had time to go by (each takes 4+ s): "223"
