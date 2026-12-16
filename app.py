@@ -317,6 +317,7 @@ class Engine(threading.Thread):
         self.tick_stage = "no canvas"
         cv = ec.find_canvas(img)
         if not cv:
+            self.replay.add_frame(img)               # so an F9 replay shows what it was looking at
             self.ptr.release(); self.set_status("Can't find the game area"); time.sleep(0.5); return
         L = ec.Layout(cv)
         hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)

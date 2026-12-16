@@ -147,8 +147,34 @@ def capture(h):
 _canvas_y = [0]                 # row the top bar was on last time: checked first (it rarely moves)
 
 
+_last_canvas = [None]          # (result, capture shape) of the last time the mauve bar was found
+
+
 def find_canvas(bgr):
-    """Game canvas by its mauve top bar -> (x0, y0, scale vs reference) or None."""
+    """Game canvas by its mauve top bar -> (x0, y0, scale vs reference) or None.
+    Some menus recolour that bar (the Stargazing menu turns it navy): then the last position is
+    kept, as long as the capture is the same size and that row is still one solid bar."""
+    cv = _find_mauve(bgr)
+    if cv:
+        _last_canvas[0] = (cv, bgr.shape)
+        return cv
+    last = _last_canvas[0]
+    if last and last[1] == bgr.shape and _solid_bar(bgr, last[0]):
+        return last[0]
+    return None
+
+
+def _solid_bar(bgr, cv):
+    """Is the canvas's top row still one uniform colour across most of the canvas width?"""
+    x0, y, s = cv
+    row = bgr[y, x0:x0 + int(REF_CW * s)].astype(np.int16)
+    if len(row) < 100:
+        return False
+    ref = np.median(row, axis=0)
+    return (abs(row - ref).max(axis=1) < 12).mean() > 0.8
+
+
+def _find_mauve(bgr):
     ys = range(0, min(250, bgr.shape[0]))
     if _canvas_y[0] in ys:
         y = _canvas_y[0]
