@@ -22,6 +22,7 @@ import event_collector as ec      # noqa: E402
 import rainbow_ping as rp         # noqa: E402
 import rainbow_fp                 # noqa: E402
 import replay
+import bg_calc
 import resource_bar as rb         # noqa: E402
 import hud                        # noqa: E402
 import enemies                    # noqa: E402
@@ -2907,9 +2908,31 @@ class App:
             self.root.after_cancel(self._resize_job)
         self._resize_job = self.root.after(120, self.redraw_runs)
 
+    RUNS_REDRAW_GAP = 10.0     # s: a full Runs-page redraw costs ~1 s; mid-run waves needn't each get one
+
+    def redraw_runs_soon(self, now=False):
+        """Redraw the Runs page now (a run ended), or for a finished wave at most every RUNS_REDRAW_GAP s:
+        with the Runs tab open, a redraw per wave kept the window busy for most of a long run (and,
+        sharing Python's lock, slowed the worker too)."""
+        if now:
+            self.redraw_runs()
+            return
+        if getattr(self, "_runs_soon_job", None):
+            return                                       # one already scheduled: it'll include this wave
+        wait = self.RUNS_REDRAW_GAP - (time.time() - getattr(self, "_runs_drawn_t", 0))
+        if wait <= 0:
+            self.redraw_runs()
+            return
+
+        def go():
+            self._runs_soon_job = None
+            self.redraw_runs()
+        self._runs_soon_job = self.root.after(int(wait * 1000), go)
+
     def redraw_runs(self):
         if not hasattr(self, "charts"):
             return
+        self._runs_drawn_t = time.time()
         self._resize_job = None
         if not self.runs_visible():           # drawn when the tab is next shown
             self._runs_dirty = True
@@ -3274,7 +3297,7 @@ class App:
                 self.runs_rows.append(row)
                 self.log(f"Run ended on wave {row['end_wave']} (max health {row['max_health']}).")
                 self.ready_refresh()
-            self.redraw_runs()
+            self.redraw_runs_soon(now=kind != "wave_done")
         tr = self.tracker
         self.engine_track("corruption", tr)
         # Max health must show the same value in 6 readings in a row (~3 s) before we trust it:
@@ -3372,7 +3395,16 @@ class App:
         metric = ("highroll" if mode.startswith("Highroll") else "speed" if mode.startswith("Kill speed")
                   else "wave_end")
 
+        top_wave = max([int(w["wave"]) for w in waves] or [0])
+        keep_waves = [n for n in range(1, top_wave + 1) if keep(n)]
+
         def work():
+            try:                                 # in its own process: it can't hold up the worker
+                self.val_q.put(bg_calc.purchases(marks=marks, few_waves=few_waves, metric=metric,
+                                                 keep_waves=keep_waves))
+                return
+            except Exception:
+                pass
             try:
                 self.val_q.put(value.purchases(builds, waves, few_waves=few_waves, metric=metric, marks=marks))
             except Exception as e:
@@ -4282,7 +4314,8 @@ class App:
 
     # ---------------------------------------------------------- upgrade timing
     def ready_refresh(self):
-        """Is your latest stat change measured yet? Recalculated after every run and new build (~0.3 s, in a thread)."""
+        """Is your latest stat change measured yet? Recalculated after every run and new build (~5 s, in a
+        separate process - bg_calc)."""
         if self.ready_busy:
             self.ready_again = True
             return
@@ -4293,6 +4326,11 @@ class App:
         latest = builds[-1]["build_id"]
 
         def work():
+            try:                                 # in its own process: ~5 s of pure Python that, in a
+                self.ready_q.put(bg_calc.purchases(marks=marks, latest=latest))   # thread, stalled the worker
+                return
+            except Exception:
+                pass
             try:
                 self.ready_q.put(value.readiness(value.purchases(builds, waves, marks=marks), latest))
             except Exception as e:
