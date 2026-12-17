@@ -22,6 +22,7 @@ import event_collector as ec      # noqa: E402
 import rainbow_ping as rp         # noqa: E402
 import rainbow_fp                 # noqa: E402
 import replay
+import obsws                      # noqa: E402
 import resource_bar as rb         # noqa: E402
 import hud                        # noqa: E402
 import enemies                    # noqa: E402
@@ -48,6 +49,7 @@ MARKS_CSV = os.path.join(HERE, "data", "marks.csv")
 GEMS_CSV = os.path.join(HERE, "data", "gems.csv")             # your gem count about once a minute
 RESOURCES_CSV = os.path.join(HERE, "data", "resources.csv")   # resource totals every 30 s (coins per hour)
 HITS = os.path.join(HERE, "hits")
+AUTO_REPLAYS_CSV = os.path.join(HERE, "data", "auto_replays.csv")   # OBS replays saved after Snow King waves
 STAR_BADGES = os.path.join(HERE, "data", "star_badges")      # each star's badge symbol, learned on arrival
 u, k32 = ctypes.windll.user32, ctypes.windll.kernel32
 
@@ -3642,6 +3644,57 @@ class App:
         tracks = getattr(self.engine, "track", {})
         tracks[mode] = (tr.wave, tr.run_id, bid) if steady else None
         self.engine.track = tracks
+        if mode == "corruption" and steady:
+            self.auto_replay_check(tr, bid)
+
+    AUTO_REPLAY_FROM = 250      # Snow King waves from here up
+    AUTO_REPLAY_MAX = 200       # then stop (each OBS replay is ~9 MB): delete rows of data/auto_replays.csv for more
+
+    def auto_replay_check(self, tr, bid):
+        """Once the wave after a Snow King wave (250 up) is confirmed, ask OBS to save its last 30 s:
+        the boss wave and the few before it, for measuring where health goes around boss waves
+        (asked for by the planner, Dec 17). Through OBS's WebSocket server - no key presses. Each save
+        gets a row in data/auto_replays.csv (time, run, boss wave) to find its video by."""
+        w = tr.wave
+        if TESTING or not w or w % 5 != 1 or w - 1 < self.AUTO_REPLAY_FROM:
+            return
+        key = (tr.run_id, w - 1)
+        if getattr(self, "auto_replay_last", None) == key:
+            return
+        self.auto_replay_last = key
+        threading.Thread(target=self._auto_replay, args=(key, bid), name="auto-replay", daemon=True).start()
+
+    def _auto_replay(self, key, bid):
+        try:
+            n = 0
+            if os.path.exists(AUTO_REPLAYS_CSV):
+                with open(AUTO_REPLAYS_CSV, encoding="utf-8") as f:
+                    n = sum(1 for line in f if line.strip()) - 1
+            if n >= self.AUTO_REPLAY_MAX:
+                if not getattr(self, "auto_replay_full", False):
+                    self.auto_replay_full = True
+                    self.engine.log(f"Auto replays: {n} saved already - not saving more (the limit is "
+                                    f"{self.AUTO_REPLAY_MAX}; see data/auto_replays.csv).")
+                return
+            time.sleep(1.5)
+            why = obsws.save_replay()
+            new = not os.path.exists(AUTO_REPLAYS_CSV)
+            with open(AUTO_REPLAYS_CSV, "a", encoding="utf-8", newline="") as f:
+                if new:
+                    f.write("time,run_id,build_id,boss_wave,saved,note\n")
+                note = (why or "").replace(",", ";").replace("\n", " ")
+                f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S},{key[0]},{bid},{key[1]},{int(why is None)},{note}\n")
+            was = getattr(self, "auto_replay_err", None)
+            self.auto_replay_err = why
+            if why and why != was:
+                self.engine.log(f"Auto replay after Snow King wave {key[1]}: couldn't save - {why}.")
+            elif not why and (was or not getattr(self, "auto_replay_said", False)):
+                self.auto_replay_said = True
+                self.engine.log(f"Auto replay: OBS saved the last 30 s after Snow King wave {key[1]} "
+                                f"(Videos\\Obelisk replays; listed in data/auto_replays.csv). Every boss wave from "
+                                f"{self.AUTO_REPLAY_FROM} up does the same, quietly.")
+        except Exception as e:
+            self.engine.log(f"Auto replay: {e!r}")
 
     def on_hud(self, wave, health, t, enemy=None):
         self.ntracker.last_seen = 0.0        # (and the same the other way round)
