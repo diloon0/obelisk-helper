@@ -1922,9 +1922,15 @@ class Engine(threading.Thread):
         """Called at the start of every tick: close our panel if something else needs the screen."""
         if not getattr(self, "deep_keep", False):
             return
-        if not self.corrupt:
+        if self.corrupt:
+            self.deep_view_t = now
+        elif now - getattr(self, "deep_view_t", now) < 2:
+            return       # one frame off: the pink field dims as a wave fades out (Dec 16: this dropped
+            #             the reader every ~10 s, so most 5th waves got no pictures)
+        else:
             # off the Fight view (another tab, a menu): it can't be closed from here. Stop wanting it;
             # enemy_ours stays set, so it's closed as soon as it's seen open again.
+            self.deep_diag("stop: off the corruption view")
             self.deep_keep = False
             self.deep_flush(None)
             self.deep_hold = now + self.DEEP_REOPEN_S
@@ -1933,7 +1939,19 @@ class Engine(threading.Thread):
         reason = ("switched off" if not self.deep_on() else "busy" if self.deep_busy(now)
                   else "new run" if wave is not None and wave < self.DEEP_MIN_WAVE else None)
         if reason:
+            if reason == "busy":
+                reason = f"busy ({self.deep_busy(now)})"
+            self.deep_diag(f"stop: {reason}")
             self.deep_close(top, L, now, self.DEEP_REOPEN_S)
+
+    def deep_diag(self, what):
+        """Why the deep reader started or stopped, to hits/deep_diag.txt (watch-only notes)."""
+        try:
+            wave = (getattr(self, "track", {}).get("corruption") or (None,))[0]
+            with open(os.path.join(HITS, "deep_diag.txt"), "a", encoding="utf-8") as f:
+                f.write(f"{datetime.datetime.now():%H:%M:%S.%f}"[:-4] + f" w{wave} {what}\n")
+        except OSError:
+            pass
 
     def deep_close(self, top, L, now, hold):
         self.deep_keep = False
@@ -1974,8 +1992,11 @@ class Engine(threading.Thread):
                 self.deep_keep, self.deep_adopted = True, True
                 self.deep_opened_t, self.deep_shown_t, self.deep_shut_t = now, now, None
                 self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), track[0]
-                self.log(f"Deep enemy stats: the enemy panel is already open on wave {track[0]} - reading it "
-                         f"(the helper won't close it).")
+                self.deep_diag("start: adopted an open panel")
+                if getattr(self, "deep_adopt_run", None) != track[1]:          # once a run is enough
+                    self.deep_adopt_run = track[1]
+                    self.log(f"Deep enemy stats: the enemy panel is already open on wave {track[0]} - reading "
+                             f"it (the helper won't close it).")
                 return False
             why = ("you're using the game" if self.touching or self.idle_for(now) < 3
                    else "waiting a few seconds" if now < getattr(self, "deep_hold", 0)
@@ -1986,7 +2007,8 @@ class Engine(threading.Thread):
                    else None)
             if why:
                 # say why it's holding off (once a minute at most), so a stuck reason shows in the log
-                if now - getattr(self, "deep_why_t", 0) > 60 and why != "waiting a few seconds":
+                if (now - getattr(self, "deep_why_t", 0) > 60
+                        and why not in ("waiting a few seconds", "no enemy name readable")):
                     self.deep_why_t = now
                     self.log(f"Deep enemy stats: not opening the enemy panel yet on wave {track[0]} - {why}.")
                 return False
@@ -2006,8 +2028,9 @@ class Engine(threading.Thread):
         if enemy_stats.panel_open(img, L):
             self.deep_shown_t, self.deep_shut_t = now, None
             g = getattr(self, "deep_gap_wave", None)
-            if g is not None and g % self.DEEP_EVERY not in (0, self.DEEP_EVERY - 1):
-                return False             # these enemies belong to wave g or g+1, neither one recorded
+            if g is not None and g % self.DEEP_EVERY in (1, 2):
+                return False             # these enemies belong to wave g+1 or g+2 (a gap read can be
+                #                          missed), neither one recorded
             n2 = self.E.identify(img, L)
             vals, probs = enemy_stats.read_deep(img, L, self.EG, self.HD)
             if not n2:
@@ -2031,6 +2054,7 @@ class Engine(threading.Thread):
             if now - self.deep_shut_t > 1.0:
                 # closed - by you (stay closed a while), by the game, or it never opened
                 yours = self.idle_for(now) < 5
+                self.deep_diag(f"stop: enemy {name} showing without the panel for 1 s (yours={yours})")
                 self.deep_keep, self.enemy_ours = False, False
                 self.deep_flush(None)
                 self.deep_hold = now + (self.DEEP_YOURS_S if yours else self.DEEP_REOPEN_S)
@@ -2046,6 +2070,11 @@ class Engine(threading.Thread):
         """The frames read since the last gap belong to wave_after (None: unknown - dropped)."""
         frames, self.deep_frames = getattr(self, "deep_frames", []), []
         self.deep_pic_keys = set()
+        if frames:
+            names = collections.Counter(f[2] or "?" for f in frames)
+            full = sum(1 for f in frames if not f[4])
+            self.deep_diag(f"gap {getattr(self, 'deep_gap_wave', None)}->{wave_after}: {len(frames)} frames, "
+                           f"{full} full, {dict(names)}")
         if not frames or wave_after is None or wave_after % self.DEEP_EVERY:
             return
         try:

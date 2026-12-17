@@ -113,6 +113,36 @@ class RunTracker:
         runs = load(path)
         return (max(int(r["run_id"]) for r in runs) + 1) if runs else 1
 
+    @staticmethod
+    def _run_start_in(waves_path, run_id):
+        """(start time, seen from wave 1) of run_id's first row in waves.csv, read from the end back."""
+        first = None
+        with open(waves_path, "rb") as f:
+            size = f.seek(0, 2)
+            pos, rest = size, b""
+            while pos > 0:
+                step = min(200000, pos)
+                pos -= step
+                f.seek(pos)
+                chunk = f.read(step) + rest
+                lines = chunk.split(b"\n")
+                rest = lines[0] if pos > 0 else b""
+                for line in reversed(lines[1:] if pos > 0 else lines):
+                    parts = line.decode("utf-8", "ignore").split(",")
+                    if len(parts) > 2 and parts[1].isdigit():
+                        if int(parts[1]) == run_id:
+                            first = parts
+                        elif first:
+                            pos = 0
+                            break
+        if not first:
+            return (None, False)
+        try:
+            t = time.mktime(datetime.datetime.strptime(first[0], "%Y-%m-%d %H:%M:%S").timetuple())
+        except ValueError:
+            return (None, False)
+        return (t, first[2] == "1")
+
     def _resume_from(self, waves_path):
         """waves.csv's last row may belong to a run whose end wasn't seen (the helper was closed or
         restarted). If it carries the id this tracker is about to use, the first wave read decides,
@@ -133,6 +163,7 @@ class RunTracker:
                     except ValueError:
                         return
                     self.lost_wave, self.lost_t = int(parts[2]), t
+                    self.lost_start = self._run_start_in(waves_path, self.run_id)
                 return
 
     def observe(self, wave, health, t=None, enemy=None):
@@ -145,6 +176,7 @@ class RunTracker:
         if t - self.last_seen > GAP and self.wave is not None:
             # lost track for a while: start fresh without recording anything
             self.lost_wave, self.lost_t = self.wave, self.last_seen
+            self.lost_start = (self.run_start, self.seen_from_start)
             self.wave, self.pending, self.health = None, None, None
             self.enemy_seen, self.enemy_buf, self.last_enemy = {}, [], None
         self.last_seen = t
@@ -213,13 +245,19 @@ class RunTracker:
                     if lw and _lost_digit(w, lw):
                         self.pending = None      # e.g. "45" read as "4": not a new run on wave 4
                         return events
-                    if lw and (w < lw or (w - lw >= 3 and t - self.lost_t > 30 * (w - lw) + 60)):
+                    same = not (lw and (w < lw or (w - lw >= 3 and t - self.lost_t > 30 * (w - lw) + 60)))
+                    if not same:
                         self.run_id += 1
-                    self.lost_wave = None
                     self.wave, self.run_start = w, t
+                    self.seen_from_start = (w == 1)
+                    start = getattr(self, "lost_start", (None, False))
+                    if lw and same and start[0]:
+                        # the same run carries on: keep its start (Dec 16: a restart mid-run logged a
+                        # 25-minute run as 378 s)
+                        self.run_start, self.seen_from_start = start
+                    self.lost_wave, self.lost_start = None, (None, False)
                     self.wave_last_t, self.health_w = t, health
                     self.next_seen, self.best_at_wave = 0, None   # best's history unknown after a gap
-                    self.seen_from_start = (w == 1)
                     self.health = health
                 self.pending = w
                 return events
