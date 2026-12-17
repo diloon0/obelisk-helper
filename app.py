@@ -1936,7 +1936,10 @@ class Engine(threading.Thread):
             self.deep_hold = now + self.DEEP_REOPEN_S
             return
         wave = (getattr(self, "track", {}).get("corruption") or (None,))[0]
-        reason = ("switched off" if not self.deep_on() else "busy" if self.deep_busy(now)
+        # (a panel you opened is never closed by the helper, so chores don't stop it being read - Dec 16
+        # stopping for stars and the freebie lost 20 waves; leaving the Fight view still does, above)
+        busy = not getattr(self, "deep_adopted", False) and self.deep_busy(now)
+        reason = ("switched off" if not self.deep_on() else "busy" if busy
                   else "new run" if wave is not None and wave < self.DEEP_MIN_WAVE else None)
         if reason:
             if reason == "busy":
@@ -2058,6 +2061,12 @@ class Engine(threading.Thread):
             if len(self.deep_frames) > 600:                       # no gap seen for a long time
                 self.deep_frames = self.deep_frames[-600:]
             return False
+        tr = getattr(self, "track", {}).get("corruption")
+        if tr:
+            self.deep_tw = tr[0]                 # the tracker's last steady wave (blank while it changes)
+        tw = getattr(self, "deep_tw", None)
+        if w is not None and tw is not None and abs(w[0] - tw) > 2:
+            w = None             # not the run's wave: a part-read line (Dec 16: wave 201 read as "1")
         if w is not None:                                        # a gap: the wave line shows through
             self.deep_blank_n = 0
             self.deep_flush(w[0])
