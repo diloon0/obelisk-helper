@@ -389,9 +389,15 @@ class Engine(threading.Thread):
         fast = getattr(self, "deep_keep", False) or now - getattr(self, "panel_seen_t", 0) < 3
         if corrupt and now - self.last_hud > (0.1 if fast else 0.5):
             self.last_hud = now
-            w = hud.read_wave(img, L, self.D)
+            tr = getattr(self, "track", {}).get("corruption")
+            if tr:
+                self.wave_steady = tr[0]          # the tracker's last steady wave (blank while it changes)
+            ws = getattr(self, "wave_steady", None)
+            w = hud.read_wave(img, L, self.D, expect=(ws, ws + 1) if ws else (),
+                              expect_best=(self.best_seen,) if getattr(self, "best_seen", None) else ())
             if w is not None:
                 self.last_wave_ok = now
+                self.best_seen = w[1]
             name = self.E.identify(img, L) if self.s.get("enemy_stats_on", True) or self.s.get("enemy_deep_on") else None
             hud_read = (w, hud.last_boss, name)
             hp = hud.read_health(img, L, self.D)
@@ -2064,6 +2070,7 @@ class Engine(threading.Thread):
         tr = getattr(self, "track", {}).get("corruption")
         if tr:
             self.deep_tw = tr[0]                 # the tracker's last steady wave (blank while it changes)
+            self.deep_build = tr[2]
         tw = getattr(self, "deep_tw", None)
         if w is not None and tw is not None and abs(w[0] - tw) > 2:
             w = None             # not the run's wave: a part-read line (Dec 16: wave 201 read as "1")
@@ -2156,7 +2163,7 @@ class Engine(threading.Thread):
         wave_after itself, then wave_after) - not placed across an unread gap."""
         track = getattr(self, "track", {}).get("corruption")
         run_id = self.deep_run
-        build_id = track[2] if track else ""
+        build_id = track[2] if track else getattr(self, "deep_build", "")   # (blank while a wave changes)
         images_only = self.s.get("enemy_deep_images_only", True)
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         by_name = collections.defaultdict(list)

@@ -160,15 +160,27 @@ def bar_fill(img, L):
     return float(green.mean())
 
 
-def read_wave(img, L, D):
-    """-> (wave, best_wave) or None"""
+def read_wave(img, L, D, expect=(), expect_best=()):
+    """-> (wave, best_wave) or None. expect / expect_best: the values the run tracker expects (this
+    wave or the next; the last best). A number refused only as a close call is taken when its plain
+    best guess is exactly one of those - in "101".."109" the 1's foot touches the 0, so the 0 is cut
+    off-centre and every frame was a close call (Dec 16: waves 101-109, 201-209, 301-309 unread)."""
     r = _wave_runs(img, L)
     if not r:
         return None
     grey, lab, wave, best = r
     m = {"grey": grey}
-    w, e1 = _classify(rb._cells(m, lab, wave, L.s, D), D, strict=True)
-    b, e2 = _classify(rb._cells(m, lab, best, L.s, D), D, strict=True)
+
+    def num(run, ok):
+        cells = rb._cells(m, lab, run, L.s, D)
+        v, e = _classify(cells, D, strict=True)
+        if not v and ok:
+            v2, e2 = _classify(cells, D)
+            if v2 and v2.isdigit() and int(v2) in ok:
+                return v2, e2
+        return v, e
+    w, e1 = num(wave, expect)
+    b, e2 = num(best, expect_best)
     if not w or not b or max(e1, e2) > MAX_ERR:
         return None
     return int(w), int(b)
