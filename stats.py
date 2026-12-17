@@ -109,9 +109,10 @@ def _row_cells(img, L, k):
     return runs[-1] if runs else None          # values are right-aligned: the last word
 
 
-def _row_runs(img, L, yc, xr, flake_check, adaptive=False):
+def _row_runs(img, L, yc, xr, flake_check, adaptive=False, min_word_h=None):
     """The words (runs of characters, split at spaces) on one panel row, each as a list of
-    normalised cells, left to right. None if a snowflake covers the row."""
+    normalised cells, left to right. None if a snowflake covers the row. min_word_h (reference px):
+    drop words shorter than that - specks, not text."""
     x0, y0, x1, y1 = L.box((xr[0], yc - 9, xr[1], yc + 9))
     reg = img[y0:y1, x0:x1]
     hsv = cv2.cvtColor(reg, cv2.COLOR_BGR2HSV)
@@ -157,6 +158,8 @@ def _row_runs(img, L, yc, xr, flake_check, adaptive=False):
     out = []
     for run in words:
         ty0 = min(c["y0"] for c in run); ty1 = max(c["y1"] for c in run)
+        if min_word_h and ty1 - ty0 < min_word_h * L.s:
+            continue
         cells = []
         for c in run:
             w = c["x1"] - c["x0"]

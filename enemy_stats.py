@@ -361,7 +361,9 @@ def _classify2(G, c, allowed):
 
 
 def _read_value_strict(img, L, G, yc, allowed, fmt, flake_check=True):
-    runs = stats._row_runs(img, L, yc, VALUE_X, flake_check=flake_check)
+    # (min_word_h: a 3x5 px speck of the purple background at the panel's right edge made its own
+    # word, and armor 123 was read as its "1" - Dec 16, run 1439 wave 340. Digits are ~11.5 px tall.)
+    runs = stats._row_runs(img, L, yc, VALUE_X, flake_check=flake_check, min_word_h=7)
     if not runs:
         return None, "covered"
     s = ""

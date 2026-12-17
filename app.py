@@ -1991,7 +1991,7 @@ class Engine(threading.Thread):
                     self.deep_run, self.deep_seen = track[1], set()
                 self.deep_keep, self.deep_adopted = True, True
                 self.deep_opened_t, self.deep_shown_t, self.deep_shut_t = now, now, None
-                self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), track[0]
+                self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), None
                 self.deep_segs, self.deep_blank_n = [], 0
                 self.deep_diag("start: adopted an open panel")
                 if getattr(self, "deep_adopt_run", None) != track[1]:          # once a run is enough
@@ -2021,7 +2021,7 @@ class Engine(threading.Thread):
             self.ptr.tap(x, y)
             self.deep_keep, self.enemy_ours, self.deep_adopted = True, True, False
             self.deep_opened_t, self.deep_shown_t, self.deep_shut_t = now, None, None
-            self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), track[0]
+            self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), None
             self.deep_segs, self.deep_blank_n = [], 0
             self.log(f"Deep enemy stats: opened the enemy panel on wave {track[0]} (it stays open; the wave "
                      f"number shows between enemies).")
@@ -2040,6 +2040,13 @@ class Engine(threading.Thread):
             vals, probs = enemy_stats.read_deep(img, L, self.EG, self.HD)
             if not n2:
                 probs = ["name: unread"] + probs
+            elif not probs:
+                # within a run an enemy's max health and armor never go down: a read below what 3 frames
+                # already agreed on this run is a misread (Dec 16: armor 123 read as "1")
+                last = getattr(self, "deep_last", {}).get((self.deep_run, n2), {})
+                for k in ("max_health", "armor"):
+                    if k in last and int(vals[k]) < last[k]:
+                        probs.append(f"{k}: {vals[k]} is below {last[k]} read earlier this run")
             # keep a picture only for the first frame of each distinct read (and each name's first failed
             # read) - those are the only ones that can be saved
             key = enemy_stats.deep_key(n2, vals) if not probs else ("failed", n2)
@@ -2088,6 +2095,9 @@ class Engine(threading.Thread):
     def deep_flush(self, wave_after):
         """The frames read since the last gap belong to wave_after (None: unknown - dropped)."""
         segs = getattr(self, "deep_segs", []) + [getattr(self, "deep_frames", [])]
+        if len(segs) > 1 and not segs[-1] and not getattr(self, "deep_seg_shown", False):
+            segs = segs[:-1]     # no enemy since the last unread moment: it was this same gap, whose
+            #                      first ticks didn't read (the fade) - not a wave of its own
         self.deep_frames, self.deep_segs, self.deep_pic_keys = [], [], set()
         self.deep_seg_shown = False
         g = getattr(self, "deep_gap_wave", None)
@@ -2098,9 +2108,18 @@ class Engine(threading.Thread):
                            f"{dict(names)}")
         if not any(segs) or wave_after is None:
             return
-        if g is None or wave_after - g <= 1:
-            # one wave (or a gap in the middle of one): every frame belongs to wave_after
-            parts = [(sum(segs, []), wave_after, g is not None)]
+        if g is None:
+            # the first gap read since the reader started: it only fixes the starting wave (the run
+            # tracker's wave can lag behind - Dec 16 the planner found rows a few waves off)
+            self.deep_diag(f"dropped: no wave read before {wave_after} yet")
+            return
+        if wave_after == g:
+            # a gap in the middle of a wave, then another showing the same number: all wave_after
+            parts = [(sum(segs, []), wave_after, True)]
+        elif wave_after - g == 1:
+            # the next wave. An unread gap in between could be wave g's end (the part before it still
+            # wave g) or a pause inside wave_after - only the part after the last one is certain.
+            parts = [(segs[-1], wave_after, True)]
         elif len(segs) > 1 and wave_after - g == len(segs):
             # unread gaps in between, one per wave: part i is wave g+1+i - inferred, so not "sure"
             parts = [(sg, g + 1 + i, False) for i, sg in enumerate(segs)]
@@ -2114,6 +2133,14 @@ class Engine(threading.Thread):
                 self.deep_save(frames, g if sure else None, wave, sure)
             except Exception as e:
                 self.log(f"Deep enemy stats: couldn't save ({e!r}).")
+
+    def deep_remember(self, name, vals):
+        """What 3+ agreeing frames showed for this enemy this run: later reads mustn't be lower."""
+        if not hasattr(self, "deep_last"):
+            self.deep_last = {}
+        last = self.deep_last.setdefault((self.deep_run, name), {})
+        for k in ("max_health", "armor"):
+            last[k] = max(last.get(k, 0), int(vals[k]))
 
     def deep_save(self, frames, wave_before, wave_after, sure):
         """sure: the frames lie between two gaps whose wave numbers both read (wave_after - 1 or
@@ -2135,6 +2162,8 @@ class Engine(threading.Thread):
                     groups[enemy_stats.deep_key(name, f[3])].append(f)
             best = max(groups.values(), key=len, default=[])
             tag = f"{stamp}_{run_id}_{wave_after}_{name.replace(' ', '')}"
+            if len(best) >= 3:
+                self.deep_remember(name, best[0][3])
             if images_only:
                 # the reader's test step: one picture with a full read and one that failed, with what was read
                 pick = [f for f in ([best[0]] if best else []) + [f for f in fs if f[4]][:1] if f[1] is not None]
@@ -2162,6 +2191,7 @@ class Engine(threading.Thread):
                    "is_boss": int(name in enemies.BOSSES), "frames_agreeing": len(best), "image": fn}
             row.update({k: vals[k] for k in ["max_health", "health_now"] + enemy_stats.DEEP_KEYS})
             tracker._append(enemy_stats.DEEP_CSV, enemy_stats.DEEP_FIELDS, row)
+            self.deep_remember(name, vals)
             self.deep_seen.add((wave_after, name))
             if name in enemies.BOSSES:
                 self.log(f"Deep enemy stats: Snow King on wave {wave_after} - max health {vals['max_health']}, "
