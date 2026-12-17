@@ -394,7 +394,16 @@ class Engine(threading.Thread):
                 self.last_wave_ok = now
             name = self.E.identify(img, L) if self.s.get("enemy_stats_on", True) or self.s.get("enemy_deep_on") else None
             hud_read = (w, hud.last_boss, name)
-            self.emit("hud", w, hud.read_health(img, L, self.D), now, name)
+            hp = hud.read_health(img, L, self.D)
+            self.emit("hud", w, hp, now, name)
+            # a digit that reads as a close call every time (since Dec 16 those count as unread) would
+            # leave every wave without health, silently: say so (Dec 16: max health 4798, its 9)
+            if hp is not None or w is None:
+                self.hp_ok_t = now
+            elif now - getattr(self, "hp_ok_t", now) > 120 and now - getattr(self, "hp_warn_t", 0) > 600:
+                self.hp_warn_t = now
+                self.log("Can't read your health for 2 minutes although the wave reads fine - waves are "
+                         "being logged without health. (A digit the reader isn't sure of? Tell Claude.)")
         elif visible and now - self.last_hud > 0.5:        # normal mode: only added to the archive
             self.last_hud = now
             w = hud.read_wave(img, L, self.D)
@@ -1897,11 +1906,17 @@ class Engine(threading.Thread):
                 and "--no-lock" not in sys.argv)
 
     def deep_busy(self, now):
-        """Something else needs the screen (or will in a moment)."""
-        return bool(self.stats_due or getattr(self, "snow_due", False) or getattr(self, "refinery_due", False)
-                    or (self.bomb_pending and self.bomber_active()) or self.step_pending or self.star_moving()
-                    or (self.s.get("barrage_on", False) and now >= self.next_barrage - 5)
-                    or (self.s.get("freebie_on", True) and now >= self.next_freebie - 5))
+        """Something else needs the screen (or will in a moment) -> its name, or "" if nothing."""
+        for name, due in [("stats read", self.stats_due or getattr(self, "snow_due", False)
+                           or getattr(self, "refinery_due", False)),
+                          ("floor bomb", self.bomb_pending and self.bomber_active()),
+                          ("floor step", self.step_pending),
+                          ("a star", self.star_moving()),
+                          ("fire all bombs", self.s.get("barrage_on", False) and now >= self.next_barrage - 5),
+                          ("the freebie", self.s.get("freebie_on", True) and now >= self.next_freebie - 5)]:
+            if due:
+                return name
+        return ""
 
     def deep_before_chores(self, now, top, L):
         """Called at the start of every tick: close our panel if something else needs the screen."""
@@ -1924,6 +1939,8 @@ class Engine(threading.Thread):
         self.deep_keep = False
         self.deep_flush(None)                                    # frames still waiting for a wave
         self.deep_hold = now + hold
+        if getattr(self, "deep_adopted", False):
+            return                                               # not ours to close: just stop reading
         if not self.close_enemy_panel(top, L):
             self.enemy_close_fails = getattr(self, "enemy_close_fails", 0) + 1
             if self.enemy_close_fails >= 3:
@@ -1941,23 +1958,45 @@ class Engine(threading.Thread):
         w, _boss, name = hud_read
         keep = getattr(self, "deep_keep", False)
         if not keep:
-            if not self.deep_on() or self.touching or self.idle_for(now) < 3 or now < getattr(self, "deep_hold", 0):
+            if not self.deep_on():
                 return False
             track = getattr(self, "track", {}).get("corruption")
-            if not track or track[0] < self.DEEP_MIN_WAVE or not name or self.deep_busy(now):
+            if not track or track[0] < self.DEEP_MIN_WAVE:
                 return False
-            if enemy_stats.panel_open(img, L) or stats.panel_open(img, L):
-                return False                                     # a panel you opened: leave it
             hp = hud.read_health(img, L, self.D)
-            if hp and hp[0] < 0.3 * hp[1]:
-                return False                                     # the run is in trouble: not now
+            busy = self.deep_busy(now)
+            if (enemy_stats.panel_open(img, L) and not self.touching and self.idle_for(now) >= 3
+                    and not busy and now >= getattr(self, "deep_hold", 0)):
+                # already open (you opened it, or it was left open): read it as it is - no tap, and the
+                # helper won't close it either
+                if self.deep_run != track[1]:
+                    self.deep_run, self.deep_seen = track[1], set()
+                self.deep_keep, self.deep_adopted = True, True
+                self.deep_opened_t, self.deep_shown_t, self.deep_shut_t = now, now, None
+                self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), track[0]
+                self.log(f"Deep enemy stats: the enemy panel is already open on wave {track[0]} - reading it "
+                         f"(the helper won't close it).")
+                return False
+            why = ("you're using the game" if self.touching or self.idle_for(now) < 3
+                   else "waiting a few seconds" if now < getattr(self, "deep_hold", 0)
+                   else "no enemy name readable" if not name
+                   else f"something else is due ({busy})" if busy
+                   else "a panel is open" if enemy_stats.panel_open(img, L) or stats.panel_open(img, L)
+                   else "your health is under 30%" if hp and hp[0] < 0.3 * hp[1]
+                   else None)
+            if why:
+                # say why it's holding off (once a minute at most), so a stuck reason shows in the log
+                if now - getattr(self, "deep_why_t", 0) > 60 and why != "waiting a few seconds":
+                    self.deep_why_t = now
+                    self.log(f"Deep enemy stats: not opening the enemy panel yet on wave {track[0]} - {why}.")
+                return False
             if self.deep_run != track[1]:
                 self.deep_run, self.deep_seen = track[1], set()
             self.ptr.release()
             self.target = None
             x, y = L.pt(*enemy_stats.ENEMY_BAR)
             self.ptr.tap(x, y)
-            self.deep_keep, self.enemy_ours = True, True
+            self.deep_keep, self.enemy_ours, self.deep_adopted = True, True, False
             self.deep_opened_t, self.deep_shown_t, self.deep_shut_t = now, None, None
             self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), track[0]
             self.log(f"Deep enemy stats: opened the enemy panel on wave {track[0]} (it stays open; the wave "

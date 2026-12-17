@@ -91,7 +91,8 @@ class RunTracker:
         self.max_hp = None
         self.best = None
         self.last_seen = 0.0
-        self.run_id = self._next_run_id(runs_csv, waves_csv)
+        self.run_id = self._next_run_id(runs_csv)
+        self._resume_from(waves_csv)
         self.run_start = None
         self.seen_from_start = False
         self.build_id = ""          # current stats build (set by the app)
@@ -108,20 +109,31 @@ class RunTracker:
         self.health_pre = None      # health just before it was
 
     @staticmethod
-    def _next_run_id(path, waves_path=None):
-        """One past the highest run id in runs.csv - and in waves.csv, whose last run has no runs.csv row
-        when its end wasn't seen (e.g. the helper was closed): on Dec 16 the next run was given that
-        run's number too, and the two were mixed up."""
-        ids = [int(r["run_id"]) for r in load(path)]
-        if waves_path and os.path.exists(waves_path):
-            with open(waves_path, "rb") as f:                      # only the last rows (the file is big)
-                f.seek(max(0, os.path.getsize(waves_path) - 20000))
-                tail = f.read().decode("utf-8", "ignore").splitlines()[1:]
-            for line in tail:
-                parts = line.split(",")
-                if len(parts) > 1 and parts[1].isdigit():
-                    ids.append(int(parts[1]))
-        return (max(ids) + 1) if ids else 1
+    def _next_run_id(path):
+        runs = load(path)
+        return (max(int(r["run_id"]) for r in runs) + 1) if runs else 1
+
+    def _resume_from(self, waves_path):
+        """waves.csv's last row may belong to a run whose end wasn't seen (the helper was closed or
+        restarted). If it carries the id this tracker is about to use, the first wave read decides,
+        as after losing track: higher and soon enough -> the same run continues; lower, or too long
+        ago -> that run ended unseen and this is a new one (on Dec 16 the next run got that run's
+        number too, and the two were mixed up)."""
+        if not waves_path or not os.path.exists(waves_path):
+            return
+        with open(waves_path, "rb") as f:                          # only the last rows (the file is big)
+            f.seek(max(0, os.path.getsize(waves_path) - 4000))
+            tail = f.read().decode("utf-8", "ignore").splitlines()[1:]
+        for line in reversed(tail):
+            parts = line.split(",")
+            if len(parts) > 2 and parts[1].isdigit() and parts[2].isdigit():
+                if int(parts[1]) == self.run_id:
+                    try:
+                        t = time.mktime(datetime.datetime.strptime(parts[0], "%Y-%m-%d %H:%M:%S").timetuple())
+                    except ValueError:
+                        return
+                    self.lost_wave, self.lost_t = int(parts[2]), t
+                return
 
     def observe(self, wave, health, t=None, enemy=None):
         """wave: (wave, best) or None; health: (cur, max) or None; enemy: name in the enemy box or None.
