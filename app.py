@@ -1992,6 +1992,7 @@ class Engine(threading.Thread):
                 self.deep_keep, self.deep_adopted = True, True
                 self.deep_opened_t, self.deep_shown_t, self.deep_shut_t = now, now, None
                 self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), track[0]
+                self.deep_segs, self.deep_blank_n = [], 0
                 self.deep_diag("start: adopted an open panel")
                 if getattr(self, "deep_adopt_run", None) != track[1]:          # once a run is enough
                     self.deep_adopt_run = track[1]
@@ -2021,13 +2022,17 @@ class Engine(threading.Thread):
             self.deep_keep, self.enemy_ours, self.deep_adopted = True, True, False
             self.deep_opened_t, self.deep_shown_t, self.deep_shut_t = now, None, None
             self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), track[0]
+            self.deep_segs, self.deep_blank_n = [], 0
             self.log(f"Deep enemy stats: opened the enemy panel on wave {track[0]} (it stays open; the wave "
                      f"number shows between enemies).")
             return True
         # the panel is ours and should be up (or hidden between enemies)
         if enemy_stats.panel_open(img, L):
-            self.deep_shown_t, self.deep_shut_t = now, None
+            self.deep_shown_t, self.deep_shut_t, self.deep_blank_n = now, None, 0
+            self.deep_seg_shown = True                           # an enemy since the last gap
             g = getattr(self, "deep_gap_wave", None)
+            if g is not None:
+                g += len(getattr(self, "deep_segs", []))         # unread gaps since: a wave each
             if g is not None and g % self.DEEP_EVERY in (1, 2):
                 return False             # these enemies belong to wave g+1 or g+2 (a gap read can be
                 #                          missed), neither one recorded
@@ -2047,8 +2052,22 @@ class Engine(threading.Thread):
                 self.deep_frames = self.deep_frames[-600:]
             return False
         if w is not None:                                        # a gap: the wave line shows through
+            self.deep_blank_n = 0
             self.deep_flush(w[0])
             self.deep_gap_wave = w[0]
+        elif not name:
+            # a gap whose wave number didn't read (Dec 16: the gap after almost every Snow King wave):
+            # still a boundary between waves. Its frames wait; the next gap that reads says their wave.
+            self.deep_blank_n = getattr(self, "deep_blank_n", 0) + 1
+            if self.deep_blank_n == 2 and getattr(self, "deep_seg_shown", False):
+                # (counted even when this wave's frames were skipped: the count must match the waves)
+                self.deep_seg_shown = False
+                if not hasattr(self, "deep_segs"):
+                    self.deep_segs = []
+                self.deep_segs.append(self.deep_frames)
+                self.deep_diag(f"unread gap after {getattr(self, 'deep_gap_wave', None)}: "
+                               f"{len(self.deep_frames)} frames wait for the next wave number")
+                self.deep_frames, self.deep_pic_keys = [], set()
         if name:                                                 # an enemy showing without the panel
             self.deep_shut_t = self.deep_shut_t or now
             if now - self.deep_shut_t > 1.0:
@@ -2068,21 +2087,37 @@ class Engine(threading.Thread):
 
     def deep_flush(self, wave_after):
         """The frames read since the last gap belong to wave_after (None: unknown - dropped)."""
-        frames, self.deep_frames = getattr(self, "deep_frames", []), []
-        self.deep_pic_keys = set()
-        if frames:
-            names = collections.Counter(f[2] or "?" for f in frames)
-            full = sum(1 for f in frames if not f[4])
-            self.deep_diag(f"gap {getattr(self, 'deep_gap_wave', None)}->{wave_after}: {len(frames)} frames, "
-                           f"{full} full, {dict(names)}")
-        if not frames or wave_after is None or wave_after % self.DEEP_EVERY:
+        segs = getattr(self, "deep_segs", []) + [getattr(self, "deep_frames", [])]
+        self.deep_frames, self.deep_segs, self.deep_pic_keys = [], [], set()
+        self.deep_seg_shown = False
+        g = getattr(self, "deep_gap_wave", None)
+        for sg in [sg for sg in segs if sg]:
+            names = collections.Counter(f[2] or "?" for f in sg)
+            full = sum(1 for f in sg if not f[4])
+            self.deep_diag(f"gap {g}->{wave_after} ({len(segs)} part(s)): {len(sg)} frames, {full} full, "
+                           f"{dict(names)}")
+        if not any(segs) or wave_after is None:
             return
-        try:
-            self.deep_save(frames, getattr(self, "deep_gap_wave", None), wave_after)
-        except Exception as e:
-            self.log(f"Deep enemy stats: couldn't save ({e!r}).")
+        if g is None or wave_after - g <= 1:
+            # one wave (or a gap in the middle of one): every frame belongs to wave_after
+            parts = [(sum(segs, []), wave_after, g is not None)]
+        elif len(segs) > 1 and wave_after - g == len(segs):
+            # unread gaps in between, one per wave: part i is wave g+1+i - inferred, so not "sure"
+            parts = [(sg, g + 1 + i, False) for i, sg in enumerate(segs)]
+        else:
+            self.deep_diag(f"dropped: {len(segs)} part(s) don't fit waves {g}->{wave_after}")
+            return
+        for frames, wave, sure in parts:
+            if not frames or wave % self.DEEP_EVERY:
+                continue
+            try:
+                self.deep_save(frames, g if sure else None, wave, sure)
+            except Exception as e:
+                self.log(f"Deep enemy stats: couldn't save ({e!r}).")
 
-    def deep_save(self, frames, wave_before, wave_after):
+    def deep_save(self, frames, wave_before, wave_after, sure):
+        """sure: the frames lie between two gaps whose wave numbers both read (wave_after - 1 or
+        wave_after itself, then wave_after) - not placed across an unread gap."""
         track = getattr(self, "track", {}).get("corruption")
         run_id = self.deep_run
         build_id = track[2] if track else ""
@@ -2123,7 +2158,7 @@ class Engine(threading.Thread):
             enemy_stats.save_crop(pic, os.path.join(enemy_stats.DEEP_IMG, fn))
             row = {"time": tracker._ts(t2), "run_id": run_id, "build_id": build_id,
                    "wave_before": wave_before or "", "wave_after": wave_after,
-                   "wave_sure": int(wave_before == wave_after), "enemy": name,
+                   "wave_sure": int(sure), "enemy": name,
                    "is_boss": int(name in enemies.BOSSES), "frames_agreeing": len(best), "image": fn}
             row.update({k: vals[k] for k in ["max_health", "health_now"] + enemy_stats.DEEP_KEYS})
             tracker._append(enemy_stats.DEEP_CSV, enemy_stats.DEEP_FIELDS, row)
