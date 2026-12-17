@@ -3648,7 +3648,7 @@ class App:
             self.auto_replay_check(tr, bid)
 
     AUTO_REPLAY_FROM = 250      # Snow King waves from here up
-    AUTO_REPLAY_MAX = 200       # then stop (each OBS replay is ~9 MB): delete rows of data/auto_replays.csv for more
+    AUTO_REPLAY_MAX = 600       # then stop (each OBS replay is ~9 MB, so ~5.4 GB): delete rows of data/auto_replays.csv for more
 
     def auto_replay_check(self, tr, bid):
         """Once the wave after a Snow King wave (250 up) is confirmed, ask OBS to save its last 30 s:
