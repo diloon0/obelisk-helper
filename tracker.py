@@ -91,7 +91,7 @@ class RunTracker:
         self.max_hp = None
         self.best = None
         self.last_seen = 0.0
-        self.run_id = self._next_run_id(runs_csv)
+        self.run_id = max(self._next_run_id(runs_csv), self._last_wave_run_id(waves_csv))
         self._resume_from(waves_csv)
         self.run_start = None
         self.seen_from_start = False
@@ -112,6 +112,20 @@ class RunTracker:
     def _next_run_id(path):
         runs = load(path)
         return (max(int(r["run_id"]) for r in runs) + 1) if runs else 1
+
+    @staticmethod
+    def _last_wave_run_id(path):
+        """Highest run number in waves.csv's last rows (0 if none). Runs whose end wasn't seen have no
+        runs.csv row, so after several of those runs.csv alone gives a number already used (Dec 18:
+        1497-1499 all ended unseen and a restart handed out 1497 again)."""
+        if not path or not os.path.exists(path):
+            return 0
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 4000))
+            tail = f.read().decode("utf-8", "ignore").splitlines()[1:]
+        ids = [int(p[1]) for p in (line.split(",") for line in tail)
+               if len(p) > 2 and p[1].isdigit() and p[2].isdigit()]
+        return max(ids, default=0)
 
     @staticmethod
     def _run_start_in(waves_path, run_id):

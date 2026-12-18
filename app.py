@@ -2494,7 +2494,12 @@ class Engine(threading.Thread):
             read = rb.read_bar(img, L, self.T, unknown=unknown)
             # accept a reading that covers most of the bar with at most 2 numbers unread (a digit at the
             # edge of matching, or a snowflake drifting over one, mustn't hold up all the others)
-            if (read and sum(v is None for _, v in read) <= 2
+            # (more may be unread as long as coins and snowflakes are fine and half the bar is: on Dec 18
+            # three bar counts stopped matching and coins went unlogged with them. Unread ones are left out)
+            got = dict(read or [])
+            n_bad = sum(v is None for v in got.values())
+            if (read and (n_bad <= 2 or (n_bad <= len(read) // 2 and got.get("gems") is not None
+                                         and got.get("snowflakes") is not None))
                     and len({k for k, _ in read}) == len(read)       # one icon taken for another: not trusted
                     and len(read) >= 0.8 * self.max_seen):
                 x0, y0, x1, y1 = L.box((1050, 155, 1490, 203))
