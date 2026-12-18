@@ -21,6 +21,7 @@ sys.path.insert(0, HERE)
 import event_collector as ec      # noqa: E402
 import rainbow_ping as rp         # noqa: E402
 import rainbow_fp                 # noqa: E402
+import wgc                        # noqa: E402
 import replay
 import obsws                      # noqa: E402
 import resource_bar as rb         # noqa: E402
@@ -308,6 +309,22 @@ class Engine(threading.Thread):
                 pass
         self.gap_times, self.gap_ends = {}, {}
 
+    def note_capture(self, now):
+        """Once a minute: says so in the log if most pictures had to be taken the old, laggy way."""
+        if now - getattr(self, "cap_t", 0) < 60:
+            return
+        was = getattr(self, "cap_was", None)
+        self.cap_t, self.cap_was = now, dict(wgc.stats)
+        if was is None:
+            return
+        good, all_ = wgc.stats["grabs"] - was["grabs"], wgc.stats["calls"] - was["calls"]
+        slow = all_ >= 20 and good < all_ / 2
+        if slow != getattr(self, "cap_slow", False):
+            self.cap_slow = slow
+            self.log("The smooth way of taking pictures of the game isn't working right now - using the old one, "
+                     "which can make the mouse lag" + (f" ({wgc.last_error})." if wgc.last_error else ".")
+                     if slow else "The smooth way of taking pictures of the game works again.")
+
     TICK_PERIOD = 0.16
     FLAKE_SCAN = 0.3
 
@@ -321,6 +338,7 @@ class Engine(threading.Thread):
         img = ec.capture(top)
         if img is None:
             self.ptr.release(); self.set_status("Game minimized - restore it (covered is fine)"); time.sleep(0.5); return
+        self.note_capture(now)
         self.tick_stage = "no canvas"
         cv = ec.find_canvas(img)
         if not cv:

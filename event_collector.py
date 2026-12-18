@@ -23,6 +23,7 @@ Usage
 import ctypes, ctypes.wintypes as wt, sys, time, os, datetime, threading
 import numpy as np
 import cv2
+import wgc
 # OpenCV splits each image operation over every CPU thread (32 here). On a frame this size that
 # cost ~78 ms of CPU for a 5 ms job, several times a second; 1 thread: ~14 ms of CPU, 15 ms wall
 # (2 threads saved a few ms of wall time but cost more CPU overall).
@@ -119,12 +120,17 @@ _cap_local = threading.local()      # each thread reuses its own pixel buffer (a
 
 
 def capture(h):
-    """BGR numpy image of the whole window, or None."""
+    """BGR numpy image of the whole window, or None. Taken with Windows Graphics Capture (wgc.py); the
+    old PrintWindow way only when that has no fresh picture - it holds up the whole screen for ~46 ms
+    each time (Dec 18: that was the lag the mouse had while the helper ran)."""
     r = wt.RECT()
     u.GetWindowRect(h, ctypes.byref(r))
     w, ht = r.right - r.left, r.bottom - r.top
     if w < 100 or ht < 100 or u.IsIconic(h):
         return None
+    img = wgc.grab(h)
+    if img is not None:
+        return img
     hdc = u.GetWindowDC(h)
     mdc = g.CreateCompatibleDC(hdc)
     bmp = g.CreateCompatibleBitmap(hdc, w, ht)
