@@ -1785,9 +1785,10 @@ class Engine(threading.Thread):
             # we opened it and haven't seen it properly closed since (the game keeps the panel
             # expanded for every new enemy until it's tapped shut). It hides the wave line: close it.
             self.enemy_next = now + 3
-            if self.close_enemy_panel(top, L):
+            closed = self.close_enemy_panel(top, L)
+            if closed:
                 self.enemy_close_fails = 0
-            else:
+            elif closed is not None:        # (None: a rainbow floor came up - try again after bombing it)
                 self.enemy_close_fails = getattr(self, "enemy_close_fails", 0) + 1
                 if self.enemy_close_fails >= 3:
                     # don't keep the helper tied up fighting it (each try takes up to 10 s)
@@ -1862,7 +1863,7 @@ class Engine(threading.Thread):
                 if r:
                     reads.append(r)
                 time.sleep(0.25)
-        if not self.close_enemy_panel(top, L):                 # always close it again
+        if self.close_enemy_panel(top, L) is False:            # always close it again
             self.log("Enemy stats: the game didn't close the enemy panel - will keep trying.")
         # the wave mustn't have changed meanwhile (else the reads may belong to the next wave)
         img2 = ec.capture(top)
@@ -1893,7 +1894,7 @@ class Engine(threading.Thread):
     # then mid-wave - and the wave line shows through then. That gap shows the wave the enemies just seen
     # belong to, so every frame read with the panel up gets its wave from the next gap (wave_after), and
     # the gap before it is kept too (wave_before). It's closed again (one tap) only when something else
-    # needs the screen: bombs, the barrage, the freebie, a floor step, a stats read, a moving star - or
+    # needs the screen: the barrage, the freebie, a floor step, a stats read - or
     # when a new run starts below wave 200.
     DEEP_MIN_WAVE = 200
     DEEP_REOPEN_S = 10.0       # after closing it for something else
@@ -1913,8 +1914,9 @@ class Engine(threading.Thread):
         return (self.s.get("enemy_deep_on", False) and self.running and not self.dry_run
                 and "--no-lock" not in sys.argv)
 
-    def deep_busy(self, now):
-        """Something else needs the screen (or will in a moment) -> its name, or "" if nothing."""
+    def deep_busy(self, now, closing=False):
+        """Something else needs the screen (or will in a moment) -> its name, or "" if nothing.
+        closing: only what needs an open enemy panel out of the way."""
         for name, due in [("stats read", self.stats_due or getattr(self, "snow_due", False)
                            or getattr(self, "refinery_due", False)),
                           ("floor bomb", self.bomb_pending and self.bomber_active()),
@@ -1922,7 +1924,7 @@ class Engine(threading.Thread):
                           ("a star", self.star_moving()),
                           ("fire all bombs", self.s.get("barrage_on", False) and now >= self.next_barrage - 5),
                           ("the freebie", self.s.get("freebie_on", True) and now >= self.next_freebie - 5)]:
-            if due:
+            if due and not (closing and name in ("floor bomb", "a star")):
                 return name
         return ""
 
@@ -1946,12 +1948,15 @@ class Engine(threading.Thread):
         wave = (getattr(self, "track", {}).get("corruption") or (None,))[0]
         # (a panel you opened is never closed by the helper, so chores don't stop it being read - Dec 16
         # stopping for stars and the freebie lost 20 waves; leaving the Fight view still does, above)
-        busy = not getattr(self, "deep_adopted", False) and self.deep_busy(now)
+        # (the floor bomber and star taps don't either: the bomb menu is on the other side of the screen,
+        # and closing the panel can take 4-10 s because it hides between enemies - Dec 18: that held up
+        # the bombs for 7 s)
+        busy = not getattr(self, "deep_adopted", False) and self.deep_busy(now, closing=True)
         reason = ("switched off" if not self.deep_on() else "busy" if busy
                   else "new run" if wave is not None and wave < self.DEEP_MIN_WAVE else None)
         if reason:
             if reason == "busy":
-                reason = f"busy ({self.deep_busy(now)})"
+                reason = f"busy ({busy})"
             self.deep_diag(f"stop: {reason}")
             self.deep_close(top, L, now, self.DEEP_REOPEN_S)
 
@@ -1970,7 +1975,10 @@ class Engine(threading.Thread):
         self.deep_hold = now + hold
         if getattr(self, "deep_adopted", False):
             return                                               # not ours to close: just stop reading
-        if not self.close_enemy_panel(top, L):
+        closed = self.close_enemy_panel(top, L)
+        if closed is None:
+            return                          # a rainbow floor came up: bomb it first, close the panel later
+        if not closed:
             self.enemy_close_fails = getattr(self, "enemy_close_fails", 0) + 1
             if self.enemy_close_fails >= 3:
                 self.enemy_ours, self.enemy_close_fails = False, 0
@@ -2220,7 +2228,8 @@ class Engine(threading.Thread):
         tapped shut, and it vanishes between enemies ("Path Clear") - which looks closed but isn't.
         So it only counts as closed when an enemy is showing without it. Taps at most 3 times, each
         followed by up to 2 s of waiting (tapping again while it's closing toggles it back open).
-        -> True if closed."""
+        Keeps watching the mine meanwhile (Dec 18: a floor cleared and the next one appeared unseen in
+        here). -> True if closed, None if it stopped early for a rainbow floor that needs bombing."""
         x, y = L.pt(*enemy_stats.ENEMY_BAR)
         taps, end = 0, time.time() + 10
         while time.time() < end:
@@ -2228,6 +2237,9 @@ class Engine(threading.Thread):
             if img2 is None:
                 time.sleep(0.2)
                 continue
+            self.feed_floor(img2, L)
+            if self.bomb_pending and self.bomber_active() and not self.touching:
+                return None
             if enemy_stats.panel_open(img2, L):
                 if taps >= 3:
                     return False
@@ -2236,6 +2248,8 @@ class Engine(threading.Thread):
                 for _ in range(10):
                     time.sleep(0.2)
                     img2 = ec.capture(top)
+                    if img2 is not None:
+                        self.feed_floor(img2, L)
                     if img2 is not None and not enemy_stats.panel_open(img2, L):
                         break
                 continue
@@ -2413,6 +2427,19 @@ class Engine(threading.Thread):
             self.rb_misses = getattr(self, "rb_misses", 0) + 1
             if getattr(self, "rb_miss_since", None) is None:
                 self.rb_miss_since = now
+        # Two rainbow floors in a row: the stars stay up from one to the next, so there are no misses
+        # (Dec 18: the second one got a follow-up bomb as "still here"). The rocks tell: a finished floor's
+        # rocks are all dark for ~0.8 s, then the next floor's are all bright again.
+        rocks = rainbow_fp.rocks(img, L) if hit else None
+        if not hit:
+            self.rb_mined = False
+        elif rocks == "mined":
+            self.rb_mined = True
+        elif rocks == "fresh" and getattr(self, "rb_mined", False):
+            self.rb_mined = False
+            self.rb_armed, self.bomb_followups, self.floor_warned = True, 0, False
+            self.floor_bombed = False                   # (no floor step: this one is a rainbow floor too)
+            self.rb_last_alert = 0                      # its own floor: no waiting out the last one's alert
         if not hit and self.rb_misses >= 2 and now - self.rb_miss_since >= self.FLOOR_GONE:
             self.rb_armed, self.bomb_followups, self.floor_warned = True, 0, False
             if self.floor_bombed:                       # the floor we bombed is gone

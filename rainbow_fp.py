@@ -112,3 +112,26 @@ def score(img, L):
             if best >= 0.6:
                 _last[0] = bd
     return best
+
+# Where the mine's rocks stand (ten of the twelve: the two lowest hide behind the bomb menu).
+ROCKS = [(361, 280), (434, 320), (507, 360), (582, 398), (656, 439),
+         (359, 477), (434, 514), (507, 556), (581, 593), (657, 634)]
+
+
+def rocks(img, L):
+    """'mined' (at least 7 of the 10 rocks dark), 'fresh' (at least 7 bright) or None. A mined rock's
+    middle reads ~28 of 255 (it stays dark until the next floor), a standing one ~125."""
+    h, w = img.shape[:2]
+    d = max(2, int(round(10.9 * L.s)))
+    v = []
+    for x, y in ROCKS:
+        px, py = L.pt(x, y)
+        p = img[max(0, py - d):min(h, py + d), max(0, px - d):min(w, px + d)]
+        if p.size == 0:
+            return None
+        v.append(float(p.max(-1).mean()))
+    if sum(a < 55 for a in v) >= 7:
+        return "mined"
+    if sum(a > 80 for a in v) >= 7:
+        return "fresh"
+    return None
