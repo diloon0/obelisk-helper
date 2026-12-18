@@ -3634,12 +3634,12 @@ class App:
 
     def notify(self, kind, title, body=""):
         """A Windows notification, if that kind is switched on (Controls tab). Repeats of the same
-        message are held back for 10 minutes."""
+        message are held back for 10 minutes (Deep-Sea arrivals: 5)."""
         if TESTING or not notify.enabled(self.s, kind):
             return
         last = self.__dict__.setdefault("_notified", {})
         now = time.time()
-        if now - last.get((kind, body), 0) < 600:
+        if now - last.get((kind, body), 0) < (300 if kind == "deep_sea" else 600):
             return
         last[(kind, body)] = now
         notify.send(title, body)
