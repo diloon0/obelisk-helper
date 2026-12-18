@@ -1216,7 +1216,7 @@ class Engine(threading.Thread):
             self.bd.append("rapid: menu not as remembered")
             return None
         before = {k: bombs.patch_at(img, L, slots[k][0]) for k in set(seq)}
-        cur = next((k for k in set(seq) if bombs.ring_selected(img, L, slots[k][0])), None)
+        cur = first = next((k for k in set(seq) if bombs.ring_selected(img, L, slots[k][0])), None)
         if self.took_over():
             return []
         taps = []
@@ -1235,6 +1235,13 @@ class Engine(threading.Thread):
         if img2 is None:
             return []
         missed = [k for k in dict.fromkeys(seq) if not bombs.slot_differs(before[k], bombs.patch_at(img2, L2, slots[k][0]))]
+        # Now and then the game doesn't use up a bomb it fires (about 1 in 6). Dec 18: a "missed" Bomb of
+        # Plenty whose count stayed at 198 still gave its 9x ores - and then a second one was fired for
+        # nothing. So when the yellow frame shows our taps arrived (it moved to the last bomb), a count
+        # that stayed the same is a free bomb, not a miss.
+        free = []
+        if missed and first != seq[-1] and bombs.ring_selected(img2, L2, slots[seq[-1]][0]):
+            free, missed = missed, []
         if bombs.button_colour(img2, L2, fire) == "orange":
             self.bomb_cache = None                         # asking to confirm a Fire All: not ours - leave it
             self.log("Floor bomber: the Fire button is asking to confirm (Fire All?) - didn't press it.", "warn")
@@ -1249,7 +1256,8 @@ class Engine(threading.Thread):
         self.log("Floor bomber fired: " + ", then ".join(n + (f" x{k}" if k > 1 else "") for n, k in runs)
                  + (" (rapid)." if not missed else f" (rapid; {', '.join(bombs.BOMBS[k][0] for k in missed)} "
                     "didn't seem to go off - trying the careful way)."))
-        self.bd.append(f"verified @{time.time() - t0:.2f}s" + (f", missed {missed}" if missed else ", all fired"))
+        self.bd.append(f"verified @{time.time() - t0:.2f}s" + (f", missed {missed}" if missed else ", all fired")
+                       + (f", free {free}" if free else ""))
         if missed:
             self.bomb_cache = None
             return [k for k in seq if k in missed]
@@ -2432,7 +2440,8 @@ class Engine(threading.Thread):
             return
         now = time.time()
         self.read_drone_button(img, L)
-        hit = rainbow_fp.score(img, L) >= self.FLOOR_HIT
+        score = rainbow_fp.score(img, L)
+        hit = score >= self.FLOOR_HIT
         if not hit and not self.mine_showing(img, L):
             return                                      # can't see the mine: no reading
         self.rb_streak = self.rb_streak + 1 if hit else 0
@@ -2448,7 +2457,7 @@ class Engine(threading.Thread):
         # Two rainbow floors in a row: the stars stay up from one to the next, so there are no misses
         # (Dec 18: the second one got a follow-up bomb as "still here"). The rocks tell: a finished floor's
         # rocks are all dark for ~0.8 s, then the next floor's are all bright again.
-        rocks = rainbow_fp.rocks(img, L) if hit else None
+        rocks = rainbow_fp.rocks(img, L)
         if not hit:
             self.rb_mined = False
         elif rocks == "mined":
@@ -2458,7 +2467,11 @@ class Engine(threading.Thread):
             self.rb_armed, self.bomb_followups, self.floor_warned = True, 0, False
             self.floor_bombed = False                   # (no floor step: this one is a rainbow floor too)
             self.rb_last_alert = 0                      # its own floor: no waiting out the last one's alert
-        if not hit and self.rb_misses >= 2 and now - self.rb_miss_since >= self.FLOOR_GONE:
+        # No trace of the stars while the rocks read fine is another floor for sure: two such looks are
+        # enough (Dec 18: a plain floor between two rainbow ones was mined out in 0.8 s, so the 0.5 s of
+        # misses weren't reached and the second one counted as the first).
+        self.rb_plain = getattr(self, "rb_plain", 0) + 1 if not hit and score < 0.05 and rocks else 0
+        if not hit and (self.rb_plain >= 2 or self.rb_misses >= 2 and now - self.rb_miss_since >= self.FLOOR_GONE):
             self.rb_armed, self.bomb_followups, self.floor_warned = True, 0, False
             if self.floor_bombed:                       # the floor we bombed is gone
                 self.floor_bombed = False
