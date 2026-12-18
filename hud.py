@@ -17,6 +17,7 @@ HEALTH_BOX = (1066, 228, 1262, 254)    # "Health cur/max" inside the player's gr
 BAR_ROW = (1076, 232, 1257, 233)       # a thin strip of the health bar above the text
 MAX_ERR = 0.22
 GEM_MAX_ERR, GEM_MARGIN = 0.25, 1.2
+GEM_EXACT, GEM_RIVAL = 0.04, 0.08         # against the gem count's own digit examples (see read_gems)
 GEM_BOX = (590, 121, 698, 142)         # the gem count in the game's top bar (right-aligned, left of the gem icon)
 
 
@@ -27,6 +28,25 @@ class Digits:
             for f in os.listdir(TDIR):
                 if f.startswith("digit_") and f.endswith(".npy"):
                     self.digits[f[6:-4]] = np.load(os.path.join(TDIR, f))
+        self.gem = []                         # [(digit, example)] made from the gem count itself
+        g = os.path.join(TDIR, "gem_digits.npz")
+        if os.path.exists(g):
+            with np.load(g) as z:
+                self.gem = [(k, z[k]) for k in sorted(z.files)]
+
+
+def _gem_exact(cells, D):
+    """The number, if every digit is a near-exact copy of one of the gem count's own examples and
+    nowhere near any other, else None."""
+    out = ""
+    for c in cells:
+        if c is None or len(D.gem) < 10:
+            return None
+        e = sorted((float(np.abs(t - c).mean()), k) for k, t in D.gem)
+        if e[0][0] > GEM_EXACT or e[1][0] < GEM_RIVAL:
+            return None
+        out += e[0][1]
+    return int(out) if out else None
 
 
 def _pieces(img, L, box):
@@ -221,11 +241,18 @@ def read_gems(img, L, D):
     for a, b in zip(ps, ps[1:]):                  # one number: no word gaps
         if b["x"] - (a["x"] + a["w"]) > 7 * L.s:
             return None
-    # gems: a little looser than MAX_ERR, but every digit must clearly beat its runner-up. On Dec 17 the
+    cells = rb._cells({"grey": grey}, lab, ps, L.s, D)
+    # first the gem count's own digits: they're drawn the same way every time, so a right one is within 0.02
+    # and the nearest wrong one over 0.10. (The shared digits below took every 8 for a 0 and only just told
+    # a 9, so until Dec 18 any count with an 8 or a 9 in it went unread.)
+    v = _gem_exact(cells, D)
+    if v is not None:
+        return v
+    # otherwise, e.g. at another window size: a little looser than MAX_ERR, but every digit must clearly beat its runner-up. On Dec 17 the
     # 6 in "4630" matched at 0.220 (0 next at 0.273) and gems went unread; adding that 6 as a template
     # made the 0 read as 6, so this is a per-reader rule instead.
     out = ""
-    for c in rb._cells({"grey": grey}, lab, ps, L.s, D):
+    for c in cells:
         d, e, e2 = rb._best_digit2(c, D)
         if e > GEM_MAX_ERR or e2 < e * GEM_MARGIN:
             return None

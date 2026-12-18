@@ -37,6 +37,8 @@ import runtime                    # noqa: E402
 import chores                     # noqa: E402
 import bombs                      # noqa: E402
 import notify                     # noqa: E402
+import zones                      # noqa: E402
+import logview                    # noqa: E402
 import refinery                   # noqa: E402
 import stars                      # noqa: E402
 PET_KEYS = [f"{p['name']} Lv" for p in pets.PETS]
@@ -516,6 +518,7 @@ class Engine(threading.Thread):
         # floors are watched for the chime *or* the bomber: switching the chime off mustn't stop the bomber
         self.tick_stage = "floor watch"
         self.feed_floor(img, L)
+        self.zone_check(now, img, L)
         # re-learn the bomb menu's spots for rapid fire (e.g. after you clicked the game), off the clock
         if (self.bomber_active() and not self.touching and not self.bomb_pending and self.idle_for(now) > 3
                 and now - getattr(self, "bomb_mem_try", 0) > 10):
@@ -540,6 +543,24 @@ class Engine(threading.Thread):
             self.star_step(now, img, L)            # even while you're using the game (one quick tap)
         self.tick_stage = "collect"
         self.collect(now, top, hsv, L, visible)
+
+    def zone_check(self, now, img, L):
+        """About once a second: has the mine arrived in the Deep-Sea zone? It counts as arriving after 3
+        looks in a row there, and only once another zone was in view for 10 looks before (so a menu
+        over the mine, or a passing glitch, isn't leaving it)."""
+        if now - getattr(self, "zone_t", 0) < 1.0:
+            return
+        self.zone_t = now
+        d = zones.deep_sea(img, L)
+        if d:
+            self.zone_in, self.zone_out = getattr(self, "zone_in", 0) + 1, 0
+            if self.zone_in >= 3 and getattr(self, "in_deep_sea", None) is not True:
+                was, self.in_deep_sea = getattr(self, "in_deep_sea", None), True
+                self.emit("deep_sea", was is False)      # False: it was there before the helper looked
+        elif d is False and self.mine_showing(img, L):
+            self.zone_in, self.zone_out = 0, getattr(self, "zone_out", 0) + 1
+            if self.zone_out >= 10:
+                self.in_deep_sea = False
 
     # ---------------------------------------------------------- shooting stars
     def super_star_watch(self, now, img, L):
@@ -2736,6 +2757,7 @@ class App:
         self.logbox.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.logbox.pack(side="left", fill="both", expand=True)
+        self.log_picker = logview.Picker()
         self.logbox.tag_configure("good", foreground=GOOD)
         self.logbox.tag_configure("warn", foreground=WARN)
         self.logbox.tag_configure("chime", foreground=ACCENT)
@@ -4559,7 +4581,8 @@ class App:
     def chime(self, key, reason):
         """Every chime goes through here, so the log always says why it played. The sound is
         the one picked for this trigger on the Controls tab."""
-        self.log(f"♪ Chime - {reason}", "chime")
+        silent_floor = key == "floors" and self.chime_sound(key) == "Off"      # floors only if you heard one
+        self.log(f"♪ Chime - {reason}", "chime", show=not silent_floor)
         self.chime_lbl.configure(text=f"Last chime ({datetime.datetime.now():%H:%M:%S}): {reason}")
         play_sound(self.chime_sound(key))
         flash(self.engine.ptr.top)
@@ -4812,6 +4835,13 @@ class App:
         elif kind == "rainbow":
             self.chime("floors", "Rainbow floor spotted!")
             self.notify("floors", "Rainbow floor spotted!", "A rainbow-type floor is showing in the mine.")
+        elif kind == "deep_sea":
+            if ev[1]:
+                self.log("The mine reached the Deep-Sea zone.", "good")
+                self.notify("deep_sea", "Deep-Sea zone reached!", "The mine just got to the Deep-Sea zone.")
+            else:
+                self.log("The mine is already in the Deep-Sea zone - the notification comes the next time it "
+                         "gets there from another zone.")
         elif kind == "drone_btn":
             self.toggle_lbl.configure(text="The game's drone-pause button is " + (
                 "green (drones pause on rainbow floors)" if ev[1] == "green" else "red (drones don't pause)") + ".")
@@ -4860,14 +4890,17 @@ class App:
         elif kind in ("freebie_next", "barrage_next"):
             self.chore_info()
 
-    def log(self, msg, tag=None):
+    def log(self, msg, tag=None, show=True):
+        """Everything goes to obelisk_helper.log; the window's small log only shows the lines that
+        logview picks (run ends, gem changes, chimes, problems)."""
         line = f"[{datetime.datetime.now():%H:%M:%S}] {msg}\n"
-        self.logbox.configure(state="normal")
-        self.logbox.insert("end", line, tag or ())
-        if int(self.logbox.index("end-1c").split(".")[0]) > 500:
-            self.logbox.delete("1.0", "100.0")
-        self.logbox.see("end")
-        self.logbox.configure(state="disabled")
+        if show and self.log_picker.shows(msg, tag, time.time()):
+            self.logbox.configure(state="normal")
+            self.logbox.insert("end", line, tag or ())
+            if int(self.logbox.index("end-1c").split(".")[0]) > 500:
+                self.logbox.delete("1.0", "100.0")
+            self.logbox.see("end")
+            self.logbox.configure(state="disabled")
         try:
             if TESTING:
                 raise OSError("test copy")
