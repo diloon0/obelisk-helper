@@ -1,6 +1,6 @@
 """Which log lines show in the small log at the bottom of the window. Every line still goes to
 obelisk_helper.log; this only picks the few worth seeing at a glance (asked for Dec 18): the wave each
-run ended on, changes in gems, why a chime played, and things that went wrong."""
+run ended on, changes in gems, stats reads and what changed, why a chime played, and things that went wrong."""
 import re
 
 # wanted lines
@@ -12,6 +12,11 @@ SHOW = re.compile("|".join([
     r"^The mine (reached|is already in) the ",
     r"^(Firing all the bombs|Claiming the Store's Freebie) now",     # you pressed the button
     r"^Auto replays: ",                               # reached their limit
+    r"^Will read your (stats|snowflake upgrades|refinery upgrades) in a moment",   # you pressed the button...
+    r"^(New build #|Stats checked \()",                 # ...and what it found (changes, or none)
+    r"^Snowflake upgrade levels (checked|read from the game)|^Read \d of 7 snowflake upgrade levels",
+    r"^Refinery upgrades (checked|changed|recorded)",
+    r"^Read your stats once first",                    # the answer to "Mark a change"
 ]))
 
 # routine lines, even where they're worded like a problem or tagged as a warning
@@ -25,7 +30,7 @@ HIDE = re.compile("|".join([
     r"got selected on try|probably none left|didn't ask to confirm a single",
     r"^\u26a0 .* went down by .*you probably spent",
     r"^\u26a0 (Max health went up|A pet levelled up)",   # these stay in the warning strip above the log
-    r"^Snowflakes dropped by|^Ignored a |^Not read this time|^Pet levels corrected|^Read your stats once",
+    r"^Snowflakes dropped by|^Ignored a |^Not read this time|^Pet levels corrected",
     r"this time - will try again shortly|from the Seasonal panel this time",
     r"^You (clicked|hadn't clicked) the game",
     r"^The game is off the event's Fight view",        # if it stays off, a warning follows
