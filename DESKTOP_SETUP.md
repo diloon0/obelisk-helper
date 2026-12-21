@@ -135,3 +135,20 @@ literal explanations. Work through the steps above, doing the parts you can and 
    presses Enter there when it finishes. Check that C:\ProgramData\ObeliskLock\status.txt exists.
 5. Walk the user through step 5 (Autologon and the rest), then start the helper as above, with the
    game open, and do the tests in step 6 with them.
+6. **OBS** (for F9 replays; OBS may already be installed with old streaming settings, which stay as
+   they are). Pull the repo first (`git pull`). Then:
+   - With the game open and OBS closed (also from the tray), run `python tools_setup_obs.py` from the
+     helper folder **in a real terminal**: the Terminal panel (run_in_terminal) or ask the user to run
+     it in PowerShell. Your own shell's writes to %APPDATA% would only be visible to the Claude app.
+     It adds an OBS profile and scene collection called "Obelisk" (copied from the laptop: game window
+     capture, 30 s replay buffer into Videos\Obelisk replays, F9 saves it), sized for this computer.
+   - Ask the user to start OBS, choose **Profile > Obelisk** and **Scene Collection > Obelisk**, click the
+     game in Sources and press **Ctrl+F**, then close OBS.
+   - Run `python tools_enable_obs_ws.py` the same way. It switches on OBS's WebSocket server and keeps
+     OBS's own password; nobody types one, and the helper never stores it. If it reports no password,
+     ask the user to open OBS's Tools > WebSocket Server Settings once, then run it again.
+   - With the helper closed, set `obs_autostart` to true in settings.json (back it up first). The
+     laptop's pack switched it off.
+   - Start the helper as above. It starts OBS in the tray. Press F9 (or run
+     `python -c "import obsws; print(obsws.save_replay())"`): a "Replay ….mp4" should appear in
+     Videos\Obelisk replays.
