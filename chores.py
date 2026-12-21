@@ -49,10 +49,11 @@ def _variants(name):
     return out
 
 
-def find(img, L, name, area=None):
+def find(img, L, name, area=None, px=None):
     """-> (score, (x, y) top-left in capture px) of the best match of template `name` (or any of
-    its variants)."""
-    x0, y0, x1, y1 = L.box(area) if area else (0, 0, img.shape[1], img.shape[0])
+    its variants). `area` is in reference px; `px` instead gives the box in capture px."""
+    x0, y0, x1, y1 = px if px else L.box(area) if area else (0, 0, img.shape[1], img.shape[0])
+    x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
     x0, y0 = max(0, x0), max(0, y0)
     reg = img[y0:y1, x0:x1]
     best = (0.0, None)
@@ -208,6 +209,49 @@ def lootbug_popup_x(img, L):
     if cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED).max() < 0.85:
         return None
     return x + t.shape[1] // 2, y + t.shape[0] // 2
+
+
+# The lootbug popup's offers that the helper buys with Buy All (asked Dec 21: they earn back more
+# gems than they cost). Nothing else in the popup is ever bought. Cut Dec 21 from saved lootbug
+# pictures at TPL_S: on all 597 offer rows from Dec 4-20 each offer text matched exactly its own
+# rows (1.00 there, at most 0.68 on any other offer), and the "Buy All" heading and the gem button
+# matched in every picture. Offsets are reference px from the popup's "Lootbugs Looted:" label.
+BUG_BUY = {"bug_offer_gamespeed": "Game Speed 2x", "bug_offer_bombrecharge": "Bomb Recharge 10x"}
+BUG_OFFER_AREA = (-30, 330, 160, 820)     # where the offers' first lines can be
+BUG_BUY_ALL_AREA = (224, 297, 325, 348)   # the "Buy All" column heading
+BUY_ALL_FROM_TEXT = (296.6, 17.7)         # an offer's Buy All button centre, from its text's top-left
+BUY_BTN_FROM_CENTRE = (-26.5, -12.9)      # the gem button picture's top-left, from the button centre
+
+
+def lootbug_offers_to_buy(img, L):
+    """-> [(offer name, (x, y) centre of its Buy All button)] for the offers in the open lootbug
+    popup that the helper buys. Each is only returned when the popup is showing, the offer's own
+    text matches, the "Buy All" heading sits right above that button, and the button looks like a
+    gem Buy button."""
+    sc, loc = find(img, L, "lootbug_popup")
+    if sc < 0.8:
+        return []
+    s = L.s
+    def px(b, ox=loc[0], oy=loc[1]):
+        return (max(0, ox + b[0] * s), max(0, oy + b[1] * s), ox + b[2] * s, oy + b[3] * s)
+    hs, hl = find(img, L, "bug_buy_all", px=px(BUG_BUY_ALL_AREA))
+    if hs < 0.9:
+        return []
+    head_x = hl[0] + tpl("bug_buy_all", s).shape[1] / 2
+    out = []
+    for key, name in BUG_BUY.items():
+        ts, tl = find(img, L, key, px=px(BUG_OFFER_AREA))
+        if ts < 0.9:
+            continue
+        bx = int(round(tl[0] + BUY_ALL_FROM_TEXT[0] * s))
+        by = int(round(tl[1] + BUY_ALL_FROM_TEXT[1] * s))
+        if abs(bx - head_x) > 8 * s:
+            continue
+        b0 = (bx + BUY_BTN_FROM_CENTRE[0] * s, by + BUY_BTN_FROM_CENTRE[1] * s)
+        bs, _ = find(img, L, "bug_buy_btn", px=(b0[0] - 8 * s, b0[1] - 8 * s, b0[0] + 36 * s, b0[1] + 34 * s))
+        if bs >= 0.85:
+            out.append((name, (bx, by)))
+    return out
 
 
 # ---------------------------------------------------------------- stargazing (star farming)

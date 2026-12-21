@@ -1144,7 +1144,15 @@ class Engine(threading.Thread):
             return
         if self.s.get("lootbug_shot", True):
             self.save_shot(img, "lootbug")
+        if self.s.get("lootbug_buy", True) and not self.buy_bug_offers(top):
+            return
         time.sleep(0.5)
+        img, L, _ = self._frame(top)
+        x = chores.lootbug_popup_x(img, L) if img is not None else None
+        if not x:
+            self.log("Looted a lootbug; its popup closed by itself.")
+            self.emit("lootbug", time.time())
+            return
         for _ in range(2):
             self.ptr.tap(*x)                         # only the popup's own X: it also has gem Buy buttons
             time.sleep(1.0)
@@ -1156,6 +1164,34 @@ class Engine(threading.Thread):
                 return
         self.log("Looted a lootbug, but couldn't close its popup - please close it.")
         self.emit("needs_you", "A lootbug's popup is still open and I couldn't close it - please close it.")
+
+    def buy_bug_offers(self, top):
+        """Buy All on the lootbug popup's offers that earn back more gems than they cost (Game Speed
+        2x, Bomb Recharge 10x - asked Dec 21). Nothing else in the popup is ever bought.
+        -> False if you took over or the popup changed in a way it can't follow (then it stops)."""
+        done = set()
+        for _ in range(len(chores.BUG_BUY)):
+            if self.took_over():
+                return False
+            img, L, _ = self._frame(top)
+            if img is None:
+                return False
+            todo = [o for o in chores.lootbug_offers_to_buy(img, L) if o[0] not in done]
+            if not todo:
+                return True
+            name, (x, y) = todo[0]
+            self.ptr.tap(x, y)
+            done.add(name)
+            time.sleep(1.2)
+            img, L, _ = self._frame(top)
+            if img is None or not chores.lootbug_popup_x(img, L):
+                self.log(f"Lootbug: tapped Buy All for {name}, and the popup changed - check that it went through.")
+                return False
+            if any(n == name for n, _ in chores.lootbug_offers_to_buy(img, L)):
+                self.log(f"Lootbug: tapped Buy All for {name}, but it didn't go through (still listed) - not trying again.")
+            else:
+                self.log(f"Lootbug: bought {name} (Buy All).")
+        return True
 
     def fire_bombs(self, top, seq=None):
         """The floor auto-bomber: open the bomb menu if it's closed, then for each bomb picked on the
@@ -3025,8 +3061,13 @@ class App:
         ttk.Checkbutton(ch, text="Switch the game back to the event's Fight view (Event button, then Fight)",
                         variable=self.v_ret, command=self.chores_changed).grid(row=1, column=0, columnspan=4,
                                                                                sticky="w", pady=(6, 0))
-        ttk.Checkbutton(ch, text="Loot lootbugs in the mine and close their popup", variable=self.v_bug,
-                        command=self.chores_changed).grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.v_bugbuy = tk.BooleanVar(value=self.s.get("lootbug_buy", True))
+        lbf = ttk.Frame(ch, style="Card.TFrame")
+        lbf.grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Checkbutton(lbf, text="Loot lootbugs in the mine and close their popup", variable=self.v_bug,
+                        command=self.chores_changed).pack(side="left")
+        ttk.Checkbutton(lbf, text="and Buy All of Game Speed 2x and Bomb Recharge 10x (nothing else)",
+                        variable=self.v_bugbuy, command=self.chores_changed).pack(side="left", padx=(12, 0))
         fr = ttk.Frame(ch, style="Card.TFrame")
         fr.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(4, 0))
         ttk.Checkbutton(fr, text="Claim the Store's Freebie Pack every", variable=self.v_free,
@@ -4769,6 +4810,7 @@ class App:
     def chores_changed(self):
         self.s["idle_return_on"] = self.v_ret.get()
         self.s["lootbug_on"] = self.v_bug.get()
+        self.s["lootbug_buy"] = self.v_bugbuy.get()
         self.s["freebie_on"] = self.v_free.get()
         self.s["enemy_stats_on"] = self.v_enemy.get()
         self.s["enemy_deep_on"] = self.v_deep.get()
