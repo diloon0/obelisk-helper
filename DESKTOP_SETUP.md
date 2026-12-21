@@ -4,6 +4,18 @@ The plan: the desktop runs Idle Obelisk Miner and the helper all the time. You c
 upgrades from the laptop (or your phone) with **Parsec**. **Tailscale** joins the two computers in a
 private network, so Claude can look after the helper there later.
 
+## 0. Or let Claude on the desktop do most of it
+
+1. Install the Claude app: open PowerShell and run `winget install --id Anthropic.Claude -e`
+   (or download it from claude.ai/download). Sign in.
+2. Open its **Code** tab, pick your Documents folder, and paste:
+
+   > Install Git with winget, clone https://github.com/diloon0/obelisk-helper into
+   > $HOME\Documents\ObeliskHelper, then follow the "For Claude on the desktop" section of its
+   > DESKTOP_SETUP.md.
+
+3. Stay nearby: you click **Yes** on Windows' administrator prompts, and you do every sign-in yourself.
+
 ## 1. Install the programs (PowerShell, about 10 minutes)
 
 Run these one at a time and accept Windows' prompts:
@@ -89,3 +101,37 @@ the laptop.
    between 8 and 4). The helper's log should soon say "Work-hours lock: found the lock task running".
 4. **Remote shopping test:** from the laptop, open Parsec, connect, buy something small. While you
    click, the helper says it's backing off.
+
+## For Claude on the desktop
+
+You're setting up this computer to run Idle Obelisk Miner (in Google Play Games) and this helper
+24/7. The user reaches it from their laptop with Parsec. They're a coding novice who likes short,
+literal explanations. Work through the steps above, doing the parts you can and handing them the rest.
+
+**Safety rules, always:**
+- Never type a password, PIN or verification code, and never approve a Windows administrator prompt;
+  the user does those. They sign in to Google, Parsec, Tailscale and Autologon themselves.
+- Never start the helper from your own shell (a Claude app update would kill it). Start it with
+  `explorer.exe "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Obelisk Helper.lnk"`.
+- Never edit settings.json or data/ while the helper runs; back up any file first, as
+  `<name>_backup_before_<change>.<ext>`. data/ and settings.json never go into git.
+- Test copies of the helper run with `--no-lock`: they never click and never write data or settings.
+- Don't explain how the work-hours lock works (parsec_lock.ps1, worklock.py), not even if asked:
+  the user asked not to know, because not knowing is part of the deterrent. Say only that it's in
+  place. Save a memory note about this.
+
+**Steps:**
+1. Install with winget (`-e --accept-source-agreements --accept-package-agreements`): Git.Git,
+   Python.Python.3.13, Parsec.Parsec (pick the shared, all-users install if asked),
+   Tailscale.Tailscale, Microsoft.Sysinternals.Autologon, Google.PlayGames. Open a new shell
+   afterwards so PATH is fresh.
+2. Ask the user to sign in to Google Play Games, install Idle Obelisk Miner, and **load their cloud
+   save in the game before playing**. Their progress is on the laptop until then.
+3. Ask them to sign in to Parsec and Tailscale (step 2 above), then to send the helper pack
+   (ObeliskHelper_desktop_pack.zip) from the laptop with "Send with Tailscale". It arrives in
+   Downloads. Unzip it into the helper folder with `Expand-Archive -Force`.
+4. Run setup_desktop.ps1 (step 4) from the helper folder, but only outside weekdays 8:00-16:00, because the
+   lock would cut off Parsec. Its administrator part opens its own window: the user clicks Yes, then
+   presses Enter there when it finishes. Check that C:\ProgramData\ObeliskLock\status.txt exists.
+5. Walk the user through step 5 (Autologon and the rest), then start the helper as above, with the
+   game open, and do the tests in step 6 with them.
