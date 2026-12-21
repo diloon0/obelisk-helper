@@ -40,6 +40,7 @@ import notify                     # noqa: E402
 import zones                      # noqa: E402
 import logview                    # noqa: E402
 import refinery                   # noqa: E402
+import keepgame                   # noqa: E402
 import stars                      # noqa: E402
 PET_KEYS = [f"{p['name']} Lv" for p in pets.PETS]
 BUILD_KEYS = stats.STATS + PET_KEYS
@@ -190,6 +191,7 @@ class Engine(threading.Thread):
         self.snow_due = False
         self.snow_next_try = 0.0
         self.snow_tries = 0
+        self.keeper = keepgame.Keeper()   # "Keep the game open" (off unless ticked; the home desktop)
         self.clicks = ec.ClickWatch()    # pauses the helper for a few seconds after you click the game
         self.clicks.start()
         self.touching = False
@@ -333,13 +335,26 @@ class Engine(threading.Thread):
     def tick(self, now):
         self.tick_stage = "no window"
         top, child = ec.find_windows()
+        keep = self.s.get("keep_game_open", False) and not self.dry_run and not TESTING
+        away = float(self.s.get("idle_return_s", 90))
         if not top or not child:
-            self.ptr.release(); self.set_status("Game window not found"); time.sleep(1); return
+            self.ptr.release(); self.set_status("Game window not found"); time.sleep(1)
+            note = self.keeper.missing(now, away) if keep else None
+            if note:
+                self.log(note)
+            return
+        note = self.keeper.seen(now)
+        if note:
+            self.log(note)
         self.ptr.top, self.ptr.child = top, child
         self.tick_stage = "no capture"
         img = ec.capture(top)
         if img is None:
-            self.ptr.release(); self.set_status("Game minimized - restore it (covered is fine)"); time.sleep(0.5); return
+            self.ptr.release(); self.set_status("Game minimized - restore it (covered is fine)"); time.sleep(0.5)
+            note = self.keeper.minimised(now, top, away) if keep else None
+            if note:
+                self.log(note)
+            return
         self.note_capture(now)
         self.tick_stage = "no canvas"
         cv = ec.find_canvas(img)
@@ -3048,8 +3063,13 @@ class App:
                         command=self.chores_changed).pack(anchor="w")
         ttk.Checkbutton(dpf, text="Pictures only, no data rows (the reader's test step: data/enemy_deep_img)",
                         variable=self.v_deep_img, command=self.chores_changed).pack(anchor="w", padx=(20, 0))
+        self.v_keep = tk.BooleanVar(value=self.s.get("keep_game_open", False))
+        ttk.Checkbutton(ch, text="Keep the game open (for a computer left running on its own): once nobody has "
+                                 "used the computer for the time above, start the game through Google Play Games "
+                                 "if it's been closed for 2 minutes, and un-minimise it", variable=self.v_keep,
+                        command=self.chores_changed).grid(row=8, column=0, columnspan=4, sticky="w", pady=(4, 0))
         self.chore_lbl = tk.Label(ch, text="", bg=CARD, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
-        self.chore_lbl.grid(row=7, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.chore_lbl.grid(row=9, column=0, columnspan=4, sticky="w", pady=(6, 0))
         self.wrap_to(ch, self.chore_lbl, 300, 30)
         self.chore_info()
 
@@ -4753,6 +4773,7 @@ class App:
         self.s["enemy_stats_on"] = self.v_enemy.get()
         self.s["enemy_deep_on"] = self.v_deep.get()
         self.s["enemy_deep_images_only"] = self.v_deep_img.get()
+        self.s["keep_game_open"] = self.v_keep.get()
         was = self.s.get("barrage_on", False)
         self.s["barrage_on"] = self.v_barr.get()
         for var, key, lo, hi in [(self.v_idle, "idle_return_s", 15, 3600), (self.v_every, "freebie_every_min", 10, 600),

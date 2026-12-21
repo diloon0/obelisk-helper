@@ -17,6 +17,7 @@ SHOW = re.compile("|".join([
     r"^Snowflake upgrade levels (checked|read from the game)|^Read \d of 7 snowflake upgrade levels",
     r"^Refinery upgrades (checked|changed|recorded)",
     r"^Read your stats once first",                    # the answer to "Mark a change"
+    r"^The game (was closed|still isn't open|is back|was minimised)",   # "Keep the game open" did something
 ]))
 
 # routine lines, even where they're worded like a problem or tagged as a warning
