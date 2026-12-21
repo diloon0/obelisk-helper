@@ -730,11 +730,53 @@ class Engine(threading.Thread):
         if not arrow:                                 # maybe on the Upgrades page: the Stars tab
             self.ptr.tap(*chores.star_tab(img, L))
             img, L, arrow = self._wait_for(top, L, lambda i, l: chores.star_card_arrow(i, l, name), tries=6)
-        for _ in range(6):                            # further down the list: scroll on the empty sky
+        # Not on screen: scroll the list by dragging on the empty sky beside the cards. The game
+        # remembers where the list was left, so the card can be above or below (Dec 21: Aries at the
+        # top was never found by scrolling down only). Which way: the cards are in zodiac order, so
+        # a known card on screen tells. The list can be scrolled past its end into empty sky: moving
+        # into it means "turn round"; already in it, keep going until cards come back (empty from the
+        # start: which end is unknown - 4 drags up, then down twice as far). Cards nobody knows: keep
+        # going until the list stops moving, then turn round (once).
+        find = lambda i, l: chores.star_card_arrow(i, l, name)
+        way, was_empty, turns, blind = None, False, 0, 0
+        for _ in range(20):
             if arrow or img is None or self.took_over():
                 break
-            self.drag(top, L, 820, 420, x=1440)
-            img, L, arrow = self._wait_for(top, L, lambda i, l: chores.star_card_arrow(i, l, name), tries=4)
+            want = chores.star_list_direction(img, L, name)
+            if want in (1, -1):
+                way, blind = want, 0
+            elif want == 0:
+                if not was_empty:
+                    way, blind = (-way, 0) if way else (-1, 1)
+                elif blind:
+                    blind += 1
+                    if blind == 5:
+                        way = -way
+            was_empty = want == 0
+            way = way or 1
+            before = chores.star_cards_view(img, L)
+            self.drag(top, L, *((820, 420) if way > 0 else (420, 820)), x=1440)
+            img, L, arrow = self._wait_for(top, L, find, tries=4)
+            if (not arrow and img is not None and want is None
+                    and chores.same_view(before, chores.star_cards_view(img, L))):
+                turns += 1                            # the list didn't move: this end is reached
+                if turns > 1:
+                    break
+                way = -way
+        if arrow:                                     # the list may still glide after a scroll:
+            steady = False                            # tap only once the arrow stays put
+            for _ in range(6):
+                time.sleep(0.3)
+                img, L = self._frame_keep(top, L)
+                now_at = find(img, L) if img is not None else None
+                if not now_at:
+                    break
+                steady = abs(now_at[0] - arrow[0]) <= 3 and abs(now_at[1] - arrow[1]) <= 3
+                arrow = now_at
+                if steady:
+                    break
+            if not steady:
+                arrow = None
         if not arrow:
             if not self.took_over():
                 self.log(f"{who}: couldn't find the {name} card in the Stargazing menu - going back.")

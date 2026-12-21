@@ -219,6 +219,11 @@ STAR_TAB_AREA = (1060, 910, 1170, 1000)    # Stargazing's "Stars" page tab (brig
 STAR_CARDS_AREA = (980, 150, 1520, 960)    # where the star cards scroll
 STAR_BADGE_AREA = (150, 380, 260, 650)     # mining screen, left edge: telescope + symbol box (moves with HUD settings)
 ARROW_FROM_NAME = (-198.5, 49.7)           # card's red up-arrow centre, from its name label's centre (ref px)
+STAR_LIST_AREA = (980, 250, 1520, 960)     # the scrolling part of the card list (below the telescope header)
+# the cards are listed in zodiac order (stars not discovered yet are left out)
+STAR_ORDER = ["Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio",
+              "Sagittarius", "Capricorn", "Aquarius", "Pisces"]
+LABEL_OK, LABEL_MARGIN = 0.85, 0.15        # a name label: this good, and this much better than any other name
 
 
 def star_names():
@@ -241,10 +246,52 @@ def star_tab(img, L):
     return _centre(img, L, "star_tab", STAR_TAB_AREA, 0.85)
 
 
+def star_label(img, L, name):
+    """Centre of star `name`'s card label, or None. A label scrolled to a fraction of a pixel looks a
+    little blurred (Dec 21: 0.92 instead of 1.00), so the bar is 0.85, and the other stars' labels
+    must all score clearly lower at that spot (an unrelated label reached 0.75)."""
+    sc, loc = find(img, L, "star_name_" + name, STAR_CARDS_AREA)
+    if sc < LABEL_OK or loc is None:
+        return None
+    t = tpl("star_name_" + name, L.s)
+    cx, cy = loc[0] + t.shape[1] / 2, loc[1] + t.shape[0] / 2
+    for other in star_names():
+        if other == name:
+            continue
+        o = tpl("star_name_" + other, L.s)
+        g = int(6 * L.s)
+        x0, y0 = int(cx - o.shape[1] / 2) - g, int(cy - o.shape[0] / 2) - g
+        reg = img[max(0, y0):y0 + o.shape[0] + 2 * g, max(0, x0):x0 + o.shape[1] + 2 * g]
+        if reg.shape[0] >= o.shape[0] and reg.shape[1] >= o.shape[1]:
+            if float(cv2.matchTemplate(reg, o, cv2.TM_CCOEFF_NORMED).max()) > sc - LABEL_MARGIN:
+                return None
+    return int(cx), int(cy)
+
+
+def star_list_empty(img, L):
+    """The card list shows no card at all: scrolled past its end into empty sky (the game lets it).
+    Measured Dec 21: blue card panels cover ~6% of an empty view and ~22% with cards showing."""
+    x0, y0, x1, y1 = L.box(STAR_LIST_AREA)
+    hsv = cv2.cvtColor(img[max(0, y0):y1, max(0, x0):x1], cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    return float(((h > 100) & (h < 130) & (s > 120) & (v > 60)).mean()) < 0.12
+
+
+def star_list_direction(img, L, name):
+    """Which way to scroll for star `name`: +1 = it's further down the list, -1 = further up,
+    0 = the list is empty (scrolled past an end), None = cards show but none the helper knows."""
+    if name in STAR_ORDER:                     # a known label first: even a sliver of a card tells
+        seen = [STAR_ORDER.index(n) for n in star_names() if n in STAR_ORDER and n != name
+                and star_label(img, L, n)]
+        if seen:
+            return 1 if max(seen) < STAR_ORDER.index(name) else -1
+    return 0 if star_list_empty(img, L) else None
+
+
 def star_card_arrow(img, L, name):
     """The red up-arrow on star `name`'s card, if that card's name label and its arrow are both
     recognised where they belong. -> (x, y) or None."""
-    c = _centre(img, L, "star_name_" + name, STAR_CARDS_AREA, 0.9)
+    c = star_label(img, L, name)
     if not c:
         return None
     ax, ay = c[0] + ARROW_FROM_NAME[0] * L.s, c[1] + ARROW_FROM_NAME[1] * L.s
@@ -259,6 +306,20 @@ def star_card_arrow(img, L, name):
     if sc < 0.9:
         return None
     return max(0, x0) + lx + t.shape[1] // 2, max(0, y0) + ly + t.shape[0] // 2
+
+
+def star_cards_view(img, L):
+    """A small grey copy of the star card list, to tell whether a scroll moved it."""
+    x0, y0, x1, y1 = L.box(STAR_CARDS_AREA)
+    g = cv2.cvtColor(img[max(0, y0):y1, max(0, x0):x1], cv2.COLOR_BGR2GRAY)
+    return cv2.resize(g, (g.shape[1] // 4, g.shape[0] // 4), interpolation=cv2.INTER_AREA)
+
+
+def same_view(a, b):
+    """The card list looks the same in both (it didn't scroll: that end of the list is reached)."""
+    if a is None or b is None or a.shape != b.shape:
+        return False
+    return float(np.mean(cv2.absdiff(a, b))) < 3.0
 
 
 def star_badge(img, L):
