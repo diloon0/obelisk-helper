@@ -41,6 +41,7 @@ import zones                      # noqa: E402
 import logview                    # noqa: E402
 import refinery                   # noqa: E402
 import keepgame                   # noqa: E402
+import worklock                   # noqa: E402
 import stars                      # noqa: E402
 PET_KEYS = [f"{p['name']} Lv" for p in pets.PETS]
 BUILD_KEYS = stats.STATS + PET_KEYS
@@ -192,6 +193,8 @@ class Engine(threading.Thread):
         self.snow_next_try = 0.0
         self.snow_tries = 0
         self.keeper = keepgame.Keeper()   # "Keep the game open" (off unless ticked; the home desktop)
+        # the work-hours lock watch (home desktop, settings key work_lock): pauses freebies if got around
+        self.worklock = worklock.Watch(os.path.join(HERE, "data", "worklock.json"), write=not TESTING)
         self.clicks = ec.ClickWatch()    # pauses the helper for a few seconds after you click the game
         self.clicks.start()
         self.touching = False
@@ -236,6 +239,9 @@ class Engine(threading.Thread):
             note = replay.start_obs()
             if note:
                 self.log(note)
+        if self.s.get("work_lock", False) and not TESTING:
+            worklock.run_in_background(self.worklock, self.log, lambda t: notify.send("Work-hours lock", t),
+                                       lambda: self.stop_flag)
         while not self.stop_flag:
             # one tick about every TICK_PERIOD s (at least a 0.06 s rest between ticks): the same pace
             # as before ticks got faster, so the time saved is CPU saved rather than extra captures
@@ -1123,6 +1129,11 @@ class Engine(threading.Thread):
             return True
         if (self.s.get("freebie_on", True) or force) and (idle or force) and now >= self.next_freebie:
             self.freebie_force = False
+            if self.worklock.paused(now):
+                self.next_freebie = now + 300
+                if force:
+                    self.log(f"Freebies are paused by the work-hours lock until {worklock.when(self.worklock.until)}.")
+                return False
             self.claim_freebie(top, img, L, force)
             self.emit("freebie_next", self.next_freebie)
             return True
@@ -4854,7 +4865,10 @@ class App:
             return
         parts = []
         nf = self.engine.next_freebie
-        if self.s.get("freebie_on", True):
+        if self.engine.worklock.paused(time.time()):
+            parts.append(f"Freebies paused by the work-hours lock until {worklock.when(self.engine.worklock.until)} "
+                         f"({self.engine.worklock.why})")
+        elif self.s.get("freebie_on", True):
             parts.append(f"Next Store check: {datetime.datetime.fromtimestamp(nf):%H:%M} (when you're away; "
                          "skipped if the Store button shows no freebies banked)")
         if self.s.get("barrage_on", False):
@@ -4866,7 +4880,8 @@ class App:
         if getattr(self, "bugs_looted", 0):
             parts.append(f"Lootbugs looted this session: {self.bugs_looted}")
         parts.append("Nothing in the Store or a lootbug popup is tapped unless it's recognised by its picture; "
-                     "buy buttons are never tapped. Clicking the game stops any of this right away.")
+                     "the only buy buttons ever tapped are Buy All for a lootbug's Game Speed 2x and Bomb "
+                     "Recharge 10x (if ticked). Clicking the game stops any of this right away.")
         self.chore_lbl.configure(text="\n".join(parts))
 
     # ---------------------------------------------------------- events from the engine

@@ -53,7 +53,10 @@ What it does:
 - checks that Parsec and Tailscale are installed;
 - then asks for administrator rights once, to:
   - stop the computer from sleeping or hibernating while plugged in;
-  - ask Windows Update not to restart by itself while you're signed in.
+  - ask Windows Update not to restart by itself while you're signed in;
+  - set up the **work-hours lock**: no Parsec on weekdays from 8 am to 4 pm. The game and the helper
+    keep running. If the lock is got around, the helper pauses the Store's freebies until 4 pm on the
+    next weekday.
 
 ## 5. By hand (a few minutes)
 
@@ -70,6 +73,9 @@ What it does:
 
 ## 6. Tests before you leave it
 
+Once your save is safely on the desktop (the game's cloud-save upload), you can uninstall the game from
+the laptop.
+
 1. **Restart test:** restart the desktop and touch nothing. It should sign in, the helper should start, and
    about 2 minutes later, the game should start. The helper's log says
    "The game was closed for … min - started it through Google Play Games".
@@ -79,5 +85,7 @@ What it does:
      taking pictures isn't working".
    - If it breaks with the monitor off, a cheap HDMI "dummy plug" (about $10) fixes it by acting as a
      monitor that's always on.
-3. **Remote shopping test:** from the laptop, open Parsec, connect, buy something small. While you
+3. **Work-hours lock:** run the setup script outside work hours (it would cut off a Parsec connection
+   between 8 and 4). The helper's log should soon say "Work-hours lock: found the lock task running".
+4. **Remote shopping test:** from the laptop, open Parsec, connect, buy something small. While you
    click, the helper says it's backing off.
