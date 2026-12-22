@@ -1208,21 +1208,54 @@ class Engine(threading.Thread):
             return True
         return False
 
+    # Where the lootbug popup's gem-spending buttons ("Buy Checked", and the Buy 1x / Buy All columns
+    # down its offer rows) land, in reference px (measured Dec 22 on a saved popup, with a margin).
+    # A bug sitting under this is never tapped a second time: if the popup opened late, that tap
+    # could buy something.
+    BUG_RETAP_DANGER = (390, 440, 745, 990)
+
     def loot_bug(self, top, bug):
         self.ptr.release(); self.target = None
         self.ptr.tap(*bug)
         x = None
-        for _ in range(20):                          # the popup takes a moment (on the desktop up to ~5 s)
+        taps = 1
+        for i in range(20):                          # the popup takes a moment (on the desktop up to ~5 s)
             time.sleep(0.4)
             img, L, _ = self._frame(top)
             x = chores.lootbug_popup_x(img, L) if img is not None else None
             if x:
                 break
+            # Dec 22 (desktop): the game sometimes ignores a tap until it has had another one (you
+            # noticed it too: "click around a little before a click goes through") - overnight about
+            # half the first taps on a bug did nothing. So tap it again after ~2 s and ~4 s, but only
+            # when a fresh picture shows the bug uncovered in the same spot, no popup at all, and the
+            # bug isn't where the popup's Buy buttons would be.
+            if i in (4, 9) and img is not None and self.bug_retap_ok(img, L, bug):
+                if self.took_over():
+                    return
+                again = chores.lootbug(img, L)
+                self.ptr.tap(*again)
+                taps += 1
         if not x:
-            self.log("Tapped a lootbug, but its popup didn't show - will look again shortly.")
+            self.log(f"Tapped a lootbug {taps}x, but its popup didn't show - will look again shortly.")
             self.last_bug_check = time.time() + 30
             return
+        if taps > 1:
+            self.log(f"The lootbug's popup opened after {taps} taps.")
         self.finish_bug_popup(top, img, x)
+
+    def bug_retap_ok(self, img, L, bug):
+        """True if tapping the lootbug again is safe: it's still visible in the same spot (so nothing
+        covers it), the popup isn't showing even faintly, and it isn't under the popup's Buy buttons."""
+        if chores.find(img, L, "lootbug_popup")[0] >= 0.5:
+            return False
+        again = chores.lootbug(img, L)
+        if not again or abs(again[0] - bug[0]) > 30 or abs(again[1] - bug[1]) > 30:
+            return False
+        rx = ec.REF_CX + (again[0] - L.x0) / L.s
+        ry = ec.REF_CY + (again[1] - L.y0) / L.s
+        x0, y0, x1, y1 = self.BUG_RETAP_DANGER
+        return not (x0 <= rx <= x1 and y0 <= ry <= y1)
 
     def finish_bug_popup(self, top, img, x):
         """The lootbug popup is open (its X at `x`): picture, approved Buy All offers, then close it."""
