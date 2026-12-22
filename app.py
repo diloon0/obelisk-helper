@@ -1885,14 +1885,53 @@ class Engine(threading.Thread):
             self.next_freebie = time.time() + every
             self.log("Checked the Store: no freebies to claim yet.")
         else:
-            self.ptr.tap(*res[0])
-            time.sleep(1.5)
-            img, L, _ = self._frame(top)
-            after = chores.freebie(img, L) if img is not None else None
+            # Dec 22 (desktop): with several freebies banked ("Banked: 10/18") one tap claims one and the
+            # button stays green. So keep tapping while it's still a green Claim button AND the Banked
+            # counter changed after the last tap (proof that tap claimed one); stop at the first tap
+            # that changed nothing. Each tap is re-checked by chores.freebie (label + green Claim button).
+            claimed, before = 0, chores.freebie_banked(img, L)
+            first_img = img
+            after = res
             self.next_freebie = time.time() + every
+            misses = 0
+            for _ in range(22):
+                if self.took_over():
+                    return
+                self.ptr.tap(*after[0])
+                # Dec 22: a claim shows a reward notice ("+11 Gems, +1 Item Chest, ...") that dims the
+                # Freebie row for a few seconds, so the row isn't recognised right away: keep looking
+                for _w in range(14):
+                    time.sleep(0.5)
+                    img, L, _ = self._frame(top)
+                    after = chores.freebie(img, L) if img is not None else None
+                    if after and (not after[1] or _w >= 2):
+                        break
+                if after and not after[1]:
+                    claimed += 1                            # the button went dark: none left
+                    break
+                now_banked = chores.freebie_banked(img, L) if after else None
+                if not after:
+                    break
+                if not chores.banked_changed(before, now_banked):
+                    # like lootbugs, the game sometimes ignores a tap: one more try on the
+                    # (just re-checked, free) Claim button before giving up
+                    misses += 1
+                    if misses > 1:
+                        break
+                    continue
+                misses = 0
+                claimed += 1
+                before = now_banked
+            if not claimed and img is not None:
+                self.save_shot(first_img, "freebie_before")   # hits/: the Store before and after the taps
+                self.save_shot(img, "freebie_after")
             if after and not after[1]:
                 self.emit("freebie_claimed", time.time())
-                self.log("Claimed the Store's Freebie Pack.")
+                self.log("Claimed the Store's Freebie Pack." if claimed <= 1 else
+                         f"Claimed the Store's Freebie Pack ({claimed} taps).")
+            elif claimed:
+                self.emit("freebie_claimed", time.time())
+                self.log(f"Claimed {claimed} banked freebie{'s' if claimed != 1 else ''}; some may be left for next time.")
             else:
                 self.log("Tapped the Freebie's Claim button, but couldn't confirm it was claimed.")
         if not self.took_over():
@@ -5006,6 +5045,17 @@ class App:
         """Handle everything the engine sent. One failing event must never stop the window
         from updating, so each is handled on its own and errors go to errors.log."""
         now = time.time()
+        # Dec 22: "Claim now" from outside the window (remote check-ins): a file named claim_now.flag
+        # in the helper's folder does what the Controls tab's button does, then is removed.
+        if now - getattr(self, "_flag_t", 0) > 2:
+            self._flag_t = now
+            flag = os.path.join(HERE, "claim_now.flag")
+            if os.path.exists(flag):
+                try:
+                    os.remove(flag)
+                    self.claim_now()
+                except Exception:
+                    pass
         gap = now - getattr(self, "_last_poll", now)
         if gap > 10:
             self.log(f"Note: this window didn't update for {gap:.0f} s (catching up now).", "warn")

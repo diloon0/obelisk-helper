@@ -174,6 +174,36 @@ def freebie(img, L):
     return None
 
 
+BANKED_BOX = (283, 0, 412, 21)          # the "Banked: 10/18" counter, from the Freebie Pack label's top-left
+                                        # (reference px; measured Dec 22 on 4K Store pictures)
+
+
+def freebie_banked(img, L):
+    """Grey picture of the Freebie Pack row's "Banked: N/M" counter (fixed size), or None."""
+    sc, loc = find(img, L, "freebie_label", STORE_PANEL)
+    if sc < 0.93:
+        return None
+    x0 = loc[0] + int(round(BANKED_BOX[0] * L.s)); y0 = loc[1] + int(round(BANKED_BOX[1] * L.s))
+    x1 = loc[0] + int(round(BANKED_BOX[2] * L.s)); y1 = loc[1] + int(round(BANKED_BOX[3] * L.s))
+    if x0 < 0 or y0 < 0 or x1 > img.shape[1] or y1 > img.shape[0]:
+        return None
+    return cv2.resize(cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY), (258, 42),
+                      interpolation=cv2.INTER_AREA).astype(np.int16)
+
+
+def banked_changed(a, b):
+    """True if the Banked counter's number changed between two freebie_banked pictures taken with the
+    Store still (between Claim taps). The middle of `b` is slid a few px over `a` and the best fit
+    taken (TM_SQDIFF_NORMED: 0 = identical). Dec 22, 4K Store pictures: the same counter 0.000, one
+    digit changed ("10/18" -> "00/18", "11/18", "10/10", "18/18") 0.037-0.18. Either mistake is
+    harmless: one more tap on a re-checked free Claim button, or stopping early until next time."""
+    if a is None or b is None:
+        return False
+    m, x0 = 4, int(a.shape[1] * 0.55)                  # only the number ("10/18"), not the word "Banked:"
+    fa, fb = a[:, x0 - m:].astype(np.float32), b[m:-m, x0:-m].astype(np.float32)
+    return float(cv2.matchTemplate(fa, fb, cv2.TM_SQDIFF_NORMED).min()) > 0.015
+
+
 def freebie_row_y(img, L):
     """Reference-layout y of the Freebie Pack label if it's anywhere on screen, else None.
     (Only used to scroll the row fully into view - scrolling never presses anything.)"""
