@@ -1856,6 +1856,7 @@ class Engine(threading.Thread):
             if img is None:
                 return
             if not chores.store_open(img, L):           # the Store closed (or something covered it): stop
+                self.save_shot(img, "store_closed")      # Dec 22: 3 of these this morning on the desktop - why?
                 self.log("The Store closed while I was looking for the Freebie Pack - will try again in 5 min.")
                 closed = True
                 break

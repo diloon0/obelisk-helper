@@ -64,6 +64,12 @@ def find(img, L, name, area=None, px=None):
         if t is None or reg.shape[0] < t.shape[0] or reg.shape[1] < t.shape[1]:
             continue
         m = tpl(v + "_mask", L.s)                 # optional: only the mask's white pixels count
+        if L.s > FAST_S and reg.shape[0] * reg.shape[1] > 400000:
+            sc, loc = _find_fast(reg, t, m, L.s)
+            if sc > best[0]:
+                best = (sc, (loc[0] + x0, loc[1] + y0))
+                last_variant = v
+            continue
         if m is not None:
             m = cv2.cvtColor(m, cv2.COLOR_BGR2GRAY)
             r = cv2.matchTemplate(reg, t, cv2.TM_CCOEFF_NORMED, mask=m)
@@ -78,6 +84,52 @@ def find(img, L, name, area=None, px=None):
 
 
 last_variant = None                    # which variant the latest find() matched best
+
+# Dec 22 (desktop at 4K): the game is drawn ~2x as big as on Augury, and a search over a big area
+# costs ~4x the pixels times ~4x the template: the lootbug look alone took ~3.4 s, every 3 s, so the
+# collector was blind to new stars most of the time while idle. Above this scale, big areas are
+# first searched on a half-size copy, then each promising spot is re-checked at full size, so the
+# score (and every threshold) is exactly what the full-size search gives. Augury and Parsec
+# (scale ~1.4-1.5) never take this path.
+FAST_S = 1.7
+
+
+def _match(reg, t, m):
+    if m is not None:
+        m = cv2.cvtColor(m, cv2.COLOR_BGR2GRAY) if m.ndim == 3 else m
+        r = cv2.matchTemplate(reg, t, cv2.TM_CCOEFF_NORMED, mask=m)
+        return np.nan_to_num(r, nan=0.0, posinf=0.0, neginf=0.0)
+    return cv2.matchTemplate(reg, t, cv2.TM_CCOEFF_NORMED)
+
+
+def _find_fast(reg, t, m, s, peaks=4, floor=0.4):
+    f = 0.5
+    sreg = cv2.resize(reg, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+    st = cv2.resize(t, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+    sm = cv2.resize(m, (st.shape[1], st.shape[0]), interpolation=cv2.INTER_NEAREST) if m is not None else None
+    if sreg.shape[0] < st.shape[0] or sreg.shape[1] < st.shape[1]:
+        return 0.0, None
+    r = _match(sreg, st, sm)
+    best = (0.0, None)
+    pad = 6
+    th, tw = t.shape[:2]
+    for k in range(peaks):
+        _, mx, _, (cx, cy) = cv2.minMaxLoc(r)
+        if k and mx < floor:                 # the best spot is always re-checked, others if promising
+            break
+        r[max(0, cy - st.shape[0] // 2):cy + st.shape[0] // 2 + 1,
+          max(0, cx - st.shape[1] // 2):cx + st.shape[1] // 2 + 1] = -1     # next peak elsewhere
+        X, Y = int(cx / f), int(cy / f)
+        x0, y0 = max(0, X - pad), max(0, Y - pad)
+        x1, y1 = min(reg.shape[1], X + pad + tw), min(reg.shape[0], Y + pad + th)
+        sub = reg[y0:y1, x0:x1]
+        if sub.shape[0] < th or sub.shape[1] < tw:
+            continue
+        rr = _match(sub, t, m)
+        _, mx2, _, loc = cv2.minMaxLoc(rr)
+        if mx2 > best[0]:
+            best = (float(mx2), (loc[0] + x0, loc[1] + y0))
+    return best
 
 
 def _centre(img, L, name, area, thresh):
