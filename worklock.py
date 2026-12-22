@@ -5,7 +5,11 @@ The lock itself is a Windows scheduled task, "Obelisk work-hours lock", that run
 C:\\ProgramData\\ObeliskLock\\parsec_lock.ps1 as SYSTEM every 2 minutes: on weekdays from 8:00 to 16:00 it
 switches Parsec off, the rest of the time back on. Each run writes the time to status.txt.
 
-This module never touches Parsec. Every 2 minutes it checks two things:
+The only thing this module does to Parsec is reopen its app after a work block (see reopen_parsec):
+the lock switches the Parsec service back on at 16:00, but the Parsec app the laptop connects to
+doesn't come back by itself (Dec 22: Augury couldn't connect at 16:03 until the app was started).
+
+Every 2 minutes it checks two things:
   - status.txt was written in the last 15 minutes (else the task has been switched off or deleted);
   - during work hours, no Parsec program has been running for 3 checks in a row (the task would have
     closed it within 2 minutes).
@@ -45,6 +49,36 @@ def parsec_running():
     out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True,
                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=20).stdout.lower()
     return any(f'"{exe}"' in out for exe in PARSEC_EXES)
+
+
+PARSEC_APP = r"C:\Program Files\Parsec\parsecd.exe"
+REOPEN_MIN = 20                  # after a work block ends, reopen the Parsec app for this many minutes
+
+
+def tasks():
+    return subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=20).stdout.lower()
+
+
+def service_running():
+    out = subprocess.run(["sc", "query", "Parsec"], capture_output=True, text=True,
+                         creationflags=subprocess.CREATE_NO_WINDOW, timeout=20).stdout
+    return "RUNNING" in out
+
+
+def reopen_parsec(now, log=None):
+    """Just after a weekday work block ends (16:00-16:20): if the Parsec service is back on but its app
+    isn't running, start the app, so the laptop can connect again. Never during work hours, never
+    later in the evening (if you close Parsec on purpose, it stays closed). -> True if started."""
+    d = datetime.datetime.fromtimestamp(now)
+    if in_hours(now) or d.weekday() >= 5 or not (d.hour == END_H and d.minute < REOPEN_MIN):
+        return False
+    if not os.path.exists(PARSEC_APP) or '"parsecd.exe"' in tasks() or not service_running():
+        return False
+    subprocess.Popen([PARSEC_APP], creationflags=subprocess.DETACHED_PROCESS, close_fds=True)
+    if log:
+        log("Work-hours lock: work hours are over - reopened the Parsec app so the laptop can connect.")
+    return True
 
 
 def status_age(now, path=STATUS):
@@ -126,8 +160,17 @@ class Watch:
 def run_in_background(watch, log, alert, stop):
     """Checks every CHECK_S on its own thread (tasklist takes a moment), passing notes to log;
     alert(text) is also called for a new pause."""
+    last_open = [0.0]
+
     def loop():
         while not stop():
+            try:
+                now = time.time()
+                if watch.write and watch.seen_lock and now - last_open[0] >= 60:
+                    last_open[0] = now           # looks once a minute, only 16:00-16:20 on weekdays
+                    reopen_parsec(now, log)
+            except Exception as e:
+                log(f"Work-hours lock: couldn't reopen the Parsec app: {e}")
             try:
                 note = watch.check(time.time())
                 if note:
