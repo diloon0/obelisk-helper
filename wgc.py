@@ -19,6 +19,7 @@ import numpy as np
 FRESH = 0.030        # s: a frame at most this old counts as "now"
 WAIT = 0.120         # s to wait for a newer one (the game redraws ~60 times a second)
 RETRY = 30.0         # s before trying again after it couldn't be set up
+STALE = 15.0         # s of no pictures from a running capture before it's thrown away and set up again
 BUFFERS = 2          # while these are full Windows stops copying frames, so it costs nothing between grabs
 
 HR = ctypes.c_long
@@ -278,6 +279,7 @@ _bad_until = 0.0
 _mta = False
 last_error = ""                     # why the last attempt to set it up failed
 stats = {"calls": 0, "grabs": 0}
+_last_good = [0.0]                  # when the current capture last gave a picture
 
 
 def grab(hwnd):
@@ -296,8 +298,19 @@ def grab(hwnd):
                     _keep_mta()
                     _mta = True
                 _grabber = Grabber(hwnd)
+                _last_good[0] = time.time()
             img = _grabber.grab()
-            stats["grabs"] += img is not None
+            now = time.time()
+            if img is not None:
+                stats["grabs"] += 1
+                _last_good[0] = now
+            elif now - _last_good[0] > STALE:
+                # Dec 21 (desktop): after the screen went off, the capture stopped handing over frames
+                # without any error and never started again, so the helper was stuck on PrintWindow
+                # for hours. Set it up afresh (at most every STALE s) - that brings it back.
+                _grabber.close()
+                _grabber = None
+                _last_good[0] = now
             return img
         except Exception as e:
             last_error = f"{type(e).__name__}: {e}"

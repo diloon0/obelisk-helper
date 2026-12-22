@@ -1172,6 +1172,15 @@ class Engine(threading.Thread):
         force = self.freebie_force
         if self.s.get("lootbug_on", True) and idle and now - self.last_bug_check > 3:
             self.last_bug_check = now
+            # Dec 21 (desktop): a popup that opened after loot_bug stopped waiting stayed open for good,
+            # hiding the mine and blocking the switch back to Fight. Any open lootbug popup is finished
+            # off the same way (the two approved Buy All offers, then its X).
+            px = chores.lootbug_popup_x(img, L)
+            if px:
+                self.bug_seen = None
+                self.log("A lootbug's popup is open - finishing it off.")
+                self.finish_bug_popup(top, img, px)
+                return True
             bug = chores.lootbug(img, L)
             if bug and self.bug_seen and abs(bug[0] - self.bug_seen[0]) < 30 and abs(bug[1] - self.bug_seen[1]) < 30:
                 self.bug_seen = None
@@ -1200,7 +1209,7 @@ class Engine(threading.Thread):
         self.ptr.release(); self.target = None
         self.ptr.tap(*bug)
         x = None
-        for _ in range(10):                          # the popup takes a moment
+        for _ in range(20):                          # the popup takes a moment (on the desktop up to ~5 s)
             time.sleep(0.4)
             img, L, _ = self._frame(top)
             x = chores.lootbug_popup_x(img, L) if img is not None else None
@@ -1210,6 +1219,10 @@ class Engine(threading.Thread):
             self.log("Tapped a lootbug, but its popup didn't show - will look again shortly.")
             self.last_bug_check = time.time() + 30
             return
+        self.finish_bug_popup(top, img, x)
+
+    def finish_bug_popup(self, top, img, x):
+        """The lootbug popup is open (its X at `x`): picture, approved Buy All offers, then close it."""
         if self.s.get("lootbug_shot", True):
             self.save_shot(img, "lootbug")
         if self.s.get("lootbug_buy", True) and not self.buy_bug_offers(top):
@@ -1230,6 +1243,7 @@ class Engine(threading.Thread):
                 self.emit("lootbug", time.time())
                 self.log("Looted a lootbug and closed its popup.")
                 return
+        self.last_bug_check = time.time() + 300      # don't keep retrying (and pinging you) every 3 s
         self.log("Looted a lootbug, but couldn't close its popup - please close it.")
         self.emit("needs_you", "A lootbug's popup is still open and I couldn't close it - please close it.")
 

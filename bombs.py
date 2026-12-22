@@ -13,6 +13,10 @@ import chores
 
 BOMB_AREA = (255, 640, 910, 1060)        # the bomb menu, when it's open (reference layout)
 MENU_BTN_AREA = (745, 825, 855, 945)     # the bomb-pot button that opens/closes the menu
+# the two rows of bomb slots only. Below them the selected bomb's icon is shown again, bigger, with its
+# name: on the desktop (Dec 21) that copy matched slightly better than the slot itself, so the yellow
+# "selected" frame was looked for there, never seen, and Battery/Cherry were "not selected".
+GRID_AREA = (255, 640, 910, 890)
 RING = (-8, -6, 62, 66)                  # a bomb slot's frame, from its artwork's top-left (px at TPL_S)
 
 # key -> (name shown on the Controls tab, template)
@@ -35,7 +39,7 @@ BARRAGE = ["purple", "d20", "battery", "cherry", "gem"]
 
 def find_bomb(img, L, key):
     """-> (score, top-left) of a bomb's icon in the open menu."""
-    return chores.find(img, L, BOMBS[key][1], BOMB_AREA)
+    return chores.find(img, L, BOMBS[key][1], GRID_AREA)
 
 
 def menu_open(img, L):

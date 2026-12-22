@@ -131,6 +131,17 @@ def capture(h):
     img = wgc.grab(h)
     if img is not None:
         return img
+    # Dec 21 (desktop): when the display's scale (125 %) differs from the one Windows started the
+    # helper with (100 %), the game draws itself 25 % bigger into PrintWindow's picture, which then
+    # only held its top-left 80 % - the Store button and bomb menu were cut off. So let it draw at
+    # its own scale into a bigger picture and shrink that back down. (k is 1 on the laptop.)
+    out_w, out_h = w, ht
+    try:
+        kz = u.GetDpiForWindow(h) / max(1, u.GetDpiForSystem())
+    except Exception:
+        kz = 1.0
+    if abs(kz - 1) > 0.01:
+        w, ht = int(round(w * kz)), int(round(ht * kz))
     hdc = u.GetWindowDC(h)
     mdc = g.CreateCompatibleDC(hdc)
     bmp = g.CreateCompatibleBitmap(hdc, w, ht)
@@ -145,7 +156,10 @@ def capture(h):
         g.GetDIBits(mdc, bmp, 0, ht, buf, ctypes.byref(bi), 0)
         # BGRA -> BGR (a new array: the buffer is reused). cvtColor takes ~3 ms; numpy's [..., :3].copy()
         # took ~34 ms of CPU, the biggest single cost of every tick.
-        return cv2.cvtColor(np.frombuffer(buf, np.uint8).reshape(ht, w, 4), cv2.COLOR_BGRA2BGR)
+        img = cv2.cvtColor(np.frombuffer(buf, np.uint8).reshape(ht, w, 4), cv2.COLOR_BGRA2BGR)
+        if (w, ht) != (out_w, out_h):
+            img = cv2.resize(img, (out_w, out_h), interpolation=cv2.INTER_AREA)
+        return img
     finally:
         g.DeleteObject(bmp); g.DeleteDC(mdc); u.ReleaseDC(h, hdc)
 
