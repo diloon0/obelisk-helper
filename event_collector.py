@@ -119,6 +119,9 @@ def find_windows():
 _cap_local = threading.local()      # each thread reuses its own pixel buffer (a fresh 15 MB one cost ~5 ms)
 
 
+last_way = [""]                 # how the last picture was taken: "smooth" (wgc) or "old" (PrintWindow)
+
+
 def capture(h):
     """BGR numpy image of the whole window, or None. Taken with Windows Graphics Capture (wgc.py); the
     old PrintWindow way only when that has no fresh picture - it holds up the whole screen for ~46 ms
@@ -130,7 +133,9 @@ def capture(h):
         return None
     img = wgc.grab(h)
     if img is not None:
+        last_way[0] = "smooth"
         return img
+    last_way[0] = "old"
     # Dec 21 (desktop): when the display's scale (125 %) differs from the one Windows started the
     # helper with (100 %), the game draws itself 25 % bigger into PrintWindow's picture, which then
     # only held its top-left 80 % - the Store button and bomb menu were cut off. So let it draw at

@@ -291,6 +291,8 @@ class Engine(threading.Thread):
             bits = [f"{self.tick_stage:<14} {(t - now) * 1000:5.0f} ms", "running" if self.running else "PAUSED"]
             if self.touching:
                 bits.append("you're using the game")
+            if ec.last_way[0] == "old":
+                bits.append(f"old-way picture ({wgc.last_error or wgc.last_reason or '?'})")
             if self.bomb_pending:
                 bits.append("floor waiting to be bombed")
             trs = [f"#{tr['id']} seen {t - tr['seen']:.1f}s ago, {len(tr['pts'])} pts, {tr.get('taps', 0)} taps"
@@ -336,7 +338,8 @@ class Engine(threading.Thread):
         if slow != getattr(self, "cap_slow", False):
             self.cap_slow = slow
             self.log("The smooth way of taking pictures of the game isn't working right now - using the old one, "
-                     "which can make the mouse lag" + (f" ({wgc.last_error})." if wgc.last_error else ".")
+                     "which can make the mouse lag" + (f" ({wgc.last_error or wgc.last_reason})."
+                                                       if wgc.last_error or wgc.last_reason else ".")
                      if slow else "The smooth way of taking pictures of the game works again.")
 
     TICK_PERIOD = 0.16

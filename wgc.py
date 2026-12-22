@@ -18,8 +18,11 @@ import numpy as np
 
 FRESH = 0.030        # s: a frame at most this old counts as "now"
 WAIT = 0.120         # s to wait for a newer one (the game redraws ~60 times a second)
-RETRY = 30.0         # s before trying again after it couldn't be set up
-STALE = 15.0         # s of no pictures from a running capture before it's thrown away and set up again
+RETRY = 10.0         # s before trying again after it couldn't be set up
+CHANGED = 1.0        # s without a picture, soon after the window's scale/size changed, before it's set up again
+CHANGED_WATCH = 15.0 # s after such a change that the 1 s rule applies
+STALE = 6.0          # s of no pictures from a running capture before it's thrown away and set up again
+SHORT_WAIT = 0.035   # s to wait instead of WAIT once several grabs in a row gave nothing
 BUFFERS = 2          # while these are full Windows stops copying frames, so it costs nothing between grabs
 
 HR = ctypes.c_long
@@ -99,7 +102,39 @@ _k32 = ctypes.WinDLL("kernel32")
 _u32 = ctypes.WinDLL("user32")
 _dwm = ctypes.WinDLL("dwmapi")
 _dwm.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, VP, wt.DWORD]
+try:
+    _u32.SetThreadDpiAwarenessContext.restype = VP
+    _u32.SetThreadDpiAwarenessContext.argtypes = [VP]
+except AttributeError:                          # older Windows: no per-thread DPI awareness
+    pass
 _qpf = ctypes.c_int64()
+
+
+def _real_box(hwnd):
+    """(window rect, visible frame, dpi) in real screen pixels, or None.
+    Dec 22 (desktop): the helper is 'system DPI aware', and the system DPI is fixed when it starts.
+    When Parsec connects or disconnects the screen changes (2560x1600 <-> the 4K monitor, 125 % <-> 100 %),
+    and from then on Windows reports the window in scaled coordinates while the captured frames stay in
+    real pixels - the sizes never matched again, so the smooth way was never used. Measuring in real
+    pixels (this thread only, for this call) keeps the two in step whatever the screen does."""
+    old = None
+    try:
+        old = _u32.SetThreadDpiAwarenessContext(VP(-4))      # per-monitor aware v2
+    except AttributeError:
+        pass
+    try:
+        r, e = wt.RECT(), wt.RECT()
+        _u32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(r))
+        if _dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(e), ctypes.sizeof(e)) < 0:
+            return None
+        try:
+            dpi = _u32.GetDpiForWindow(wt.HWND(hwnd))
+        except AttributeError:
+            dpi = 0
+        return r, e, dpi
+    finally:
+        if old:
+            _u32.SetThreadDpiAwarenessContext(VP(old))
 _k32.QueryPerformanceFrequency(ctypes.byref(_qpf))
 
 
@@ -141,6 +176,7 @@ class Grabber:
         self.dev = self.ctx = self.rtdev = self.item = self.pool = self.session = self.staging = None
         self.stage_size = None
         self.last = None                     # (time stamp, picture) of the newest frame
+        self.why = ""                        # why the last grab gave no picture
         try:
             self._open()
         except Exception:
@@ -235,12 +271,15 @@ class Grabber:
             for o in (tex, acc, surf):
                 _release(o)
 
-    def grab(self):
-        """A picture no older than FRESH s, or None if none came within WAIT s."""
-        r, e = wt.RECT(), wt.RECT()
-        _u32.GetWindowRect(wt.HWND(self.hwnd), ctypes.byref(r))
-        if _dwm.DwmGetWindowAttribute(self.hwnd, 9, ctypes.byref(e), ctypes.sizeof(e)) < 0:   # visible frame
+    def grab(self, wait=WAIT):
+        """A picture no older than FRESH s, or None if none came within `wait` s (self.why says why)."""
+        cr = wt.RECT()                                   # the window as the caller sees it
+        _u32.GetWindowRect(wt.HWND(self.hwnd), ctypes.byref(cr))
+        box = _real_box(self.hwnd)                       # and in real pixels, like the frames
+        if box is None:
+            self.why = "no window frame"
             return None
+        r, e, _ = box
         t0 = _now()
         best = None
         try:
@@ -249,7 +288,8 @@ class Grabber:
                 if f is None:
                     if best and best[1] >= t0 - FRESH:
                         break
-                    if _now() - t0 > WAIT:
+                    if _now() - t0 > wait:
+                        self.why = "only old frames" if best else "no new frames"
                         return None
                     time.sleep(0.002)
                     continue
@@ -264,9 +304,20 @@ class Grabber:
                               self.rtdev, BGRA8, BUFFERS, self.size), "Recreate")
             # the frame must be the window as it stands now (not caught in the middle of a resize)
             if (self.size.w, self.size.h) != (e.right - e.left, e.bottom - e.top):
+                self.why = (f"frame {self.size.w}x{self.size.h} vs window "
+                            f"{e.right - e.left}x{e.bottom - e.top}")
                 return None
-            out = np.zeros((r.bottom - r.top, r.right - r.left, 3), np.uint8)
-            self._pixels(best[0], out, e.left - r.left, e.top - r.top)
+            ox, oy = e.left - r.left, e.top - r.top
+            W, H = r.right - r.left, r.bottom - r.top
+            if ox < 0 or oy < 0 or ox >= W or oy >= H:
+                self.why = f"window frame {e.left},{e.top} outside its rect {r.left},{r.top} {W}x{H}"
+                return None
+            out = np.zeros((H, W, 3), np.uint8)
+            self._pixels(best[0], out, ox, oy)
+            cw, ch = cr.right - cr.left, cr.bottom - cr.top
+            if (cw, ch) != (W, H) and cw > 0 and ch > 0:
+                # the caller works in scaled coordinates: hand it the picture at that size (as PrintWindow does)
+                out = cv2.resize(out, (cw, ch), interpolation=cv2.INTER_AREA)
             return out
         finally:
             if best:
@@ -280,11 +331,22 @@ _mta = False
 last_error = ""                     # why the last attempt to set it up failed
 stats = {"calls": 0, "grabs": 0}
 _last_good = [0.0]                  # when the current capture last gave a picture
+_fails = [0]                        # grabs in a row that gave no picture
+last_reason = ""                    # why the last grab gave no picture
+
+
+def _look(hwnd):
+    """The window's scale and visible box: when either changes the capture is set up again."""
+    box = _real_box(hwnd)
+    if box is None:
+        return None
+    _, e, dpi = box
+    return dpi, e.right - e.left, e.bottom - e.top
 
 
 def grab(hwnd):
     """See the top of the file. Any thread; never raises."""
-    global _grabber, _bad_until, _mta, last_error
+    global _grabber, _bad_until, _mta, last_error, last_reason
     with _lock:
         stats["calls"] += 1
         if time.time() < _bad_until:
@@ -293,24 +355,46 @@ def grab(hwnd):
             if _grabber and _grabber.hwnd != hwnd:
                 _grabber.close()
                 _grabber = None
+            look = _look(hwnd)
+            if _grabber and look != _grabber.look:
+                _grabber.look, _grabber.changed = look, time.time()
+            t = time.time()
+            if _grabber and _grabber.changed and t - _grabber.changed > CHANGED_WATCH:
+                _grabber.changed = 0.0              # long enough after the change: back to the STALE rule
+            if (_grabber and _grabber.changed and t - _grabber.changed > CHANGED
+                    and t - _last_good[0] > CHANGED):
+                # Dec 22 (desktop): closing Parsec switches the screen's scale (125 % -> 100 % and back),
+                # and the window gets redrawn at the new size. A capture made before that can hand over
+                # a few more pictures, then none at all (OBS's kept going). So for a while after a change,
+                # 1 s without a picture is enough to set it up again for the window as it is now.
+                last_reason = f"pictures stopped after the window's scale/size changed (now {look})"
+                _grabber.close()
+                _grabber = None
             if _grabber is None:
                 if not _mta:
                     _keep_mta()
                     _mta = True
                 _grabber = Grabber(hwnd)
+                _grabber.look, _grabber.changed = look, 0.0
+                _fails[0] = 0                 # a new capture gets the full WAIT for its first frames
                 _last_good[0] = time.time()
-            img = _grabber.grab()
+            # while it's failing, don't hold every tick up for the full WAIT (the old way still has to run)
+            img = _grabber.grab(WAIT if _fails[0] < 3 else SHORT_WAIT)
             now = time.time()
             if img is not None:
                 stats["grabs"] += 1
                 _last_good[0] = now
-            elif now - _last_good[0] > STALE:
-                # Dec 21 (desktop): after the screen went off, the capture stopped handing over frames
-                # without any error and never started again, so the helper was stuck on PrintWindow
-                # for hours. Set it up afresh (at most every STALE s) - that brings it back.
-                _grabber.close()
-                _grabber = None
-                _last_good[0] = now
+                _fails[0] = 0
+            else:
+                _fails[0] += 1
+                last_reason = _grabber.why
+                if now - _last_good[0] > STALE:
+                    # Dec 21 (desktop): after the screen went off, the capture stopped handing over frames
+                    # without any error and never started again, so the helper was stuck on PrintWindow
+                    # for hours. Set it up afresh (at most every STALE s) - that brings it back.
+                    _grabber.close()
+                    _grabber = None
+                    _last_good[0] = now
             return img
         except Exception as e:
             last_error = f"{type(e).__name__}: {e}"
