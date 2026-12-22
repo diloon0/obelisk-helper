@@ -423,13 +423,22 @@ class ClickWatch(threading.Thread):
     window under the cursor belongs to the game. Merely moving over the game doesn't count.
     (The helper's own clicks are posted messages, so they never show up here.)
     The back-off ends at once when you click anywhere outside the game (the helper, the taskbar,
-    another window) or another window comes to the front (Alt+Tab) - you've left the game."""
+    another window) or another window comes to the front (Alt+Tab) - you've left the game.
+
+    For the idle waits ("you haven't used the game for N s", idle_s()) any real input counts, not
+    just clicks: the mouse moving or the wheel turning over the game, or a key pressed while the game
+    is the window in front (that's how Parsec / remote input arrives too). Windows' own "last input"
+    clock (GetLastInputInfo) says when there was input; the helper's own clicks are posted messages,
+    which never move it. The clock starts when the helper starts, so it never thinks you've been away
+    for years (Dec 21: "You hadn't clicked the game for 1797897401 s" just after starting)."""
 
     def __init__(self):
         super().__init__(daemon=True)
         self.top = None
         self.last = 0.0              # back-off clock (ended early when you leave the game)
         self.last_click = 0.0        # when you really last clicked the game (for the idle waits)
+        self.last_used = time.time() # when you last used the game in any way (starts at helper start)
+        self._input_tick = None
         self.fg_at_click = None
         self.left_at = 0.0           # when the back-off was last ended early (for the log)
 
@@ -440,11 +449,17 @@ class ClickWatch(threading.Thread):
         u.GetForegroundWindow.restype = wt.HWND
         for vk in (0x01, 0x02, 0x04):
             u.GetAsyncKeyState(vk)       # clear any stale "pressed since last check" from before we started
+        li = _LastInput(ctypes.sizeof(_LastInput), 0)
         while True:
             time.sleep(0.016)
             top = self.top
             if not top:
                 continue
+            # any real input since the last look, while you're on the game -> you're using it
+            if u.GetLastInputInfo(ctypes.byref(li)):
+                if self._input_tick is not None and li.dwTime != self._input_tick and self._on_game(top):
+                    self.last_used = time.time()
+                self._input_tick = li.dwTime
             backing_off = self.touching()
             # high bit = held now, low bit = pressed since the last check (catches quick taps)
             down = any(u.GetAsyncKeyState(vk) & 0x8001 for vk in (0x01, 0x02, 0x04))
@@ -469,6 +484,25 @@ class ClickWatch(threading.Thread):
 
     def touching(self):
         return time.time() - self.last < CLICK_PAUSE
+
+    @staticmethod
+    def _on_game(top):
+        """The game is the window in front, or the mouse is over the game."""
+        if u.GetForegroundWindow() == top:
+            return True
+        p = wt.POINT(); u.GetCursorPos(ctypes.byref(p))
+        under = u.WindowFromPoint(p)
+        return bool(under) and u.GetAncestor(under, 2) == top      # GA_ROOT
+
+    def idle_s(self, now=None):
+        """Seconds since you last used the game (clicked it, moved the mouse over it, typed into it),
+        counted from when the helper started at most."""
+        now = time.time() if now is None else now
+        return max(0.0, now - max(self.last_click, self.last_used))
+
+
+class _LastInput(ctypes.Structure):
+    _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
 
 
 def near(a, b, d):

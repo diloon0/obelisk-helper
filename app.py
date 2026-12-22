@@ -41,6 +41,7 @@ import zones                      # noqa: E402
 import logview                    # noqa: E402
 import refinery                   # noqa: E402
 import keepgame                   # noqa: E402
+import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
 PET_KEYS = [f"{p['name']} Lv" for p in pets.PETS]
@@ -193,6 +194,9 @@ class Engine(threading.Thread):
         self.snow_next_try = 0.0
         self.snow_tries = 0
         self.keeper = keepgame.Keeper()   # "Keep the game open" (off unless ticked; the home desktop)
+        # stops clicking if the game (re)opens on a different save (Dec 21: a fresh save after a restart)
+        self.savecheck = savecheck.SaveCheck(savecheck.last_gems(GEMS_CSV), time.time())
+        self.game_gone = False
         # the work-hours lock watch (home desktop, settings key work_lock): pauses freebies if got around
         self.worklock = worklock.Watch(os.path.join(HERE, "data", "worklock.json"), write=not TESTING)
         self.clicks = ec.ClickWatch()    # pauses the helper for a few seconds after you click the game
@@ -249,7 +253,7 @@ class Engine(threading.Thread):
             now = last = time.time()
             key = bool(u.GetAsyncKeyState(0x77) & 0x8000)          # F8
             if key and not key_was and "--no-lock" not in sys.argv:
-                self.running = not self.running
+                self.set_running(not self.running)
                 self.emit("running", self.running)
             key_was = key
             self.tick_stage = "start"
@@ -345,13 +349,18 @@ class Engine(threading.Thread):
         away = float(self.s.get("idle_return_s", 90))
         if not top or not child:
             self.ptr.release(); self.set_status("Game window not found"); time.sleep(1)
+            self.game_gone = True
             note = self.keeper.missing(now, away) if keep else None
             if note:
                 self.log(note)
             return
+        if self.game_gone:                   # the game (re)opened: check its gem count against your save
+            self.game_gone = False
+            self.savecheck.arm(now)
         note = self.keeper.seen(now)
-        if note:
+        if note:                             # the helper started it: don't click until the save is confirmed
             self.log(note)
+            self.savecheck.arm(now, strict=True)
         self.ptr.top, self.ptr.child = top, child
         self.tick_stage = "no capture"
         img = ec.capture(top)
@@ -361,6 +370,10 @@ class Engine(threading.Thread):
             if note:
                 self.log(note)
             return
+        if keep:                             # Play Games opens the game at a smaller size: maximise it
+            note = self.keeper.check_maximised(now, top, away)
+            if note:
+                self.log(note)
         self.note_capture(now)
         self.tick_stage = "no canvas"
         cv = ec.find_canvas(img)
@@ -378,6 +391,9 @@ class Engine(threading.Thread):
         ec.DRY = self.dry_run
         self.clicks.top = top
         self.touching = self.clicks.touching()          # you clicked the game in the last few seconds
+        self.tick_stage = "save check"
+        if self.save_check_blocks(now, img, L):
+            return
         # a spotted floor first: lootbugs, the freebie and the barrage can wait a few seconds
         self.deep_before_chores(now, top, L)
         self.tick_stage = "bombing"
@@ -987,6 +1003,8 @@ class Engine(threading.Thread):
         """Tap the event's Fight tab until the Fight view shows. Only taps while the Fight tab
         button is actually seen there (on another screen, e.g. the Store, that spot is something else)."""
         for _ in range(6):
+            if self.clicks.touching():          # you started using the game: leave it to you
+                return False
             img, L, vis = self._frame(top)
             if img is None or vis:
                 return vis
@@ -997,8 +1015,42 @@ class Engine(threading.Thread):
         return False
 
     def idle_for(self, now):
-        """Seconds since you last clicked the game."""
-        return now - self.clicks.last_click
+        """Seconds since you last used the game (a click, the mouse moving over it, a key pressed
+        while it's in front), counted from when the helper started at most."""
+        return self.clicks.idle_s(now)
+
+    def save_check_blocks(self, now, img, L):
+        """While the game may be on the wrong save (see savecheck.py): no clicks at all, only the gem
+        count is read (to notice when your save is back). -> True if this tick must stop here."""
+        sc = self.savecheck
+        msg, stopped = sc.overdue(now)
+        if msg:
+            self.stop_for_save(msg)
+        if not sc.blocking():
+            return False
+        self.ptr.release()
+        self.target = None
+        if now - self.last_slow > 1.0:
+            self.last_slow = now
+            self.gem_check(img, L)
+        self.set_status(sc.status())
+        return True
+
+    def stop_for_save(self, msg):
+        self.log(msg)
+        self.emit("needs_you", msg)
+        self.run_before_hold = self.running
+        if self.running:
+            self.running = False
+            self.emit("running", False)
+
+    def set_running(self, on):
+        """Start/Pause (the button or F8). Start while stopped for the wrong save = "this save is fine"."""
+        if on:
+            note = self.savecheck.accept()
+            if note:
+                self.log(note)
+        self.running = on
 
     def back_to_fight(self, top):
         """From anywhere in the game: the Event button (if the event panel isn't showing), then the
@@ -1014,6 +1066,8 @@ class Engine(threading.Thread):
             self.ptr.tap(*eb)
             for _ in range(8):                  # the panel fades in: look for ~4 s, not just once
                 time.sleep(0.5)
+                if self.clicks.touching():      # you started using the game: leave it to you
+                    return False
                 img, L, vis = self._frame(top)
                 if img is None or vis:
                     return vis
@@ -1055,6 +1109,7 @@ class Engine(threading.Thread):
                 or self.dry_run or "--no-lock" in sys.argv):
             return False
         self.next_return_try = now + max(60.0, wait)       # don't keep trying on a screen we can't handle
+        idle = int(self.idle_for(now))
         if not (snowtab.fight_button_seen(img, L) or chores.event_button(img, L)):
             if not getattr(self, "said_cant_return", False):
                 self.log("The game is off the event's Fight view, but I can't see the Event or Fight button "
@@ -1068,8 +1123,10 @@ class Engine(threading.Thread):
         self.target = None
         if self.back_to_fight(top):
             self.off_fight_since = None
-            self.log(f"You hadn't clicked the game for {int(self.idle_for(time.time()))} s - switched it back to "
+            self.log(f"You hadn't used the game for {idle} s - switched it back to "
                      "the event's Fight view" + ("." if self.running else " (collector is paused - press Start to collect)."))
+        elif self.clicks.touching():
+            self.log("Was switching the game back to the event's Fight view, but you started using it - stopped.")
         else:
             self.log("Couldn't switch the game back to the event's Fight view - will try again later.")
         return True
@@ -2666,7 +2723,16 @@ class Engine(threading.Thread):
             self.gem_next = now + 3                  # try again shortly
             return
         self.gem_next, self.gem_cand = now + self.GEM_EVERY, None
-        self.emit("gems", g, now)
+        was_held = self.savecheck.held
+        msg, stopped = self.savecheck.gems(g, now)
+        if stopped:
+            self.stop_for_save(msg)
+        elif msg:
+            self.log(msg)
+            if was_held and getattr(self, "run_before_hold", False) and not self.running:
+                self.running = True                  # your save is back: carry on as before
+                self.emit("running", True)
+        self.emit("gems", g, now, self.savecheck.held)
 
     def slow_checks(self, img, L, top, visible):
         self.gem_check(img, L)
@@ -4618,13 +4684,14 @@ class App:
     RES_LOG_EVERY = 30            # seconds between rows of data/resources.csv
     RES_KEYS = list(DEFAULT_NAMES)
 
-    def on_gems(self, g, t):
-        """Gem count (the game's top bar), about once a minute: in the log and data/gems.csv."""
+    def on_gems(self, g, t, wrong_save=False):
+        """Gem count (the game's top bar), about once a minute: in the log and data/gems.csv
+        (not while the game looks like it's on a different save - see savecheck.py)."""
         old = getattr(self, "gems_last", None)
         self.gems_last = g
         ch = "" if old is None or old == g else f" ({g - old:+,})"
         self.log(f"Gems: {g:,}{ch}")
-        if "--no-lock" not in sys.argv:
+        if "--no-lock" not in sys.argv and not wrong_save:
             tracker._append(GEMS_CSV, ["time", "gems"], {"time": tracker._ts(t), "gems": g})
 
     def log_resources(self, vals, t):
@@ -4777,7 +4844,7 @@ class App:
 
     # ---------------------------------------------------------- controls
     def toggle_running(self):
-        self.engine.running = not self.engine.running
+        self.engine.set_running(not self.engine.running)
         self.update_running(self.engine.running)
 
     def update_running(self, on):
@@ -4949,7 +5016,7 @@ class App:
         elif kind == "resources":
             self.on_resources(ev[1], ev[2])
         elif kind == "gems":
-            self.on_gems(ev[1], ev[2])
+            self.on_gems(ev[1], ev[2], ev[3] if len(ev) > 3 else False)
         elif kind == "new_icon":
             self.order = []                 # force a rebuild with the new icon
         elif kind == "rainbow":
