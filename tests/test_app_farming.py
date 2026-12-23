@@ -45,9 +45,24 @@ e.farm.skip()
 assert not e.bomber_active()                                   # rainbow task, but the autobomb isn't confirmed off yet
 e.farm_list(1010.0, 1, None)
 assert g.auto is None and g.fl == 50 and g.drones == "g_rainbow" and e.bomber_active()
+look = {"auto": False, "drones": "g_rainbow"}                  # you're moving the mouse over the game (Parsec):
+app.readers.autobomb_on = lambda img, L: look["auto"]          # the buttons in the picture decide
+app.readers.drone_mode = lambda img, L: look["drones"]
+idle[0], uses = 1.0, g.uses
+for look["auto"], look["drones"], want in ((False, "g_rainbow", True), (True, "g_rainbow", False), (None, "g_rainbow", False),
+                                           (False, "rainbow", False), (False, None, False), (False, "g_rainbow", True)):
+    assert not e.farm_list(1012.0, 1, None, "picture") and e.bomber_active() == want, (look, want)
+assert g.uses == uses and not e.farm.ready                     # nothing tapped; the list itself still waits for you
+idle[0] = 100.0
+assert e.farm_list(1014.0, 1, None, "picture") and e.farm.ready and e.bomber_active()
 e.farm.skip()
 e.farm_list(1020.0, 1, None)
 assert not e.bomber_active()                                   # no bombing
+idle[0], look["auto"], look["drones"] = 1.0, False, "g_rainbow"
+e.farm_list(1021.0, 1, None, "picture")
+assert not e.bomber_active()                                   # not a rainbow task, whatever the buttons show
+idle[0] = 100.0
+assert e.farm_list(1025.0, 1, None) and e.farm.ready           # you're away: set up again
 
 
 class Took(Pretend):

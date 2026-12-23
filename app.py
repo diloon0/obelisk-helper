@@ -36,7 +36,7 @@ import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
 import menus                      # noqa: E402
-import farming, farmtab, inbox, navigate      # noqa: E402
+import farming, farmtab, inbox, navigate, readers      # noqa: E402
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
 
@@ -394,7 +394,7 @@ class Engine(threading.Thread):
         if self.do_chores(now, top, img, L):
             return
         self.tick_stage = "farming list"
-        if self.farm_list(now, top, L):
+        if self.farm_list(now, top, L, img):
             return
         self.tick_stage = "floor step"
         if self.step_pending and now >= self.step_pending and not self.touching:
@@ -520,12 +520,20 @@ class Engine(threading.Thread):
         """The old single-star switch; the farming list overrules it (only one thing moves the mine)."""
         return bool(self.s.get("star_farm_on", False) and self.s.get("star_farm")) and not self.farm.on
 
-    def farm_list(self, now, top, L):
+    def bombs_in_order(self, img, L):
+        """Does the picture show everything a rainbow-bombing task sets up: autobomb off, drones pausing on G.Rainbow floors?"""
+        return bool(self.farm.bombing() == "rainbow" and img is not None and readers.autobomb_on(img, L) is False
+                    and readers.drone_mode(img, L) == "g_rainbow")
+
+    def farm_list(self, now, top, L, img=None):
         """The Farming tab's list: at most one short errand, once you're away. -> True if it used the game."""
         if not self.running or self.dry_run or TESTING or not (self.farm.on or self.farm.owe_untick):
             return False
         if self.touching or self.idle_for(now) < float(self.s.get("idle_return_s", 90)):
             self.farm.back_off()                         # confirm floor, bombs and Auto Complete again afterwards
+            # Rainbow floors needn't wait for that: a look at the buttons is enough (Dec 23: over Parsec the mouse
+            # moving over the game held the bombs up for 86 s). A click still holds them for its few seconds.
+            self.farm.armed = self.bombs_in_order(img, L)
             self.farm.waiting = int(float(self.s.get("idle_return_s", 90)))
             return False
         self.farm.waiting = 0
