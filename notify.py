@@ -16,9 +16,6 @@ SHORTCUT = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "
 # (setting key, label on the Controls tab)
 KINDS = [("floors", "Rainbow / golden floor spotted"),
          ("deep_sea", "The mine reaches the Deep-Sea zone (each time it gets there from another zone)"),
-         ("wave_alert", "Wave alert reached (set on the Runs page)"),
-         ("best_wave", "New best wave"),
-         ("milestones", "Resource milestone reached"),
          ("needs_you", "Something needs you (a popup or screen the helper can't handle)")]
 
 

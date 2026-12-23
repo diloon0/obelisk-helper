@@ -1,20 +1,21 @@
 """Obelisk Helper - one window for the Idle Obelisk Miner helpers.
 
- * Event Collector: clicks snowflakes and mines ore nodes in the seasonal event
-   (clicks go straight to the game window; your mouse is never moved).
- * Resource tracker: reads the event's resource bar, shows counts, gains and
-   rates, and plays a chime when a resource reaches a milestone you set.
- * Rainbow Ping: pings on rainbow floors and warns if the drone pause toggle
-   isn't on the setting you chose.
+ * Floors: spots rainbow floors in the mine and bombs them; fires every bomb now and then.
+ * Shooting stars: taps them as they drift by; can keep the game on one star's floor.
+ * While you're away: loots lootbugs, claims the Store's free pack, keeps the game open.
 
-Keep the game window maximized (the number reader is tuned for that size).
+Everything happens on the plain mining screen (the mine on the left). Taps go straight to the game
+window; your mouse is never moved. The Christmas 2026 event's code (snowflakes, waves, runs, builds)
+was taken out on Dec 23 2026; it's kept under the git tag christmas-event-2026.
+
+Keep the game window maximized (the picture recognition is tuned for that size).
 """
 import ctypes, ctypes.wintypes as wt, math, os, sys, json, time, threading, queue, collections, datetime, winsound
 import tkinter as tk
-from tkinter import ttk, simpledialog, messagebox
+from tkinter import ttk, messagebox
 import numpy as np
 import cv2
-from PIL import Image, ImageTk
+from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -23,46 +24,27 @@ import rainbow_ping as rp         # noqa: E402
 import rainbow_fp                 # noqa: E402
 import wgc                        # noqa: E402
 import replay
-import obsws                      # noqa: E402
-import resource_bar as rb         # noqa: E402
 import hud                        # noqa: E402
-import enemies                    # noqa: E402
 import tracker                    # noqa: E402
-import stats                      # noqa: E402
-import enemy_stats                # noqa: E402
-import planner                    # noqa: E402
-import pets                       # noqa: E402
-import snowtab                    # noqa: E402
-import runtime                    # noqa: E402
 import chores                     # noqa: E402
 import bombs                      # noqa: E402
 import notify                     # noqa: E402
 import zones                      # noqa: E402
 import logview                    # noqa: E402
-import refinery                   # noqa: E402
 import keepgame                   # noqa: E402
 import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
-PET_KEYS = [f"{p['name']} Lv" for p in pets.PETS]
-BUILD_KEYS = stats.STATS + PET_KEYS
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
 
 SETTINGS = os.path.join(HERE, "settings.json")
 LOGFILE = os.path.join(HERE, "obelisk_helper.log")
-MARKS_CSV = os.path.join(HERE, "data", "marks.csv")
 GEMS_CSV = os.path.join(HERE, "data", "gems.csv")             # your gem count about once a minute
-RESOURCES_CSV = os.path.join(HERE, "data", "resources.csv")   # resource totals every 30 s (coins per hour)
 HITS = os.path.join(HERE, "hits")
-AUTO_REPLAYS_CSV = os.path.join(HERE, "data", "auto_replays.csv")   # OBS replays saved after Snow King waves
 STAR_BADGES = os.path.join(HERE, "data", "star_badges")      # each star's badge symbol, learned on arrival
 u, k32 = ctypes.windll.user32, ctypes.windll.kernel32
 
-DEFAULT_NAMES = {"gems": "Gems", "snowflakes": "Snowflakes", "baubles": "Baubles", "socks": "Socks",
-                 "gingerbread": "Gingerbread", "bells": "Bells", "candy": "Candy", "marshmallow": "Marshmallow",
-                 "sled": "Sled", "broom": "Broom", "ice": "Ice",
-                 "holly": "Holly", "holly_bar": "Holly Bar"}
 FLOOR_STEPS = [("off", "stay on this floor"), ("up", "move up a floor"), ("down", "move down a floor")]
 TOGGLE_MODES = [("rainbow", "Rainbow Floors"), ("g_rainbow", "G. Rainbow Floors"),
                 ("golden", "Golden Floors"), ("none", "Don't check")]
@@ -95,12 +77,7 @@ SOUNDS = {
 }
 # trigger key, label on the Controls tab, default sound (the defaults are the old fixed chimes)
 CHIMES = [("floors", "Rainbow / golden floor", "Three ascending trills"),
-          ("toggle", "Drone toggle wrong", "Falling warning"),
-          ("wave_alert", "Wave alert reached", "Fanfare"),
-          ("best_wave", "New best wave", "Off"),
-          ("milestone", "Resource milestone", "Fanfare"),
-          ("snow_afford", "Snowflake upgrade affordable", "Fanfare"),
-          ("pet", "Pet levelled up", "Fanfare")]
+          ("toggle", "Drone toggle wrong", "Falling warning")]
 
 
 def play_sound(name):
@@ -117,9 +94,7 @@ def flash(h):
 
 # ============================================================== settings
 def load_settings():
-    s = {"names": {}, "milestones": {}, "toggle_mode": "rainbow", "rainbow_ping": True,
-         "geometry": "",
-         "snow_levels": [0, 0, 0, 0, 0, 0, 0], "snow_catch": 1.0, "afford_alert": True}
+    s = {"toggle_mode": "rainbow", "rainbow_ping": True, "geometry": ""}
     try:
         with open(SETTINGS, encoding="utf-8") as f:
             s.update(json.load(f))
@@ -140,17 +115,16 @@ def save_settings(s):
 
 # ============================================================== engine (worker thread)
 class Engine(threading.Thread):
-    """Captures the game ~15x/s, runs the collector, and once a second reads the
-    resource bar and checks for rainbow floors. Talks to the UI through `events`."""
+    """Captures the game several times a second, watches for floors and stars and does the
+    chores. Talks to the UI through `events`."""
 
     def __init__(self, settings):
         super().__init__(daemon=True)
         self.s = settings
         self.events = queue.Queue()
-        self.running = False             # collector on/off (UI button / F8)
+        self.running = False             # Start/Pause (UI button / F8)
         self.dry_run = False
         self.stop_flag = False
-        self.T = rb.Templates()
         self.rp_templates = rp.load_templates()
         self.ptr = ec.Pointer()
         self.star_tracker, self.last_star_scan, self.stars_caught = stars.StarTracker(), 0.0, 0
@@ -161,35 +135,8 @@ class Engine(threading.Thread):
         self.step_pending = 0.0          # when a bombed floor has cleared and a floor move is due
         self.floor_bombed = False
         self.tg_wrong, self.tg_last_warn, self.tg_warned = 0, 0.0, False
-        # resource reading
-        self.pending = None              # last raw bar read (needs to repeat to be accepted)
-        self.cand = None                 # (icon image, times seen) for a possible new resource
-        self.max_seen = 0                # most resources seen on the bar in one accepted reading
-        self.bar_reads = collections.deque(maxlen=5)   # last full bar readings (each value = their median)
-        self.bar_ring = collections.deque(maxlen=10)   # (time, reading, bar image) for drop evidence
         self.last_slow = 0.0
         self.D = hud.Digits()
-        self.E = enemies.Enemies(save_new="--no-lock" not in sys.argv)
-        self.last_hud = 0.0
-        # stats panel
-        self.G = stats.Glyphs()
-        self.EG = enemy_stats.Glyphs()
-        self.HD = enemy_stats.HpDigits()          # digits on the enemy's red health bar (deep reads)
-        self.deep_keep = False                   # deep enemy stats: our panel is meant to be up
-        self.deep_run, self.deep_seen = None, set()   # (wave, enemy) already recorded this run
-        self.deep_frames, self.deep_pic_keys = [], set()
-        self.ebook = enemy_stats.Book(write="--no-lock" not in sys.argv)
-        self.enemy_opened = {}           # (mode, run, wave, enemy) -> times the enemy panel was opened
-        self.stats_due = False           # only when you press "Read stats now" (no read at startup)
-        self.stats_next_try = 0.0
-        # Refinery tab (upgrade levels): only when you press "Read refinery upgrades", never on its own
-        self.refinery_due = False
-        self.refinery_next_try = 0.0
-        self.refinery_tries = 0
-        # Snowflakes tab (upgrade levels): only on "Read snowflake upgrades" (no read at startup)
-        self.snow_due = False
-        self.snow_next_try = 0.0
-        self.snow_tries = 0
         self.keeper = keepgame.Keeper()   # "Keep the game open" (off unless ticked; the home desktop)
         # stops clicking if the game (re)opens on a different save (Dec 21: a fresh save after a restart)
         self.savecheck = savecheck.SaveCheck(savecheck.last_gems(GEMS_CSV), time.time())
@@ -199,8 +146,6 @@ class Engine(threading.Thread):
         self.clicks = ec.ClickWatch()    # pauses the helper for a few seconds after you click the game
         self.clicks.start()
         self.touching = False
-        self.last_wave_ok = 0.0
-        self.last_pets = 0.0
         self.off_mine_since = None       # when the plain mining screen was last lost
         self.next_return_try = 0.0
         self.last_bug_check, self.bug_seen = 0.0, None
@@ -380,13 +325,6 @@ class Engine(threading.Thread):
             self.replay.add_frame(img)               # so an F9 replay shows what it was looking at
             self.ptr.release(); self.set_status("Can't find the game area"); time.sleep(0.5); return
         L = ec.Layout(cv)
-        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-        visible = ec.event_visible(hsv, L)
-        # corruption mode: the same Fight view, recoloured pink/purple. It counts as "on the Fight
-        # view" (nothing tries to switch back). Collecting works there (with its own node finder);
-        # the stats panel, pets and the resource bar work there too.
-        self.corrupt = corrupt = not visible and ec.corrupt_visible(hsv, L)
-
         ec.DRY = self.dry_run
         self.clicks.top = top
         self.touching = self.clicks.touching()          # you clicked the game in the last few seconds
@@ -394,7 +332,6 @@ class Engine(threading.Thread):
         if self.save_check_blocks(now, img, L):
             return
         # a spotted floor first: lootbugs, the freebie and the barrage can wait a few seconds
-        self.deep_before_chores(now, top, L)
         self.tick_stage = "bombing"
         if self.bomb_pending and not self.touching:
             waited = now - self.bomb_pending
@@ -417,7 +354,7 @@ class Engine(threading.Thread):
                     self.farm_contracts(top)
                 return
         self.tick_stage = "chores"
-        if self.do_chores(now, top, img, L, visible):
+        if self.do_chores(now, top, img, L):
             return
         self.tick_stage = "floor step"
         if self.step_pending and now >= self.step_pending and not self.touching:
@@ -436,120 +373,6 @@ class Engine(threading.Thread):
                 if self.maybe_return_to_mine(now, top, img, L):
                     return
 
-        self.tick_stage = "reads"
-        hud_read = None                                    # (wave read, boss shown, enemy name) this tick
-        # Every tick while the enemy panel is up (ours or yours): it hides the wave line except for ~0.5 s
-        # between enemies, and reading only every 0.5 s caught one read per gap - the tracker needs two,
-        # so it stalled for the rest of the run (Dec 16: run 1434 logged as ending on 367, not ~375).
-        if corrupt and enemy_stats.panel_open(img, L):
-            self.panel_seen_t = now
-        fast = getattr(self, "deep_keep", False) or now - getattr(self, "panel_seen_t", 0) < 3
-        if corrupt and now - self.last_hud > (0.1 if fast else 0.5):
-            self.last_hud = now
-            tr = getattr(self, "track", {}).get("corruption")
-            if tr:
-                self.wave_steady = tr[0]          # the tracker's last steady wave (blank while it changes)
-            ws = getattr(self, "wave_steady", None)
-            w = hud.read_wave(img, L, self.D, expect=(ws, ws + 1) if ws else (),
-                              expect_best=(self.best_seen,) if getattr(self, "best_seen", None) else ())
-            if w is not None:
-                self.last_wave_ok = now
-                self.best_seen = w[1]
-            name = self.E.identify(img, L) if self.s.get("enemy_stats_on", True) or self.s.get("enemy_deep_on") else None
-            hud_read = (w, hud.last_boss, name)
-            hp = hud.read_health(img, L, self.D)
-            self.emit("hud", w, hp, now, name)
-            # a digit that reads as a close call every time (since Dec 16 those count as unread) would
-            # leave every wave without health, silently: say so (Dec 16: max health 4798, its 9)
-            if hp is not None or w is None:
-                self.hp_ok_t = now
-            elif now - getattr(self, "hp_ok_t", now) > 120 and now - getattr(self, "hp_warn_t", 0) > 600:
-                self.hp_warn_t = now
-                self.log("Can't read your health for 2 minutes although the wave reads fine - waves are "
-                         "being logged without health. (A digit the reader isn't sure of? Tell Claude.)")
-        elif visible and now - self.last_hud > 0.5:        # normal mode: only added to the archive
-            self.last_hud = now
-            w = hud.read_wave(img, L, self.D)
-            name = self.E.identify(img, L) if self.s.get("enemy_stats_on", True) or self.s.get("enemy_deep_on") else None
-            hud_read = (w, hud.last_boss, name)
-            self.emit("hud_n", w, hud.read_health(img, L, self.D), now, name)
-
-        # Stats panel: read it when due, or whenever it's found open (it covers the ore column).
-        # Only on the event's Fight view (wave text readable), never while you're using the game.
-        fight_view = now - self.last_wave_ok < 2
-        if (not visible and not corrupt and not self.touching and now - getattr(self, "last_snow_passive", 0) > 2):
-            self.last_snow_passive = now
-            boxes = snowtab.read_boxes(img, L, self.G)
-            if len(boxes) >= 3:
-                got = snowtab.align(boxes)
-                if got:
-                    self.emit("snowlevels", got)
-        # (pet levels used to be read here from the "Lv N" labels left of the playfield; since the Dec 9
-        # update the pets walk the playfield path, so they're read from the Snowflakes tab's Event
-        # Buddies panels instead, as part of reading the snowflake upgrades)
-        if (not self.touching and not self.dry_run and fight_view and now >= self.stats_next_try
-                and "--no-lock" not in sys.argv
-                and self.stats_due):
-            self.set_status("Reading your stats…")
-            res = self.read_stats(top, L)
-            if res and res[0]:
-                self.stats_due, self.stats_tries = False, 0
-                self.emit("stats", res[0], res[1], now, self.stats_missing)
-                self.snow_next_try = max(self.snow_next_try, time.time() + 3)   # let the game settle first
-            else:
-                self.stats_tries = getattr(self, "stats_tries", 0) + 1
-                if self.stats_tries >= 3:
-                    self.stats_due, self.stats_tries = False, 0
-                    self.emit("stats_failed")
-                else:
-                    self.stats_next_try = now + 20
-                    self.log("Couldn't read the stats panel this time - will try again shortly.")
-            return
-        # Snowflakes tab: switches tabs, so only when due (the button) and you're not clicking
-        if (not self.touching and not self.dry_run and fight_view and now >= self.snow_next_try
-                and "--no-lock" not in sys.argv and self.snow_due and not self.stats_due):
-            self.set_status("Reading your snowflake upgrades…")
-            lv = self.read_snow_tab(top)
-            if lv:
-                self.snow_due, self.snow_tries = False, 0
-                self.emit("snowlevels", lv)
-                self.emit("snow_read", len(lv), self.pet_panel)
-                if self.pet_panel:
-                    self.emit("pets_panel", self.pet_panel)
-            else:
-                self.snow_tries += 1
-                if self.snow_tries >= 3:
-                    self.snow_due, self.snow_tries = False, 0
-                    self.emit("snow_failed")
-                else:
-                    self.snow_next_try = time.time() + 20
-                    self.log("Couldn't read the Snowflakes tab this time - will try again shortly.")
-            return
-        # Refinery tab: only after you press the button, and only while you're not clicking the game
-        if (not self.touching and not self.dry_run and fight_view and now >= self.refinery_next_try
-                and "--no-lock" not in sys.argv and self.refinery_due and not self.stats_due and not self.snow_due):
-            self.set_status("Reading your refinery upgrades…")
-            rows = self.read_refinery_tab(top)
-            if rows:
-                self.refinery_due, self.refinery_tries = False, 0
-                self.emit("refinery", rows)
-            elif rows is not None:                       # None: you took over - leave it to you
-                self.refinery_tries += 1
-                if self.refinery_tries >= 3:
-                    self.refinery_due, self.refinery_tries = False, 0
-                    self.emit("refinery_failed")
-                else:
-                    self.refinery_next_try = time.time() + 20
-                    self.log("Couldn't read the Refinery tab this time - will try again shortly.")
-            else:
-                self.refinery_due = False
-            return
-
-        if hud_read and self.maybe_enemy_stats(now, top, img, L, hud_read, "corruption" if corrupt else "normal"):
-            return
-        if hud_read and corrupt and self.deep_tick(now, top, img, L, hud_read):
-            return
-
         # floors are watched for the chime *or* the bomber: switching the chime off mustn't stop the bomber
         self.tick_stage = "floor watch"
         self.feed_floor(img, L)
@@ -564,7 +387,7 @@ class Engine(threading.Thread):
         if now - self.last_slow > 1.0:
             self.last_slow = now
             self.tick_stage = "slow checks"
-            self.slow_checks(img, L, top, visible)
+            self.gem_check(img, L)
 
         self.tick_stage = "paused"
         if not self.running:
@@ -914,44 +737,9 @@ class Engine(threading.Thread):
                 self.log(f"A shooting star was still there after {self.STAR_TAPS} taps - left it.")
             return                                   # one tap per scan
 
-    # ---------------------------------------------------------- stats panel
-    def read_panel(self, top, L, bar, is_open, read_once, vote):
-        """Open a panel by tapping `bar`, read it several times, close it again.
-        -> (values, number of reads) or None."""
-        self.ptr.release()
-        x, y = L.pt(*bar)
-        img = ec.capture(top)
-        if img is None:
-            return None
-        opened = is_open(img, L)
-        for attempt in range(2):                # a tap can be lost (e.g. during a wave fade): one retry
-            if opened:
-                break
-            self.ptr.tap(x, y)
-            for _ in range(6):
-                time.sleep(0.2)
-                img = ec.capture(top)
-                if img is not None and is_open(img, L):
-                    opened = True
-                    break
-        if not opened:
-            return None
-        reads = []
-        for _ in range(6):                      # several reads: snowflakes drift over the panels
-            img = ec.capture(top)
-            if img is not None and is_open(img, L):
-                reads.append(read_once(img, L, self.G))
-            time.sleep(0.3)
-        for _ in range(3):                      # always close it again: it covers the playfield
-            img = ec.capture(top)
-            if img is None or not is_open(img, L):
-                break
-            self.ptr.tap(x, y)
-            time.sleep(0.6)
-        return vote(reads), len(reads)
 
     def drag(self, top, L, y_from, y_to, x=1200):
-        """A finger-style drag on the event panel (used to scroll the Snowflakes list)."""
+        """A finger-style drag beside the mine (used to scroll the Stargazing list)."""
         u_ = ctypes.windll.user32
         x0, y0 = L.pt(x, y_from)
         x1, y1 = L.pt(x, y_to)
@@ -967,14 +755,13 @@ class Engine(threading.Thread):
     def _frame(self, top):
         img = ec.capture(top)
         if img is None:
-            return None, None, False
+            return None, None
         cv = ec.find_canvas(img)
         if not cv:
-            return None, None, False
+            return None, None
         L = ec.Layout(cv)
         self.feed_floor(img, L)
-        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-        return img, L, ec.event_visible(hsv, L) or ec.corrupt_visible(hsv, L)
+        return img, L
 
     def feed_floor(self, img, L):
         """Every frame captured - also those taken while bombing, farming contracts or claiming the
@@ -1111,7 +898,7 @@ class Engine(threading.Thread):
             return True
         return False
 
-    def do_chores(self, now, top, img, L, visible):
+    def do_chores(self, now, top, img, L):
         """Lootbugs and the Store's Freebie, when you haven't clicked the game for a while.
         -> True if it did something (the frame is stale then)."""
         if self.dry_run or "--no-lock" in sys.argv or self.touching:
@@ -1124,18 +911,18 @@ class Engine(threading.Thread):
             if now - self.chore_wait_t < 30:
                 return False
         self.chore_wait_t = 0
-        if self._do_chores(now, top, img, L, visible):
+        if self._do_chores(now, top, img, L):
             self.chore_done_t = time.time()
             return True
         return False
 
-    def _do_chores(self, now, top, img, L, visible):
+    def _do_chores(self, now, top, img, L):
         idle = self.idle_for(now) >= float(self.s.get("idle_return_s", 90))
         force = self.freebie_force
         if self.s.get("lootbug_on", True) and idle and now - self.last_bug_check > 3:
             self.last_bug_check = now
             # Dec 21 (desktop): a popup that opened after loot_bug stopped waiting stayed open for good,
-            # hiding the mine and blocking the switch back to Fight. Any open lootbug popup is finished
+            # hiding the mine and blocking everything else. Any open lootbug popup is finished
             # off the same way (the two approved Buy All offers, then its X).
             px = chores.lootbug_popup_x(img, L)
             if px:
@@ -1180,7 +967,7 @@ class Engine(threading.Thread):
         taps = 1
         for i in range(20):                          # the popup takes a moment (on the desktop up to ~5 s)
             time.sleep(0.4)
-            img, L, _ = self._frame(top)
+            img, L = self._frame(top)
             x = chores.lootbug_popup_x(img, L) if img is not None else None
             if x:
                 break
@@ -1223,7 +1010,7 @@ class Engine(threading.Thread):
         if self.s.get("lootbug_buy", True) and not self.buy_bug_offers(top):
             return
         time.sleep(0.5)
-        img, L, _ = self._frame(top)
+        img, L = self._frame(top)
         x = chores.lootbug_popup_x(img, L) if img is not None else None
         if not x:
             self.log("Looted a lootbug; its popup closed by itself.")
@@ -1232,7 +1019,7 @@ class Engine(threading.Thread):
         for _ in range(2):
             self.ptr.tap(*x)                         # only the popup's own X: it also has gem Buy buttons
             time.sleep(1.0)
-            img, L, _ = self._frame(top)
+            img, L = self._frame(top)
             x = chores.lootbug_popup_x(img, L) if img is not None else None
             if not x:
                 self.emit("lootbug", time.time())
@@ -1250,7 +1037,7 @@ class Engine(threading.Thread):
         for _ in range(len(chores.BUG_BUY)):
             if self.took_over():
                 return False
-            img, L, _ = self._frame(top)
+            img, L = self._frame(top)
             if img is None:
                 return False
             todo = [o for o in chores.lootbug_offers_to_buy(img, L) if o[0] not in done]
@@ -1260,7 +1047,7 @@ class Engine(threading.Thread):
             self.ptr.tap(x, y)
             done.add(name)
             time.sleep(1.2)
-            img, L, _ = self._frame(top)
+            img, L = self._frame(top)
             if img is None or not chores.lootbug_popup_x(img, L):
                 self.log(f"Lootbug: tapped Buy All for {name}, and the popup changed - check that it went through.")
                 return False
@@ -1333,7 +1120,7 @@ class Engine(threading.Thread):
             if i == len(seq) - 1:
                 break                                  # nothing follows: no need to wait
             time.sleep(0.15)
-            img, L, _ = self._frame(top)
+            img, L = self._frame(top)
             if img is None:
                 break
         if fired:
@@ -1396,7 +1183,7 @@ class Engine(threading.Thread):
         else the list of bombs that didn't go off (the careful way fires those)."""
         if any(k not in bombs.BOMBS for k in seq):
             return None
-        img, L, _ = self._frame(top)
+        img, L = self._frame(top)
         if img is None or not self.bomb_cache_ok(L, seq):
             return None
         c = self.bomb_cache
@@ -1422,7 +1209,7 @@ class Engine(threading.Thread):
                 time.sleep(self.RAPID_GAP)
         self.bd.append("rapid: " + ", ".join(taps))
         time.sleep(0.25)                                  # then check: each bomb's count should have gone down
-        img2, L2, _ = self._frame(top)
+        img2, L2 = self._frame(top)
         if img2 is None:
             return []
         missed = [k for k in dict.fromkeys(seq) if not bombs.slot_differs(before[k], bombs.patch_at(img2, L2, slots[k][0]))]
@@ -1462,7 +1249,7 @@ class Engine(threading.Thread):
         if not self.s.get("bomber_on", False) or key not in bombs.BOMBS or self.took_over():
             return
         time.sleep(0.15)                               # let the Fire press land first
-        img, L, _ = self._frame(top)
+        img, L = self._frame(top)
         if img is None or not bombs.menu_open(img, L):
             return
         if not self.bomb_cache_ok(L, [k for k in seq if k in bombs.BOMBS]):
@@ -1478,7 +1265,7 @@ class Engine(threading.Thread):
         the X to close the menu again. Each tap is on a button recognised by picture."""
         if self.took_over():
             return
-        img, L, _ = self._frame(top)
+        img, L = self._frame(top)
         if img is None:
             return
         up = chores.contract_up(img, L)              # the Contracts menu may already be open
@@ -1496,7 +1283,7 @@ class Engine(threading.Thread):
                 time.sleep(0.5)
                 if self.took_over():
                     return
-                img, L, _ = self._frame(top)
+                img, L = self._frame(top)
                 up = chores.contract_up(img, L) if img is not None else None
                 if up:
                     break
@@ -1515,7 +1302,7 @@ class Engine(threading.Thread):
     def open_bomb_menu(self, top, who, why):
         """Open the mine's bomb menu (tapping the bomb-pot button only while it shows as closed).
         -> the latest (img, L), or (None, None) if it couldn't be opened (you're told why)."""
-        img, L, _ = self._frame(top)
+        img, L = self._frame(top)
         if img is None:
             return None, None
         if bombs.menu_open(img, L):
@@ -1527,7 +1314,7 @@ class Engine(threading.Thread):
         self.ptr.tap(*b)  # standard 0.05 s hold (checked and retried)
         for _ in range(8):
             time.sleep(0.3)
-            img, L, _ = self._frame(top)
+            img, L = self._frame(top)
             if img is not None and bombs.menu_open(img, L):
                 return img, L
         self.bomber_stuck(f"{who}: tapped the bomb button but the menu didn't open - {why}.")
@@ -1554,7 +1341,7 @@ class Engine(threading.Thread):
             tt = time.time()
             for n in range(18):                        # ~1.5 s, checked often
                 time.sleep(0.08)
-                img, L, _ = self._frame(top)
+                img, L = self._frame(top)
                 if img is None:
                     return None, None, False
                 if bombs.selected(img, L, key):
@@ -1608,7 +1395,7 @@ class Engine(threading.Thread):
                 self.ptr.tap(*pt)  # standard 0.05 s hold (checked and retried)
             for _ in range(15):                         # ~1.2 s, checked often
                 time.sleep(0.08)
-                img, L, _ = self._frame(top)
+                img, L = self._frame(top)
                 if img is None:
                     return None, None, "stop"
                 if bombs.button_colour(img, L, pt) == "orange":
@@ -1636,7 +1423,7 @@ class Engine(threading.Thread):
             self.ptr.tap(*pt)  # standard 0.05 s hold (checked and retried)
             for _ in range(25):                         # ~2 s, checked often
                 time.sleep(0.08)
-                img, L, _ = self._frame(top)
+                img, L = self._frame(top)
                 if img is None:
                     return None, None, "stop"
                 if bombs.button_colour(img, L, pt) != "orange":
@@ -1701,7 +1488,7 @@ class Engine(threading.Thread):
         way = self.s.get("floor_step", "off")
         if way not in ("up", "down"):
             return
-        img, L, _ = self._frame(top)
+        img, L = self._frame(top)
         if img is None:
             return
         sc, p = chores.find(img, L, "floor_" + way, self.FLOOR_BTN_AREA)
@@ -1723,7 +1510,7 @@ class Engine(threading.Thread):
         changed = False
         for _ in range(8):                            # the game takes ~1.2 s to show the new floor
             time.sleep(0.4)
-            img2, _, _ = self._frame(top)
+            img2, _ = self._frame(top)
             if img2 is not None and np.abs(bg(img2) - before).max() > 12:
                 changed = True
                 break
@@ -1760,7 +1547,7 @@ class Engine(threading.Thread):
             got = None
             for _ in range(22):                         # ~1.8 s, checked often
                 time.sleep(0.08)
-                img, L, _ = self._frame(top)
+                img, L = self._frame(top)
                 if img is None:
                     return None, None
                 got, mode = bombs.fire_mode(img, L)
@@ -1793,7 +1580,7 @@ class Engine(threading.Thread):
             self.ptr.tap(*sb)  # standard 0.05 s hold (checked and retried)
             for _ in range(8):
                 time.sleep(0.25)
-                img, L, _ = self._frame(top)
+                img, L = self._frame(top)
                 if img is None:
                     return
                 if chores.store_open(img, L):
@@ -1811,7 +1598,7 @@ class Engine(threading.Thread):
         while steps < 30:
             if self.took_over():
                 return
-            img, L, _ = self._frame(top)
+            img, L = self._frame(top)
             if img is None:
                 return
             if not chores.store_open(img, L):           # the Store closed (or something covered it): stop
@@ -1862,7 +1649,7 @@ class Engine(threading.Thread):
                 # Freebie row for a few seconds, so the row isn't recognised right away: keep looking
                 for _w in range(14):
                     time.sleep(0.5)
-                    img, L, _ = self._frame(top)
+                    img, L = self._frame(top)
                     after = chores.freebie(img, L) if img is not None else None
                     if after and (not after[1] or _w >= 2):
                         break
@@ -1906,629 +1693,6 @@ class Engine(threading.Thread):
             cv2.imwrite(os.path.join(HITS, f"{kind}_{datetime.datetime.now():%Y%m%d_%H%M%S}.png"), img)
         except Exception:
             pass
-
-    def read_refinery_tab(self, top):
-        """Switch to the Refinery tab, scroll to the top, read each screenful on the way down, then
-        switch back to Fight. Read only: the only taps are the Refinery tab (while the event's tab bar
-        is recognised) and drags on the list; buy buttons are never touched.
-        -> [rows] (see refinery.Collector.result), [] if the read didn't work, None if you took over."""
-        self.ptr.release()
-        try:
-            img, L, vis = self._frame(top)
-            if img is None or not (vis or snowtab.fight_button_seen(img, L)):
-                return []                            # the event's tab bar isn't showing: don't tap
-            for _ in range(4):                       # open the tab (a tap can get lost)
-                self.ptr.tap(*L.pt(*refinery.REFINERY_TAB))
-                time.sleep(1.2)
-                img, L, vis = self._frame(top)
-                if img is not None and not vis and refinery.on_refinery_tab(img, L):
-                    break
-                if img is None or not (vis or snowtab.fight_button_seen(img, L)):
-                    return []
-            else:
-                return []
-            prev = None
-            for _ in range(10):                      # all the way up: drag down until the list stops moving
-                if self.took_over():
-                    return None
-                self.drag(top, L, 420, 820)
-                time.sleep(0.8)
-                img, L, vis = self._frame(top)
-                if img is None:
-                    return []
-                sig = refinery.list_sig(img, L)
-                if prev is not None and refinery.sig_diff(sig, prev) < 1.0:
-                    break
-                prev = sig
-            col, last, stuck = refinery.Collector(), None, 0
-            time.sleep(0.6)                          # let the list settle after bouncing off the top
-            for _ in range(40):
-                if self.took_over():
-                    return None
-                img, L, vis = self._frame(top)
-                if img is None or vis:
-                    return []
-                sig = refinery.list_sig(img, L)
-                if last is not None and refinery.sig_diff(sig, last) < 1.0:
-                    if refinery.at_bottom(refinery.thumb(img, L)):
-                        break                        # it didn't move and the scrollbar is at the end: done
-                    stuck += 1                       # a drag got lost: drag again
-                    if stuck > 3:
-                        return []
-                else:
-                    stuck = 0
-                    last = sig
-                    if not col.add(img, L, self.G):
-                        return []
-                self.drag(top, L, 820, 620)              # short steps: every row is read on ~3 screens
-                time.sleep(1.0)
-            return col.result() or []
-        finally:
-            if not self.clicks.touching():
-                if not self.back_to_fight(top):
-                    self.emit("needs_you", "I couldn't switch the event back to its Fight view after reading "
-                                           "the Refinery tab - please switch back.")
-
-    def read_snow_tab(self, top):
-        """Switch to the Snowflakes tab, scroll the list to the very top, read the upgrade
-        levels, scroll to Bonus Snowfall, read it, and switch back to Fight.
-        -> {pattern row: level} (rows 0-5 and 7) or None.
-        The pets are maxed, so their panels at the bottom are no longer read (self.pet_panel = None)."""
-        self.ptr.release()
-        self.pet_panel = None
-        try:
-            img, L, vis = self._frame(top)
-            for _ in range(6):                       # open the tab (a tap can get lost)
-                if img is not None and not vis and len(snowtab.read_boxes(img, L, self.G)) >= 2:
-                    break
-                self.ptr.tap(*L.pt(*snowtab.SNOW_TAB))
-                time.sleep(1.0)
-                img, L, vis = self._frame(top)
-            else:
-                return None
-            # scroll all the way up: drag down until the list stops moving
-            prev = None
-            for _ in range(10):
-                self.drag(top, L, 420, 820)
-                time.sleep(0.8)
-                img, L, vis = self._frame(top)
-                sig = [(round(y), a, b) for y, a, b in snowtab.read_boxes(img, L, self.G)]
-                if sig and sig == prev:
-                    break
-                prev = sig
-            reads = []
-            for _ in range(3):
-                img, L, vis = self._frame(top)
-                got = snowtab.align(snowtab.read_boxes(img, L, self.G))
-                if got and 0 in got:                 # row 0 visible: we really are at the top
-                    reads.append(got)
-                time.sleep(0.3)
-            # scroll down to the Active Upgrades for Bonus Snowfall (after a pause: a drag while the
-            # list is still bouncing back from the top can get lost)
-            time.sleep(0.6)
-            self.drag(top, L, 760, 460)
-            time.sleep(1.0)
-            for _ in range(3):
-                img, L, vis = self._frame(top)
-                got = snowtab.align(snowtab.read_boxes(img, L, self.G))
-                if got and 7 in got:
-                    reads.append({7: got[7]})
-                time.sleep(0.3)
-            # (the pets' levels used to be read here too, from the Event Buddies panels at the
-            # bottom of the list; both pets are at their maximum level now, so that's skipped)
-            out = {}
-            for row in list(range(6)) + [7]:
-                vals = [r[row] for r in reads if row in r]
-                if vals and vals.count(max(set(vals), key=vals.count)) >= 2:
-                    out[row] = max(set(vals), key=vals.count)
-            return out or None
-        finally:
-            if not self.go_fight(top):
-                self.log("Couldn't switch the game back to the Fight tab - please do it once.")
-
-    # ---------------------------------------------------------- enemy stats panel
-    def maybe_enemy_stats(self, now, top, img, L, hud_read, mode):
-        """Open the enemy panel when something whose stats aren't known yet is being fought:
-        the Snow King on a boss wave, or (wave 25+) a regular enemy. Only when the tracker has
-        the wave confirmed and steady, you're not using the game, and the panel is shut (one you
-        opened yourself is left alone). -> True if the panel was opened (this tick is used up)."""
-        w, boss_shown, name = hud_read
-        if (getattr(self, "enemy_ours", False) and not getattr(self, "deep_keep", False)
-                and not self.touching and not self.dry_run
-                and enemy_stats.panel_open(img, L) and now >= getattr(self, "enemy_next", 0)):
-            # we opened it and haven't seen it properly closed since (the game keeps the panel
-            # expanded for every new enemy until it's tapped shut). It hides the wave line: close it.
-            self.enemy_next = now + 3
-            closed = self.close_enemy_panel(top, L)
-            if closed:
-                self.enemy_close_fails = 0
-            elif closed is not None:        # (None: a rainbow floor came up - try again after bombing it)
-                self.enemy_close_fails = getattr(self, "enemy_close_fails", 0) + 1
-                if self.enemy_close_fails >= 3:
-                    # don't keep the helper tied up fighting it (each try takes up to 10 s)
-                    self.enemy_ours, self.enemy_close_fails = False, 0
-                    self.emit("needs_you", "The enemy panel won't close - please tap the enemy's health bar "
-                                           "to close it (it hides the wave number, so runs aren't tracked "
-                                           "while it's open).")
-                else:
-                    self.log("Enemy stats: the game didn't close the enemy panel - will try again.")
-            return True
-        if not self.s.get("enemy_stats_on", True) or not name or self.touching or self.dry_run:
-            return False
-        track = getattr(self, "track", {}).get(mode)          # (wave, run_id, build_id) from the tracker
-        # (during a boss fight the Snow King stands against the wave line, so it often can't be read:
-        # an unreadable line is fine, a different number isn't)
-        if not track or (w is not None and track[0] != w[0]) or now < getattr(self, "enemy_next", 0):
-            return False
-        wave, run_id, build_id = track
-        is_boss = wave % 5 == 0 and name in enemies.BOSSES
-        if is_boss:
-            if name not in enemies.BOSSES:
-                return False
-        elif wave < 25 or wave % 5 == 0 or name in enemies.BOSSES:
-            return False
-        deb = self.s.get("enemy_debuffs")
-        if deb is None:                                        # totals not entered yet: rows would be wrong
-            if not getattr(self, "said_no_debuffs", False):
-                self.said_no_debuffs = True
-                self.emit("needs_you", "Enemy stats aren't being recorded until you enter your enemy debuff "
-                                       "totals on the Stats tab (the enemy panel shows stats after your debuffs).")
-            return False
-        if self.s.get("enemy_paused"):                         # the wave-5 check found a mismatch
-            return False
-        sig = enemy_stats.debuff_sig(deb)
-        known = self.ebook.known(mode, wave, name, sig)
-        check = (known is not None and is_boss and wave == self.ebook.ref_wave(mode, sig, name)
-                 and getattr(self, "debuff_checked_run", None) != (mode, run_id))
-        if known is not None and not check:
-            return False
-        inst = (mode, run_id, wave, name)
-        opened = self.enemy_opened.get(inst, 0)
-        if opened >= 2:                                        # twice per wave is enough; next run again
-            return False
-        if enemy_stats.panel_open(img, L) or stats.panel_open(img, L):
-            return False                                       # a panel is open: you're looking at it
-        if "--no-lock" in sys.argv:
-            self.enemy_next = now + 30
-            self.log(f"Enemy stats: would read {name} on wave {wave} now (test copy - nothing tapped).")
-            return False
-        self.enemy_next = now + 4
-        self.enemy_ours = True                                 # until it's seen closed with an enemy showing
-        self.enemy_opened[inst] = opened + 1
-        self.ptr.release()
-        x, y = L.pt(*enemy_stats.ENEMY_BAR)
-        self.ptr.tap(x, y)
-        reads, ok = [], False
-        for _ in range(8):
-            time.sleep(0.2)
-            img2 = ec.capture(top)
-            if img2 is not None and enemy_stats.panel_open(img2, L):
-                ok = True
-                break
-        if ok:
-            for _ in range(6):
-                img2 = ec.capture(top)
-                if img2 is None or not enemy_stats.panel_open(img2, L):
-                    break
-                if self.E.identify(img2, L) != name:           # the closest enemy changed: stop
-                    break
-                r = enemy_stats.read_once(img2, L, self.EG, self.D)
-                if r:
-                    reads.append(r)
-                time.sleep(0.25)
-        if self.close_enemy_panel(top, L) is False:            # always close it again
-            self.log("Enemy stats: the game didn't close the enemy panel - will keep trying.")
-        # the wave mustn't have changed meanwhile (else the reads may belong to the next wave)
-        img2 = ec.capture(top)
-        w2 = hud.read_wave(img2, L, self.D) if img2 is not None else None
-        track2 = getattr(self, "track", {}).get(mode)
-        if not reads or (w2 is not None and w2[0] != wave) or track2 != track:
-            return True
-        if check:
-            # once a run: the reference boss (lowest wave not at a floor) must still look as recorded
-            agree = [r for r in reads if all(r.get(d) for d in enemy_stats.DEBUFFS)]
-            if len(agree) >= 2 and all(r == agree[0] for r in agree):
-                self.debuff_checked_run = (mode, run_id)
-                diff = [f"{d} {known[d]} -> {agree[0][d]}" for d in enemy_stats.DEBUFFS if agree[0][d] != known[d]]
-                if diff:
-                    self.s["enemy_paused"] = True
-                    self.emit("enemy_debuff_changed", "; ".join(diff))
-            return True
-        got = self.ebook.add(mode, wave, name, sig, reads, f"{int(now)}-{run_id}")
-        if got:
-            row = self.ebook.confirm(mode, wave, name, deb, got, run_id, build_id, is_boss)
-            self.emit("enemy_stats", row)
-        return True
-
-    # ---------------------------------------------------------------- deep enemy stats (Dec 16)
-    # For the wave-500 planner: raw enemy panel stats at waves 200+ ("Record deep enemy stats", off by
-    # default). The panel is opened once (one tap on the enemy's health bar) and left expanded: the game
-    # hides it whenever no enemy is on screen - about half a second at the end of every wave, and now and
-    # then mid-wave - and the wave line shows through then. That gap shows the wave the enemies just seen
-    # belong to, so every frame read with the panel up gets its wave from the next gap (wave_after), and
-    # the gap before it is kept too (wave_before). It's closed again (one tap) only when something else
-    # needs the screen: the barrage, the freebie, a floor step, a stats read - or
-    # when a new run starts below wave 200.
-    DEEP_MIN_WAVE = 200
-    DEEP_REOPEN_S = 10.0       # after closing it for something else
-    DEEP_YOURS_S = 120.0       # after you closed it yourself
-    DEEP_EVERY = 5             # record on every 5th wave (the Snow King waves: every enemy type on them)
-
-    def star_moving(self):
-        """A star the tapper may want soon: a new track (under 3 looks) or one that has moved. (A
-        track that sits still for several looks is a false find, and mustn't hold things up.)"""
-        for tr in self.star_tracker.tracks:
-            pts = tr["pts"]
-            if len(pts) < 3 or abs(pts[-1][1] - pts[0][1]) + abs(pts[-1][2] - pts[0][2]) > 15:
-                return True
-        return False
-
-    def deep_on(self):
-        return (self.s.get("enemy_deep_on", False) and self.running and not self.dry_run
-                and "--no-lock" not in sys.argv)
-
-    def deep_busy(self, now, closing=False):
-        """Something else needs the screen (or will in a moment) -> its name, or "" if nothing.
-        closing: only what needs an open enemy panel out of the way."""
-        for name, due in [("stats read", self.stats_due or getattr(self, "snow_due", False)
-                           or getattr(self, "refinery_due", False)),
-                          ("floor bomb", self.bomb_pending and self.bomber_active()),
-                          ("floor step", self.step_pending),
-                          ("a star", self.star_moving()),
-                          ("fire all bombs", self.s.get("barrage_on", False) and now >= self.next_barrage - 5),
-                          ("the freebie", self.s.get("freebie_on", True) and now >= self.next_freebie - 5)]:
-            if due and not (closing and name in ("floor bomb", "a star")):
-                return name
-        return ""
-
-    def deep_before_chores(self, now, top, L):
-        """Called at the start of every tick: close our panel if something else needs the screen."""
-        if not getattr(self, "deep_keep", False):
-            return
-        if self.corrupt:
-            self.deep_view_t = now
-        elif now - getattr(self, "deep_view_t", now) < 2:
-            return       # one frame off: the pink field dims as a wave fades out (Dec 16: this dropped
-            #             the reader every ~10 s, so most 5th waves got no pictures)
-        else:
-            # off the Fight view (another tab, a menu): it can't be closed from here. Stop wanting it;
-            # enemy_ours stays set, so it's closed as soon as it's seen open again.
-            self.deep_diag("stop: off the corruption view")
-            self.deep_keep = False
-            self.deep_flush(None)
-            self.deep_hold = now + self.DEEP_REOPEN_S
-            return
-        wave = (getattr(self, "track", {}).get("corruption") or (None,))[0]
-        # (a panel you opened is never closed by the helper, so chores don't stop it being read - Dec 16
-        # stopping for stars and the freebie lost 20 waves; leaving the Fight view still does, above)
-        # (the floor bomber and star taps don't either: the bomb menu is on the other side of the screen,
-        # and closing the panel can take 4-10 s because it hides between enemies - Dec 18: that held up
-        # the bombs for 7 s)
-        busy = not getattr(self, "deep_adopted", False) and self.deep_busy(now, closing=True)
-        reason = ("switched off" if not self.deep_on() else "busy" if busy
-                  else "new run" if wave is not None and wave < self.DEEP_MIN_WAVE else None)
-        if reason:
-            if reason == "busy":
-                reason = f"busy ({busy})"
-            self.deep_diag(f"stop: {reason}")
-            self.deep_close(top, L, now, self.DEEP_REOPEN_S)
-
-    def deep_diag(self, what):
-        """Why the deep reader started or stopped, to hits/deep_diag.txt (watch-only notes)."""
-        try:
-            wave = (getattr(self, "track", {}).get("corruption") or (None,))[0]
-            with open(os.path.join(HITS, "deep_diag.txt"), "a", encoding="utf-8") as f:
-                f.write(f"{datetime.datetime.now():%H:%M:%S.%f}"[:-4] + f" w{wave} {what}\n")
-        except OSError:
-            pass
-
-    def deep_close(self, top, L, now, hold):
-        self.deep_keep = False
-        self.deep_flush(None)                                    # frames still waiting for a wave
-        self.deep_hold = now + hold
-        if getattr(self, "deep_adopted", False):
-            return                                               # not ours to close: just stop reading
-        closed = self.close_enemy_panel(top, L)
-        if closed is None:
-            return                          # a rainbow floor came up: bomb it first, close the panel later
-        if not closed:
-            self.enemy_close_fails = getattr(self, "enemy_close_fails", 0) + 1
-            if self.enemy_close_fails >= 3:
-                self.enemy_ours, self.enemy_close_fails = False, 0
-                self.s["enemy_deep_on"] = False
-                self.emit("needs_you", "The enemy panel won't close - please tap the enemy's health bar to close "
-                                       "it. Deep enemy stats are switched off until you tick them again.")
-            else:
-                self.log("Deep enemy stats: the game didn't close the enemy panel - will try again.")
-        else:
-            self.enemy_close_fails = 0
-
-    def deep_tick(self, now, top, img, L, hud_read):
-        """Every tick on the corruption Fight view. -> True if it tapped (this tick is used up)."""
-        w, _boss, name = hud_read
-        keep = getattr(self, "deep_keep", False)
-        if not keep:
-            if not self.deep_on():
-                return False
-            track = getattr(self, "track", {}).get("corruption")
-            if not track or track[0] < self.DEEP_MIN_WAVE:
-                return False
-            hp = hud.read_health(img, L, self.D)
-            busy = self.deep_busy(now)
-            if (enemy_stats.panel_open(img, L) and not self.touching and self.idle_for(now) >= 3
-                    and not busy and now >= getattr(self, "deep_hold", 0)):
-                # already open (you opened it, or it was left open): read it as it is - no tap, and the
-                # helper won't close it either
-                if self.deep_run != track[1]:
-                    self.deep_run, self.deep_seen = track[1], set()
-                self.deep_keep, self.deep_adopted = True, True
-                self.deep_opened_t, self.deep_shown_t, self.deep_shut_t = now, now, None
-                self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), None
-                self.deep_segs, self.deep_blank_n = [], 0
-                self.deep_diag("start: adopted an open panel")
-                if getattr(self, "deep_adopt_run", None) != track[1]:          # once a run is enough
-                    self.deep_adopt_run = track[1]
-                    self.log(f"Deep enemy stats: the enemy panel is already open on wave {track[0]} - reading "
-                             f"it (the helper won't close it).")
-                return False
-            why = ("you're using the game" if self.touching or self.idle_for(now) < 3
-                   else "waiting a few seconds" if now < getattr(self, "deep_hold", 0)
-                   else "no enemy name readable" if not name
-                   else f"something else is due ({busy})" if busy
-                   else "a panel is open" if enemy_stats.panel_open(img, L) or stats.panel_open(img, L)
-                   else "your health is under 30%" if hp and hp[0] < 0.3 * hp[1]
-                   else None)
-            if why:
-                # say why it's holding off (once a minute at most), so a stuck reason shows in the log
-                if (now - getattr(self, "deep_why_t", 0) > 60
-                        and why not in ("waiting a few seconds", "no enemy name readable")):
-                    self.deep_why_t = now
-                    self.log(f"Deep enemy stats: not opening the enemy panel yet on wave {track[0]} - {why}.")
-                return False
-            if self.deep_run != track[1]:
-                self.deep_run, self.deep_seen = track[1], set()
-            self.ptr.release()
-            self.target = None
-            x, y = L.pt(*enemy_stats.ENEMY_BAR)
-            self.ptr.tap(x, y)
-            self.deep_keep, self.enemy_ours, self.deep_adopted = True, True, False
-            self.deep_opened_t, self.deep_shown_t, self.deep_shut_t = now, None, None
-            self.deep_frames, self.deep_pic_keys, self.deep_gap_wave = [], set(), None
-            self.deep_segs, self.deep_blank_n = [], 0
-            self.log(f"Deep enemy stats: opened the enemy panel on wave {track[0]} (it stays open; the wave "
-                     f"number shows between enemies).")
-            return True
-        # the panel is ours and should be up (or hidden between enemies)
-        if enemy_stats.panel_open(img, L):
-            self.deep_shown_t, self.deep_shut_t, self.deep_blank_n = now, None, 0
-            self.deep_seg_shown = True                           # an enemy since the last gap
-            g = getattr(self, "deep_gap_wave", None)
-            if g is not None:
-                g += len(getattr(self, "deep_segs", []))         # unread gaps since: a wave each
-            if g is not None and g % self.DEEP_EVERY in (1, 2):
-                return False             # these enemies belong to wave g+1 or g+2 (a gap read can be
-                #                          missed), neither one recorded
-            n2 = self.E.identify(img, L)
-            vals, probs = enemy_stats.read_deep(img, L, self.EG, self.HD)
-            if not n2:
-                probs = ["name: unread"] + probs
-            elif not probs:
-                # within a run an enemy's max health and armor never go down: a read below what 3 frames
-                # already agreed on this run is a misread (Dec 16: armor 123 read as "1")
-                last = getattr(self, "deep_last", {}).get((self.deep_run, n2), {})
-                for k in ("max_health", "armor"):
-                    if k in last and int(vals[k]) < last[k]:
-                        probs.append(f"{k}: {vals[k]} is below {last[k]} read earlier this run")
-            # keep a picture only for the first frame of each distinct read (and each name's first failed
-            # read) - those are the only ones that can be saved
-            key = enemy_stats.deep_key(n2, vals) if not probs else ("failed", n2)
-            pic = None
-            if key not in self.deep_pic_keys:
-                self.deep_pic_keys.add(key)
-                pic = enemy_stats.crop(img, L)
-            self.deep_frames.append((now, pic, n2, vals, probs))
-            if len(self.deep_frames) > 600:                       # no gap seen for a long time
-                self.deep_frames = self.deep_frames[-600:]
-            return False
-        tr = getattr(self, "track", {}).get("corruption")
-        if tr:
-            self.deep_tw = tr[0]                 # the tracker's last steady wave (blank while it changes)
-            self.deep_build = tr[2]
-        tw = getattr(self, "deep_tw", None)
-        if w is not None and tw is not None and abs(w[0] - tw) > 2:
-            w = None             # not the run's wave: a part-read line (Dec 16: wave 201 read as "1")
-        if w is not None:                                        # a gap: the wave line shows through
-            self.deep_blank_n = 0
-            self.deep_flush(w[0])
-            self.deep_gap_wave = w[0]
-        elif not name:
-            # a gap whose wave number didn't read (Dec 16: the gap after almost every Snow King wave):
-            # still a boundary between waves. Its frames wait; the next gap that reads says their wave.
-            self.deep_blank_n = getattr(self, "deep_blank_n", 0) + 1
-            if self.deep_blank_n == 2 and getattr(self, "deep_seg_shown", False):
-                # (counted even when this wave's frames were skipped: the count must match the waves)
-                self.deep_seg_shown = False
-                if not hasattr(self, "deep_segs"):
-                    self.deep_segs = []
-                self.deep_segs.append(self.deep_frames)
-                self.deep_diag(f"unread gap after {getattr(self, 'deep_gap_wave', None)}: "
-                               f"{len(self.deep_frames)} frames wait for the next wave number")
-                self.deep_frames, self.deep_pic_keys = [], set()
-        if name:                                                 # an enemy showing without the panel
-            self.deep_shut_t = self.deep_shut_t or now
-            if now - self.deep_shut_t > 1.0:
-                # closed - by you (stay closed a while), by the game, or it never opened
-                yours = self.idle_for(now) < 5
-                self.deep_diag(f"stop: enemy {name} showing without the panel for 1 s (yours={yours})")
-                self.deep_keep, self.enemy_ours = False, False
-                self.deep_flush(None)
-                self.deep_hold = now + (self.DEEP_YOURS_S if yours else self.DEEP_REOPEN_S)
-                if self.deep_shown_t is None:
-                    self.log("Deep enemy stats: the enemy panel didn't open - will try again shortly.")
-                elif yours:
-                    self.log("Deep enemy stats: you closed the enemy panel - leaving it closed for 2 minutes.")
-        else:
-            self.deep_shut_t = None
-        return False
-
-    def deep_flush(self, wave_after):
-        """The frames read since the last gap belong to wave_after (None: unknown - dropped)."""
-        segs = getattr(self, "deep_segs", []) + [getattr(self, "deep_frames", [])]
-        if len(segs) > 1 and not segs[-1] and not getattr(self, "deep_seg_shown", False):
-            segs = segs[:-1]     # no enemy since the last unread moment: it was this same gap, whose
-            #                      first ticks didn't read (the fade) - not a wave of its own
-        self.deep_frames, self.deep_segs, self.deep_pic_keys = [], [], set()
-        self.deep_seg_shown = False
-        g = getattr(self, "deep_gap_wave", None)
-        for sg in [sg for sg in segs if sg]:
-            names = collections.Counter(f[2] or "?" for f in sg)
-            full = sum(1 for f in sg if not f[4])
-            self.deep_diag(f"gap {g}->{wave_after} ({len(segs)} part(s)): {len(sg)} frames, {full} full, "
-                           f"{dict(names)}")
-        if not any(segs) or wave_after is None:
-            return
-        if g is None:
-            # the first gap read since the reader started: it only fixes the starting wave (the run
-            # tracker's wave can lag behind - Dec 16 the planner found rows a few waves off)
-            self.deep_diag(f"dropped: no wave read before {wave_after} yet")
-            return
-        if wave_after == g:
-            # a gap in the middle of a wave, then another showing the same number: all wave_after
-            parts = [(sum(segs, []), wave_after, True)]
-        elif wave_after - g == 1:
-            # the next wave. An unread gap in between could be wave g's end (the part before it still
-            # wave g) or a pause inside wave_after - only the part after the last one is certain.
-            parts = [(segs[-1], wave_after, True)]
-        elif len(segs) > 1 and wave_after - g == len(segs):
-            # unread gaps in between, one per wave: part i is wave g+1+i - inferred, so not "sure"
-            parts = [(sg, g + 1 + i, False) for i, sg in enumerate(segs)]
-        else:
-            self.deep_diag(f"dropped: {len(segs)} part(s) don't fit waves {g}->{wave_after}")
-            return
-        for frames, wave, sure in parts:
-            if not frames or wave % self.DEEP_EVERY:
-                continue
-            try:
-                self.deep_save(frames, g if sure else None, wave, sure)
-            except Exception as e:
-                self.log(f"Deep enemy stats: couldn't save ({e!r}).")
-
-    def deep_remember(self, name, vals):
-        """What 3+ agreeing frames showed for this enemy this run: later reads mustn't be lower."""
-        if not hasattr(self, "deep_last"):
-            self.deep_last = {}
-        last = self.deep_last.setdefault((self.deep_run, name), {})
-        for k in ("max_health", "armor"):
-            last[k] = max(last.get(k, 0), int(vals[k]))
-
-    def deep_save(self, frames, wave_before, wave_after, sure):
-        """sure: the frames lie between two gaps whose wave numbers both read (wave_after - 1 or
-        wave_after itself, then wave_after) - not placed across an unread gap."""
-        track = getattr(self, "track", {}).get("corruption")
-        run_id = self.deep_run
-        build_id = track[2] if track else getattr(self, "deep_build", "")   # (blank while a wave changes)
-        images_only = self.s.get("enemy_deep_images_only", True)
-        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        by_name = collections.defaultdict(list)
-        for f in frames:
-            by_name[f[2]].append(f)
-        for name, fs in by_name.items():
-            if not name or (wave_after, name) in self.deep_seen:
-                continue
-            groups = collections.defaultdict(list)
-            for f in fs:
-                if not f[4]:
-                    groups[enemy_stats.deep_key(name, f[3])].append(f)
-            best = max(groups.values(), key=len, default=[])
-            tag = f"{stamp}_{run_id}_{wave_after}_{name.replace(' ', '')}"
-            if len(best) >= 3:
-                self.deep_remember(name, best[0][3])
-            if images_only:
-                # the reader's test step: one picture with a full read and one that failed, with what was read
-                pick = [f for f in ([best[0]] if best else []) + [f for f in fs if f[4]][:1] if f[1] is not None]
-                for i, (t2, pic, n2, vals, probs) in enumerate(pick):
-                    fn = f"{tag}_f{i}.png"
-                    enemy_stats.save_crop(pic, os.path.join(enemy_stats.DEEP_IMG, fn))
-                    row = {"time": tracker._ts(t2), "run_id": run_id, "wave_before": wave_before or "",
-                           "wave_after": wave_after, "opening": tag, "frame": i, "enemy": n2 or "",
-                           "problems": "; ".join(probs), "image": fn}
-                    row.update({k: vals.get(k, "") for k in ["max_health", "health_now"] + enemy_stats.DEEP_KEYS})
-                    tracker._append(enemy_stats.DEEP_FRAMES, enemy_stats.FRAME_FIELDS, row)
-                if pick:
-                    self.deep_seen.add((wave_after, name))
-                continue
-            if len(best) < 3:
-                continue                                         # maybe next time it's on screen longer
-            t2, pic, n2, vals, _ = best[0]
-            if pic is None:
-                continue
-            fn = f"{tag}.png"
-            enemy_stats.save_crop(pic, os.path.join(enemy_stats.DEEP_IMG, fn))
-            row = {"time": tracker._ts(t2), "run_id": run_id, "build_id": build_id,
-                   "wave_before": wave_before or "", "wave_after": wave_after,
-                   "wave_sure": int(sure), "enemy": name,
-                   "is_boss": int(name in enemies.BOSSES), "frames_agreeing": len(best), "image": fn}
-            row.update({k: vals[k] for k in ["max_health", "health_now"] + enemy_stats.DEEP_KEYS})
-            tracker._append(enemy_stats.DEEP_CSV, enemy_stats.DEEP_FIELDS, row)
-            self.deep_remember(name, vals)
-            self.deep_seen.add((wave_after, name))
-            if name in enemies.BOSSES:
-                self.log(f"Deep enemy stats: Snow King on wave {wave_after} - max health {vals['max_health']}, "
-                         f"attack {vals['attack_damage']}, armor {vals['armor']}.")
-
-    def close_enemy_panel(self, top, L):
-        """Close the enemy panel we opened. The game keeps it expanded for every new enemy until it's
-        tapped shut, and it vanishes between enemies ("Path Clear") - which looks closed but isn't.
-        So it only counts as closed when an enemy is showing without it. Taps at most 3 times, each
-        followed by up to 2 s of waiting (tapping again while it's closing toggles it back open).
-        Keeps watching the mine meanwhile (Dec 18: a floor cleared and the next one appeared unseen in
-        here). -> True if closed, None if it stopped early for a rainbow floor that needs bombing."""
-        x, y = L.pt(*enemy_stats.ENEMY_BAR)
-        taps, end = 0, time.time() + 10
-        while time.time() < end:
-            img2 = ec.capture(top)
-            if img2 is None:
-                time.sleep(0.2)
-                continue
-            self.feed_floor(img2, L)
-            if self.bomb_pending and self.bomber_active() and not self.touching:
-                return None
-            if enemy_stats.panel_open(img2, L):
-                if taps >= 3:
-                    return False
-                self.ptr.tap(x, y)
-                taps += 1
-                for _ in range(10):
-                    time.sleep(0.2)
-                    img2 = ec.capture(top)
-                    if img2 is not None:
-                        self.feed_floor(img2, L)
-                    if img2 is not None and not enemy_stats.panel_open(img2, L):
-                        break
-                continue
-            if self.E.identify(img2, L):                       # an enemy is showing, panel shut
-                self.enemy_ours = False
-                return True
-            time.sleep(0.2)                                    # between enemies: can't tell yet
-        return False
-
-    def read_stats(self, top, L):
-        looks = []
-
-        def once(img, L_, G):
-            why = {}
-            got = stats.read_once(img, L_, G, why=why)
-            looks.append((got, why))
-            return got
-        res = self.read_panel(top, L, stats.HEALTH_BAR, stats.panel_open, once, stats.vote)
-        self.stats_missing = stats.explain_missing(looks, res[0]) if res and res[0] else {}
-        return res
-
-    def read_seasonal(self, top, L):
-        return self.read_panel(top, L, stats.SEASONAL_BAR, stats.seasonal_open, stats.read_seasonal_once,
-                               stats.vote_seasonal)
-
-    # ---------------------------------------------------------- collector
 
     # ---------------------------------------------------------- once a second
     @staticmethod
@@ -2727,64 +1891,12 @@ class Engine(threading.Thread):
                 self.emit("running", True)
         self.emit("gems", g, now, self.savecheck.held)
 
-    def slow_checks(self, img, L, top, visible):
-        self.gem_check(img, L)
-        # resource bar (visible on every event tab): accept a reading only when two in a row agree.
-        # (Corruption mode's purple coin and snowflake count as Coins and Snowflakes - see rb.ALIASES.)
-        if True:
-            unknown = []
-            read = rb.read_bar(img, L, self.T, unknown=unknown)
-            # accept a reading that covers most of the bar with at most 2 numbers unread (a digit at the
-            # edge of matching, or a snowflake drifting over one, mustn't hold up all the others)
-            # (more may be unread as long as coins and snowflakes are fine and half the bar is: on Dec 18
-            # three bar counts stopped matching and coins went unlogged with them. Unread ones are left out)
-            got = dict(read or [])
-            n_bad = sum(v is None for v in got.values())
-            if (read and (n_bad <= 2 or (n_bad <= len(read) // 2 and got.get("gems") is not None
-                                         and got.get("snowflakes") is not None))
-                    and len({k for k, _ in read}) == len(read)       # one icon taken for another: not trusted
-                    and len(read) >= 0.8 * self.max_seen):
-                x0, y0, x1, y1 = L.box((1050, 155, 1490, 203))
-                self.bar_ring.append((time.time(), dict(read), img[max(0, y0):y1, max(0, x0):x1].copy()))
-                snap = tuple(k for k, _ in read)
-                if self.bar_reads and tuple(self.bar_reads[-1]) != snap:
-                    self.bar_reads.clear()               # the bar's resources changed: start over
-                self.bar_reads.append(dict(read))
-                if len(self.bar_reads) >= 3:
-                    # each value is the middle of the last 3-5 readings (~1 s apart): a digit
-                    # misread for a moment (a drifting snowflake over the bar...) never gets through
-                    # a resource needs 3+ good reads among them; one that doesn't is left out this time
-                    med = {}
-                    for k in snap:
-                        vs = sorted(r[k] for r in self.bar_reads if r.get(k) is not None)
-                        if len(vs) >= 3:
-                            med[k] = vs[len(vs) // 2]
-                    self.max_seen = max(self.max_seen, len(read))
-                    self.emit("resources", med, time.time())
-            # a new resource icon is learned only after it's been seen 5 reads in a row
-            if len(unknown) == 1:
-                ic = unknown[0]
-                if self.cand is not None and float(np.abs(ic - self.cand[0]).mean()) < 30:
-                    self.cand = (ic, self.cand[1] + 1)
-                else:
-                    self.cand = (ic, 1)
-                if self.cand[1] >= 5:
-                    key = rb.new_icon_key(self.T)
-                    self.T.save_icon(key, ic)
-                    self.s["names"][key] = "New resource"
-                    self.cand = None
-                    self.log("Found a new resource icon - right-click 'New resource' to rename it.")
-                    self.emit("new_icon", key)
-            else:
-                self.cand = None
         # (the old "drone toggle should be ..." label check is gone: the drone-pause button's
         # colour now switches the floor bomber - see read_drone_button)
 
 
 # ============================================================== UI
 BG, CARD, FG, MUTED, ACCENT, GOOD, WARN = "#1e1f24", "#2a2c33", "#e8e8ea", "#9a9ca5", "#7cc4ff", "#7ddc8a", "#ffb35c"
-TILE = "#33363e"                                       # Runs page tiles
-STRIPES, LINE = ("#2a2c33", "#33363e"), "#454955"     # resource table row fills + row lines
 WARN_BG = "#5a3a12"                                    # notification bar when there's a warning
 
 
@@ -2792,52 +1904,11 @@ class App:
     def __init__(self, root):
         self.root = root
         self.s = load_settings()
-        # one-time fresh start for corruption mode's snowflake upgrades (they restart at 0 there too):
-        # the old levels are kept in settings as "snow_levels_before_corruption"
-        self._snow_reset = None
-        if not TESTING and "snow_levels_before_corruption" not in self.s:
-            self._snow_reset = list(self.s.get("snow_levels", [0] * 7))
-            self.s["snow_levels_before_corruption"] = self._snow_reset
-            self.s["snow_levels"] = [0] * 7
-            save_settings(self.s)
         self.engine = Engine(self.s)
-        self.rows = {}                  # key -> widgets
-        self.order = []                 # bar order
-        self.values = {}                # key -> current value
-        self.history = collections.defaultdict(collections.deque)   # key -> [(t, value)]
-        self.session_gain = collections.defaultdict(int)
-        self.reached = set()
-        self.icons = {}
-        self._archived = tracker.fresh_start_archive()     # one-time: old data -> data/archive_before_corruption
-        self.tracker = tracker.RunTracker()                # corruption mode: the main record from now on
-        # normal mode (if you ever go back): added to the archive, never mixed into corruption's data
-        self.ntracker = tracker.RunTracker(runs_csv=tracker.N_RUNS_CSV, waves_csv=tracker.N_WAVES_CSV)
-        self.ntracker.build_id = "normal"
-        self.runs_rows = tracker.load(tracker.RUNS_CSV)
-        self.wave_rows = tracker.load(tracker.WAVES_CSV)
-        self.builds = tracker.load(tracker.BUILDS_CSV)
-        # changes the stats panel can't show (e.g. a boon with "-1 Enemy Attack Damage"), marked by hand
-        self.marks = {str(m["build_id"]): m["note"] for m in tracker.load(MARKS_CSV)}
-        self.cur_build = self.builds[-1] if self.builds else None
-        self.tracker.build_id = self.cur_build["build_id"] if self.cur_build else ""
-        self.stats_read_at = None
-        self.plan = None                 # (current rate, rows) from the snowflake planner
-        self.plan_gen = 0
-        self.plan_q = queue.Queue()
-        self.afford_alerted = None       # (track, level) we already chimed for
-        self.pet_levels = self.s.get("pet_levels")          # confirmed [Jingle Bug, Coal Sprite]
-        self.pet_pending = (None, 0)                         # (reading, times seen in a row)
         self._build()
         self.engine.start()
         self.root.after(150, self.poll)
         self.log("Obelisk Helper started. Press Start (or F8) to begin.")
-        if self._snow_reset is not None:
-            self.log("Fresh start for corruption mode: snowflake upgrade levels set to 0 (the old ones, "
-                     f"{self._snow_reset}, are kept in settings as snow_levels_before_corruption).")
-        if self._archived:
-            self.log("Fresh start for corruption mode: moved your earlier data (" + ", ".join(self._archived) +
-                     ") to data/archive_before_corruption. Nothing was deleted. Your stats will be read "
-                     "shortly to log the first corruption build.")
         # Run from the start (it still backs off for a few seconds whenever you click the game).
         # "--paused" starts it paused; test copies ("--no-lock") never start on their own.
         if "--paused" not in sys.argv and "--no-lock" not in sys.argv:
@@ -2899,13 +1970,6 @@ class App:
         # buttons are packed first so a long warning can never squeeze them
         self.dismiss_btn = ttk.Button(self.notice, text="Dismiss", command=self.dismiss_warnings)
         self.dismiss_btn.pack(side="right", padx=(4, 8), pady=4)
-        self.read_btn = ttk.Button(self.notice, text="Read stats now", command=self.read_stats_now)
-        self.read_btn.pack(side="right", pady=4)
-        ttk.Button(self.notice, text="Read snowflake upgrades", command=self.read_snow_now).pack(
-            side="right", padx=(0, 4), pady=4)
-        ttk.Button(self.notice, text="Read refinery upgrades", command=self.read_refinery_now).pack(
-            side="right", padx=(0, 4), pady=4)
-        ttk.Button(self.notice, text="Mark a change…", command=self.mark_change).pack(side="right", padx=(0, 4), pady=4)
         self.notice_lbl = tk.Label(self.notice, text="No warnings", bg=CARD, fg=MUTED, anchor="w", justify="left",
                                    font=("Segoe UI Semibold", 10), padx=10, pady=6, wraplength=440)
         self.notice_lbl.pack(side="left", fill="x", expand=True)
@@ -2925,8 +1989,6 @@ class App:
         self.logbox.tag_configure("warn", foreground=WARN)
         self.logbox.tag_configure("chime", foreground=ACCENT)
         self.warnings = collections.OrderedDict()     # kind -> text
-        self.drop_watch = {}                          # resource -> (value before the drop, readings since)
-        self.drops = {}                               # resource -> total drop, for the warning text
 
         st.configure("TNotebook", background=BG, borderwidth=0)
         st.configure("TNotebook.Tab", background=BG, foreground=MUTED, padding=(14, 5), font=("Segoe UI Semibold", 10))
@@ -2934,61 +1996,8 @@ class App:
         nb = ttk.Notebook(outer)
         nb.pack(fill="both", expand=True, pady=(10, 0))
         self.nb = nb
-        body = ttk.Frame(nb, padding=(0, 8))
-        runs_tab = ttk.Frame(nb, padding=(0, 8))
-        nb.add(body, text="Collector")
         ctl = ttk.Frame(nb, padding=(0, 8))
         nb.add(ctl, text="Controls")
-        self.ctl_tab = ctl
-        stats_tab = ttk.Frame(nb, padding=(0, 8))
-        nb.add(runs_tab, text="Runs")
-        self.runs_tab = runs_tab
-        nb.add(stats_tab, text="Stats")
-        up_tab = ttk.Frame(nb, padding=(0, 8))
-        nb.add(up_tab, text="Upgrades")
-        self._build_runs(runs_tab)
-        self._build_stats(stats_tab)
-        self._build_upgrades(up_tab)
-        en_tab = ttk.Frame(nb, padding=(0, 8))
-        nb.add(en_tab, text="Enemies")
-        self.en_tab = en_tab
-        self._build_enemies(en_tab)
-        nb.bind("<<NotebookTabChanged>>", lambda e: self.enemies_refresh())
-        nb.bind("<<NotebookTabChanged>>", lambda e: self.runs_shown(), add="+")
-        if "--show-runs" in sys.argv:
-            nb.select(runs_tab)
-        if "--show-stats" in sys.argv:
-            nb.select(stats_tab)
-        if "--show-upgrades" in sys.argv:
-            nb.select(up_tab)
-        if "--show-controls" in sys.argv:
-            nb.select(ctl)
-
-
-
-        # --- resources
-        ttk.Label(body, text="Event resources", style="Head.TLabel").pack(anchor="w", pady=(14, 4))
-        # striped table: a thin line colour shows through a 1 px gap under every row
-        st.configure("Lines.TFrame", background=LINE)
-        for i, bg in enumerate(STRIPES):
-            st.configure(f"Row{i}.TLabel", background=bg, foreground=FG)
-            st.configure(f"Row{i}m.TLabel", background=bg, foreground=MUTED, font=("Segoe UI", 9))
-            st.configure(f"Row{i}.TFrame", background=bg)
-        self.res = ttk.Frame(body, style="Lines.TFrame", padding=(0, 0, 0, 0))
-        self.res.pack(fill="x")
-        self.res.columnconfigure(6, weight=1)          # stripes run the full width
-        ttk.Frame(self.res, style="Row0.TFrame").grid(row=0, column=0, columnspan=7, sticky="nsew", pady=(0, 1))
-        for c, (txt, w) in enumerate([("", 3), ("Resource", 14), ("Count", 9), ("This session", 11),
-                                      ("Per hour", 9), ("Milestone", 10), ("", 18)]):
-            ttk.Label(self.res, text=txt, style="Row0m.TLabel", width=w).grid(row=0, column=c, sticky="w",
-                                                                                padx=4, pady=(3, 4))
-        self.res_hint = ttk.Label(self.res, text="Waiting for the event's resource bar…", style="Row1m.TLabel")
-        self.res_hint.grid(row=1, column=0, columnspan=7, sticky="ew", padx=0, pady=0, ipady=4)
-        ttk.Label(body, text="Set a milestone and you'll get a chime when the count reaches it. "
-                              "Right-click a name to rename it. Bars have no per-hour rate: they only "
-                              "craft while you run the Refinery.", foreground=MUTED, background=BG, wraplength=700,
-                  justify="left",
-                  font=("Segoe UI", 9)).pack(anchor="w", pady=(4, 0))
 
         head = self.section(ctl, "General", "collecting", pady=(4, 4))
         opts = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 6))
@@ -3156,27 +2165,13 @@ class App:
         sp3.bind("<FocusOut>", lambda e: self.chores_changed())
         tk.Label(brf, text="minutes", bg=CARD, fg=FG).pack(side="left")
         ttk.Button(brf, text="Fire now", command=self.barrage_now).pack(side="right")
-        self.v_enemy = tk.BooleanVar(value=self.s.get("enemy_stats_on", True))
-        ttk.Checkbutton(ch, text="Collect enemy data: open the enemy panel to record stats into "
-                                 "data/enemy_stats.csv, and note enemy names in the wave log. "
-                                 "Untick when you just want resources collected.", variable=self.v_enemy,
-                        command=self.chores_changed).grid(row=5, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        self.v_deep = tk.BooleanVar(value=self.s.get("enemy_deep_on", False))
-        self.v_deep_img = tk.BooleanVar(value=self.s.get("enemy_deep_images_only", True))
-        dpf = ttk.Frame(ch, style="Card.TFrame")
-        dpf.grid(row=6, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        ttk.Checkbutton(dpf, text="Record deep enemy stats (waves 200+, about every 5-10 waves, one tap on the "
-                                  "enemy's health bar and one to close it)", variable=self.v_deep,
-                        command=self.chores_changed).pack(anchor="w")
-        ttk.Checkbutton(dpf, text="Pictures only, no data rows (the reader's test step: data/enemy_deep_img)",
-                        variable=self.v_deep_img, command=self.chores_changed).pack(anchor="w", padx=(20, 0))
         self.v_keep = tk.BooleanVar(value=self.s.get("keep_game_open", False))
         ttk.Checkbutton(ch, text="Keep the game open (for a computer left running on its own): once nobody has "
                                  "used the computer for the time above, start the game through Google Play Games "
                                  "if it's been closed for 2 minutes, and un-minimise it", variable=self.v_keep,
-                        command=self.chores_changed).grid(row=8, column=0, columnspan=4, sticky="w", pady=(4, 0))
+                        command=self.chores_changed).grid(row=5, column=0, columnspan=4, sticky="w", pady=(4, 0))
         self.chore_lbl = tk.Label(ch, text="", bg=CARD, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
-        self.chore_lbl.grid(row=9, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.chore_lbl.grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
         self.wrap_to(ch, self.chore_lbl, 300, 30)
         self.chore_info()
 
@@ -3259,227 +2254,6 @@ class App:
             w.bind("<Button-1>", toggle)
         apply()
 
-    # ---------------------------------------------------------- runs tab
-    # ---------------------------------------------------------- enemies
-    EN_BANDS = {"Waves 30 and up": (30, 999), "Waves 20 and up": (20, 999), "Waves 10-19": (10, 19),
-                "All waves": (1, 999)}
-
-    def _build_enemies(self, tab):
-        top = ttk.Frame(tab)
-        top.pack(fill="x")
-        ttk.Label(top, text="What each enemy costs you", style="Head.TLabel").pack(side="left")
-        self.v_enband = tk.StringVar(value="Waves 20 and up")
-        cb = ttk.Combobox(top, textvariable=self.v_enband, values=list(self.EN_BANDS), state="readonly", width=18)
-        cb.pack(side="left", padx=10)
-        cb.bind("<<ComboboxSelected>>", lambda e: self.enemies_refresh())
-        cols = [("enemy", "Enemy", 110, "w"), ("waves", "Waves with it", 100, "e"), ("share", "How often", 80, "e"),
-                ("lost", "Avg HP lost", 110, "e"), ("extra", "Extra vs. without it", 150, "e"),
-                ("deaths", "Runs it ended", 110, "e")]
-        st = ttk.Style()
-        st.configure("En.Treeview", background=CARD, fieldbackground=CARD, foreground=FG, rowheight=26,
-                     font=("Segoe UI", 10), borderwidth=0)
-        st.configure("En.Treeview.Heading", background=BG, foreground=MUTED, font=("Segoe UI Semibold", 9))
-        self.en_tree = ttk.Treeview(tab, columns=[c[0] for c in cols], show="headings", height=8, style="En.Treeview")
-        for key, title, w, anchor in cols:
-            self.en_tree.heading(key, text=title, anchor=anchor)
-            self.en_tree.column(key, width=w, anchor=anchor, stretch=key == "enemy")
-        self.en_tree.tag_configure("bad", foreground=WARN)
-        self.en_tree.tag_configure("few", foreground=MUTED)
-        self.en_tree.pack(fill="x", pady=(8, 0))
-        self.en_note = tk.Label(tab, text="", bg=BG, fg=MUTED, anchor="w", justify="left", font=("Segoe UI", 9),
-                                wraplength=700)
-        self.en_note.pack(anchor="w", fill="x", pady=(8, 0))
-        self.wrap_to(tab, self.en_note, 300, 10)
-
-    def enemies_refresh(self):
-        if self.nb.select() != str(self.en_tab):
-            return
-        lo, hi = self.EN_BANDS.get(self.v_enband.get(), (1, 999))
-        res, n = enemies.summarize(self.wave_rows, self.runs_rows, lo, hi)
-        t = self.en_tree
-        t.delete(*t.get_children())
-        for d in res:
-            few = d["pairs"] < 10
-            ex = "-" if d["extra"] is None else f"{d['extra']:+.0f} HP"
-            t.insert("", "end", values=(d["enemy"], d["waves"], f"{100 * d['share']:.0f}%",
-                                        "-" if d["avg_lost"] is None else f"{d['avg_lost']:.0f} HP",
-                                        ex + (" (few)" if few and d["extra"] is not None else ""), d["deaths"]),
-                     tags=("few",) if few else ("bad",) if (d["extra"] or 0) > 20 else ())
-        bosses = sum(1 for r in self.runs_rows if r.get("killed_by") in enemies.BOSSES
-                     and lo <= int(r.get("end_wave") or 0) <= hi)
-        if not n:
-            txt = ("No waves with enemy names recorded yet. The helper reads the enemy's name (the box next to "
-                   "yours) during each wave; this fills in as you play.")
-        else:
-            txt = (f"{n:,} normal waves with enemy names. 'HP lost' is your health when the wave before ended minus "
-                   f"when this one ended, so regen during the wave counts in. 'Extra' compares waves of the same "
-                   f"number with and without that enemy, so later, harder waves don't skew it. A wave has several "
-                   f"enemies, so some of each enemy's number is really the others'. Boss waves are left out"
-                   + (f"; the boss ended {bosses} run{'s' if bosses != 1 else ''}." if bosses else "."))
-        self.en_note.configure(text=txt)
-
-    def _build_runs(self, tab):
-        live = tk.Frame(tab, bg=CARD, padx=12, pady=10)
-        live.pack(fill="x")
-        # headline: the wave in big type, a health bar next to it
-        head = tk.Frame(live, bg=CARD)
-        head.pack(fill="x")
-        self.run_wave = tk.Label(head, text="Wave –", bg=CARD, fg=FG, font=("Segoe UI Semibold", 26))
-        self.run_wave.pack(side="left")
-        right = tk.Frame(head, bg=CARD)
-        right.pack(side="left", fill="x", expand=True, padx=(16, 0))
-        self.run_hpbar = tk.Canvas(right, height=28, bg="#1b1c21", highlightthickness=0)
-        self.run_hpbar.pack(fill="x", pady=(6, 2))
-        self.run_hpbar.bind("<Configure>", lambda e: self.draw_hpbar())
-        self.run_live = tk.Label(right, text="Waiting for the event playfield…", bg=CARD, fg=MUTED,
-                                 font=("Segoe UI", 10), anchor="w")
-        self.run_live.pack(fill="x")
-        # tiles: each number always in the same place
-        grid = tk.Frame(live, bg=CARD)
-        grid.pack(fill="x", pady=(10, 0))
-        self.tiles = {}
-        for i, (key, cap) in enumerate([("time", "Run time"), ("last", "Last wave finished"),
-                                        ("vs", "Healthier than the selected runs"), ("end", "Expected end"),
-                                        ("past", "Selected runs that got past it"),
-                                        ("alike", "Runs this healthy there ended on")]):
-            f = tk.Frame(grid, bg=TILE, padx=10, pady=4)
-            f.grid(row=i // 3, column=i % 3, sticky="nsew", padx=(0 if i % 3 == 0 else 6, 0), pady=(0, 6))
-            grid.columnconfigure(i % 3, weight=1, uniform="tile")
-            tk.Label(f, text=cap, bg=TILE, fg=MUTED, font=("Segoe UI", 9), anchor="w").pack(fill="x")
-            v = tk.Label(f, text="–", bg=TILE, fg=FG, font=("Segoe UI Semibold", 17), anchor="w")
-            v.pack(fill="x")
-            s = tk.Label(f, text="", bg=TILE, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
-            s.pack(fill="x")
-            self.wrap_to(f, s, 120, 20)
-            self.tiles[key] = (v, s)
-        # wave alert
-        al = tk.Frame(live, bg=CARD)
-        al.pack(fill="x", pady=(4, 0))
-        tk.Label(al, text="🔔 Alert me when a run reaches wave", bg=CARD, fg=FG,
-                 font=("Segoe UI", 10)).pack(side="left")
-        self.v_alert = tk.StringVar(value=str(self.s.get("alert_wave", 40)))
-        ttk.Spinbox(al, from_=2, to=501, width=5, textvariable=self.v_alert,
-                    command=self.alert_changed).pack(side="left", padx=6)
-        self.alert_btn = ttk.Button(al, text="Set alert", command=self.toggle_alert)
-        self.alert_btn.pack(side="left")
-        self.v_alert_keep = tk.BooleanVar(value=self.s.get("alert_keep", False))
-        ttk.Checkbutton(al, text="Keep it on", variable=self.v_alert_keep,
-                        command=self.alert_keep_changed).pack(side="left", padx=(10, 0))
-        self.alert_lbl = tk.Label(al, text="", bg=CARD, fg=ACCENT, font=("Segoe UI", 10), anchor="w")
-        self.alert_lbl.pack(side="left", padx=10, fill="x", expand=True)
-        self.alert_wave = None                 # armed alert's wave
-        self.alert_below = False               # a run has been below that wave since it was armed
-        self.alert_hits = []                   # times a kept alert went off (since it was set)
-        if self.s.get("alert_keep", False) and self.s.get("alert_armed", False):
-            self.root.after(500, self.toggle_alert)  # a kept alert survives a restart of the helper
-        self.rt, self._rt_key = runtime.Totals([], []), "none"
-        self._live_wave, self._wave_began = None, None
-        flt = ttk.Frame(tab)
-        flt.pack(fill="x", pady=(10, 0))
-        ttk.Label(flt, text="Show runs:", background=BG).pack(side="left")
-        self.v_hpf = tk.StringVar(value="All runs")
-        self.hp_cb = ttk.Combobox(flt, textvariable=self.v_hpf, values=["All runs"], state="readonly", width=62)
-        self.hp_cb.pack(side="left", padx=6)
-        self.hp_cb.bind("<<ComboboxSelected>>", lambda e: self.redraw_runs())
-        self.hp_tint = []                    # per dropdown row: True = a build with more than 10 runs
-        self.hp_cb.configure(postcommand=lambda: self.hp_cb.after_idle(self.tint_run_list))
-        # hide the early waves on the charts (they stop being interesting as builds get stronger)
-        ttk.Label(flt, text="Hide waves below", background=BG).pack(side="left", padx=(14, 0))
-        self.v_wave_from = tk.StringVar(value=str(self.s.get("runs_from_wave", 1)))
-        sp = ttk.Spinbox(flt, from_=1, to=501, increment=5, width=5, textvariable=self.v_wave_from,
-                         command=self.wave_from_changed)
-        sp.pack(side="left", padx=6)
-        sp.bind("<Return>", lambda e: self.wave_from_changed())
-        sp.bind("<FocusOut>", lambda e: self.wave_from_changed())
-        self.run_sum = ttk.Label(tab, text="", foreground=MUTED, background=BG)
-        self.run_sum.pack(anchor="w", pady=(6, 0))
-        # hovering a chart shows that wave's details here (above the charts, so it's never cut off)
-        self.hover_lbl = tk.Label(tab, text="Point at a wave on a chart for its timing · click it to set the alert",
-                                  fg=MUTED, bg=BG, font=("Segoe UI", 11), anchor="nw", justify="left", height=3)
-        self.hover_lbl.pack(fill="x", pady=(4, 0))
-        self.wrap_to(tab, self.hover_lbl, 300, 10)
-
-        self.charts = {}
-        for key, title in [("ends", "Where runs end  (% of runs that died on each wave)"),
-                           ("health", "Health left when each wave ends  (average % of max health)")]:
-            if key == "health":
-                title += "  ·  white dots = this run"
-            ttk.Label(tab, text=title, style="Head.TLabel").pack(anchor="w", pady=(6, 4))
-            c = tk.Canvas(tab, height=180, bg=CARD, highlightthickness=0)
-            c.pack(fill="x")
-            c.bind("<Configure>", lambda e: self.chart_resized(e))
-            c.bind("<Motion>", lambda e, k=key: self.chart_hover(k, e.x))
-            c.bind("<Leave>", lambda e: self.hover_lbl.configure(
-                text="Point at a wave on a chart for its timing · click it to set the alert", fg=MUTED))
-            c.bind("<Button-1>", lambda e, k=key: self.chart_click(k, e.x))
-            self.charts[key] = c
-
-    def totals(self):
-        """Running totals (runtime.Totals) over the runs picked in "Show runs". Built once per
-        selection (~0.15 s); after that each finished run is added as it ends (totals_add_run)."""
-        f = self.v_hpf.get() if hasattr(self, "v_hpf") else "All runs"
-        key = int(f.split()[1]) if f.startswith("Build ") else None
-        if self._rt_key != key:
-            self.rt = runtime.Totals(self.runs_rows, self.wave_rows, key)
-            self._rt_key = key
-        return self.rt
-
-    def totals_add_run(self, row):
-        """A run just ended: add it (and its waves, the newest rows) to the totals."""
-        if self._rt_key == "none":
-            return                                   # not built yet: it'll include this run
-        rid, waves = str(row.get("run_id")), []
-        for w in reversed(self.wave_rows):
-            if str(w.get("run_id")) != rid:
-                break
-            waves.append(w)
-        self.totals().add_run(row, waves[::-1])
-
-    def build_label(self, b):
-        """e.g. 'Build 26 onward · 12-02 16:13 · Armor 14 -> 19, Spawn Time 7.6s -> 7.2s'"""
-        i = next((j for j, x in enumerate(self.builds) if x is b), None)
-        ch = self.build_diff(self.builds[i - 1], b) if i else []
-        if self.mark_of(b):
-            ch = [f"✎ {self.mark_of(b)}"] + ch
-        txt = f"Build {b['build_id']} onward · {b['time'][5:16]}"
-        if ch:
-            more = f" (+{len(ch) - 2} more)" if len(ch) > 2 else ""
-            txt += " · " + ", ".join(ch[:2]) + more
-        return txt
-
-    RUN_TINT = "#2b3d5c"                     # builds with more than 10 runs recorded: slightly blue
-
-    def tint_run_list(self):
-        """Colour the "Show runs" dropdown rows of builds that have more than 10 runs of their own
-        (the combobox refills its list each time it opens, so this runs after every opening)."""
-        try:
-            lb = self.hp_cb.tk.eval(f"ttk::combobox::PopdownWindow {self.hp_cb}") + ".f.l"
-            for i, blue in enumerate(self.hp_tint):
-                self.hp_cb.tk.call(lb, "itemconfigure", i, "-background", self.RUN_TINT if blue else CARD)
-        except tk.TclError:
-            pass
-
-    def wave_from_changed(self):
-        """'Hide waves below': saved, so it survives a restart."""
-        try:
-            w = max(1, int(self.v_wave_from.get()))
-        except ValueError:
-            return
-        if w != self.s.get("runs_from_wave", 1):
-            self.s["runs_from_wave"] = w
-            save_settings(self.s)
-        self.redraw_runs()
-
-    def chart_from(self, N):
-        """First wave drawn on the charts: the 'Hide waves below' setting, but always leaving
-        at least 10 waves on show."""
-        return max(1, min(int(self.s.get("runs_from_wave", 1)), N - 9))
-
-    def chart_span(self):
-        top = max([int(r["end_wave"]) for r in self.runs_rows]
-                  + [self.tracker.wave or 0, self.tracker.best or 0, 20])
-        return min(501, top + 1)          # was capped at 100, then 400: runs now go past it
-
     def wrap_to(self, frame, label, least, pad):
         """Keep a label's text wrapped to its frame's width (frame width - pad, at least `least`).
         Loop-proof: re-wrapping changes the label's size, which can resize the frame and fire this
@@ -3504,303 +2278,6 @@ class App:
             label.configure(wraplength=want)
         frame.bind("<Configure>", on, add="+")
 
-    def _cfg(self, w, **kw):
-        """w.configure(**kw), skipped when nothing would change: setting a label to the text it
-        already shows still makes Tk lay the window out again (several times a second, that adds up)."""
-        kw = {k: v for k, v in kw.items() if str(w.cget(k)) != str(v)}   # (reading a value is cheap)
-        if kw:
-            w.configure(**kw)
-
-    def runs_visible(self):
-        try:
-            return self.nb.select() == str(self.runs_tab)
-        except (AttributeError, tk.TclError):
-            return True
-
-    def runs_shown(self):
-        if getattr(self, "_runs_dirty", False) and self.runs_visible():
-            self.redraw_runs()
-
-    def chart_resized(self, e):
-        """A chart changed size: redraw once it has settled (a drag-resize sends dozens of these),
-        and only if its width really changed."""
-        if getattr(e.widget, "_drawn_w", None) == e.width:
-            return
-        e.widget._drawn_w = e.width
-        if getattr(self, "_resize_job", None):
-            self.root.after_cancel(self._resize_job)
-        self._resize_job = self.root.after(120, self.redraw_runs)
-
-    RUNS_REDRAW_GAP = 10.0     # s: a full Runs-page redraw costs ~1 s; mid-run waves needn't each get one
-
-    def redraw_runs_soon(self, now=False):
-        """Redraw the Runs page now (a run ended), or for a finished wave at most every RUNS_REDRAW_GAP s:
-        with the Runs tab open, a redraw per wave kept the window busy for most of a long run (and,
-        sharing Python's lock, slowed the worker too)."""
-        if now:
-            self.redraw_runs()
-            return
-        if getattr(self, "_runs_soon_job", None):
-            return                                       # one already scheduled: it'll include this wave
-        wait = self.RUNS_REDRAW_GAP - (time.time() - getattr(self, "_runs_drawn_t", 0))
-        if wait <= 0:
-            self.redraw_runs()
-            return
-
-        def go():
-            self._runs_soon_job = None
-            self.redraw_runs()
-        self._runs_soon_job = self.root.after(int(wait * 1000), go)
-
-    def redraw_runs(self):
-        if not hasattr(self, "charts"):
-            return
-        self._runs_drawn_t = time.time()
-        self._resize_job = None
-        if not self.runs_visible():           # drawn when the tab is next shown
-            self._runs_dirty = True
-            return
-        self._runs_dirty = False
-        self.hp_cb.configure(values=["All runs"] + [self.build_label(b) for b in reversed(self.builds)])
-        per = collections.Counter(str(r.get("build_id", "")) for r in self.runs_rows)
-        self.hp_tint = [False] + [per[str(b["build_id"])] > 10 for b in reversed(self.builds)]
-        rt = self.totals()
-        if rt.runs:
-            ws = sorted(e for e, _, _ in rt.runs)
-            self.run_sum.configure(text=f"{len(ws)} runs · average end wave {sum(ws) / len(ws):.1f} · "
-                                        f"median {ws[len(ws) // 2]} · best {ws[-1]}")
-        else:
-            self.run_sum.configure(text="No finished runs recorded yet")
-        N = self.chart_span()
-        self._bars(self.charts["ends"], rt.ends_pct(), N, "#7cc4ff", lambda v: f"{v:.0f}%")
-        self._bars(self.charts["health"], rt.health_avg(), N, GOOD, lambda v: f"{v:.0f}%", ymax=100)
-        self.draw_live_run(N)
-
-    def live_waves(self):
-        """{wave: health %} for the waves this run has finished so far."""
-        rid, out = str(self.tracker.run_id), {}
-        for w in reversed(self.wave_rows):           # this run's rows are the newest ones
-            if str(w.get("run_id")) != rid:
-                break
-            if str(w.get("health_pct", "")) not in ("", "None"):
-                out[int(w["wave"])] = float(w["health_pct"])
-        return out
-
-    def draw_live_run(self, N):
-        """Overlay this run on the charts and compare it with the runs picked in "Show runs"."""
-        mine = self.live_waves()
-        c = self.charts["health"]
-        if hasattr(c, "_geom"):
-            L, pw, _, lo = c._geom
-            H, T, B = int(c["height"]), 10, 20
-            for wv, pct in mine.items():
-                if lo <= wv <= N:
-                    x, y = L + (wv - lo + 0.5) * pw, T + (H - T - B) * (1 - min(pct, 100) / 100)
-                    c.create_oval(x - 3, y - 3, x + 3, y + 3, fill="white", outline=CARD)
-        cur = self.tracker.wave
-        for ce in (self.charts["ends"], self.charts["health"]):
-            if cur and hasattr(ce, "_geom") and ce._geom[3] <= cur <= N:    # where this run is now
-                L, pw, _, lo = ce._geom
-                x = L + (cur - lo + 0.5) * pw
-                ce.create_line(x, 6, x, int(ce["height"]) - 20, fill="white", dash=(3, 2))
-                ce.create_text(x + 4, 8, text="now", anchor="w", fill="white", font=("Segoe UI", 8))
-
-        rt = self.totals()                           # finished runs only: never this one
-        others = rt.runs
-        T = self.tiles
-        for key in ("last", "vs", "past", "alike"):
-            T[key][0].configure(text="–", fg=FG); T[key][1].configure(text="")
-        if not mine:
-            T["last"][1].configure(text="No waves finished yet this run." if cur else "")
-            return
-        w = max(mine)
-        pct = mine[w]
-        # the same wave in the selected runs (this run left out)
-        theirs = [p for p, _ in rt.health.get(w, ())]
-        avg = sum(theirs) / len(theirs) if theirs else None
-        col = FG if avg is None else GOOD if pct >= avg + 3 else WARN if pct <= avg - 3 else FG
-        T["last"][0].configure(text=f"Wave {w} · {pct:.0f}%", fg=col)
-        T["last"][1].configure(text=f"health left when wave {w} ended")
-        if not theirs:
-            T["vs"][0].configure(text="New ground!", fg=GOOD)
-            T["vs"][1].configure(text=f"none of the selected runs got past wave {w - 1}")
-            return
-        better = 100 * sum(1 for x in theirs if x < pct) / len(theirs)
-        T["vs"][0].configure(text=f"{better:.0f}%", fg=col)
-        T["vs"][1].configure(text=f"of {len(theirs)} runs had less health at wave {w} · their average {avg:.0f}%")
-        if others:
-            reached = 100 * sum(1 for e, _, _ in others if e > w) / len(others)
-            T["past"][0].configure(text=f"{reached:.0f}%")
-            T["past"][1].configure(text=f"of {len(others)} selected runs finished wave {w}")
-        # how far did runs that were about this healthy at this wave go?
-        alike = [e for p, e in rt.health.get(w, ()) if abs(p - pct) <= 10]
-        if len(alike) >= 3:
-            T["alike"][0].configure(text=f"Wave {sum(alike) / len(alike):.1f}")
-            T["alike"][1].configure(text=f"on average · best {max(alike)} · {len(alike)} runs within 10% "
-                                         f"of this health at wave {w}")
-        else:
-            T["alike"][1].configure(text=f"too few runs within 10% of this health at wave {w}")
-
-    def _bars(self, c, vals, N, color, fmt, ymax=None):
-        c.delete("all")
-        W, H = max(c.winfo_width(), 300), int(c["height"])
-        L, R, T, B = 34, 8, 10, 20
-        lo = self.chart_from(N)
-        vals = {w: v for w, v in vals.items() if w >= lo}     # hidden early waves don't set the scale
-        pw = (W - L - R) / (N - lo + 1)
-        top = ymax or max([10.0] + [v * 1.15 for v in vals.values()])
-        for frac in (0, 0.5, 1):
-            y = T + (H - T - B) * (1 - frac)
-            c.create_line(L, y, W - R, y, fill="#3a3d47")
-            c.create_text(L - 4, y, text=fmt(top * frac), anchor="e", fill=MUTED, font=("Segoe UI", 8))
-        step = next(k for k in (5, 10, 20, 50, 100) if k * pw >= 24)    # wave labels mustn't overlap
-        for w in range(lo, N + 1):
-            x0 = L + (w - lo) * pw
-            if w == lo or w % step == 0:
-                c.create_text(x0 + pw / 2, H - B + 10, text=str(w), fill=MUTED, font=("Segoe UI", 8))
-            v = vals.get(w)
-            if v:
-                y = T + (H - T - B) * (1 - min(v, top) / top)
-                c.create_rectangle(x0 + max(1, pw * 0.15), y, x0 + pw - max(1, pw * 0.15), H - B, fill=color, width=0)
-        if not vals:
-            c.create_text(W / 2, H / 2 - 5, text="No data yet", fill=MUTED, font=("Segoe UI", 10))
-        c._geom = (L, pw, N, lo)
-
-    def chart_hover(self, key, x):
-        c = self.charts[key]
-        if not hasattr(c, "_geom"):
-            return
-        L, pw, N, lo = c._geom
-        w = int((x - L) // pw) + lo
-        if not lo <= w <= N:
-            self.hover_lbl.configure(text=""); return
-        rt = self.totals()
-        ends, ends_pct = rt.ends, rt.ends_pct()
-        if key == "ends":
-            reached = sum(c2 for wv, c2 in ends.items() if wv >= w)
-            n = sum(ends.values())
-            txt = (f"Wave {w}: {ends.get(w, 0)} of {n} runs ended here ({ends_pct.get(w, 0):.0f}%) · "
-                   f"{100 * reached / n:.0f}% of runs reached wave {w}") if n else f"Wave {w}: no runs yet"
-        else:
-            v = [p for p, _ in rt.health.get(w, ())]
-            txt = (f"Wave {w}: average {sum(v) / len(v):.0f}% health left (lowest {min(v):.0f}%, highest {max(v):.0f}%, "
-                   f"{len(v)} runs)") if v else f"Wave {w}: no data yet"
-        self.hover_lbl.configure(text=txt + "\n" + self.wave_timing(w), fg=ACCENT)
-
-    def chart_click(self, key, x):
-        c = self.charts[key]
-        if not hasattr(c, "_geom"):
-            return
-        L, pw, N, lo = c._geom
-        w = int((x - L) // pw) + lo
-        if 2 <= w <= N:
-            self.v_alert.set(str(w))
-            self.alert_changed()
-            if self.alert_wave is None:
-                self.toggle_alert()
-
-    # ---------------------------------------------------------- run timing + wave alert
-    def in_wave(self, now=None):
-        """Seconds the current run has spent on its current wave (0 if we joined mid-wave)."""
-        return max(0.0, (now or time.time()) - self._wave_began) if self._wave_began else 0.0
-
-    def eta_text(self, w, now=None):
-        """'in ~0:51 (21:45)' for when a run reaches wave w, or '' if no run is being watched."""
-        cur = self.tracker.wave
-        if cur is None or self.tracker.dead:
-            return "", None
-        now = now or time.time()
-        secs, this_run = self.totals().eta(w, cur, self.in_wave(now))
-        at = datetime.datetime.fromtimestamp(now + secs).strftime("%H:%M")
-        return f"in ~{runtime.fmt(secs)} (≈{at})", this_run
-
-    def wave_timing(self, w):
-        avg = self.totals().to_reach(w)
-        txt = f"⏱ Runs reach wave {w} about {runtime.fmt(avg)} after they start"
-        eta, this_run = self.eta_text(w)
-        if eta and this_run:
-            txt += f" · this run: {eta}"
-        elif eta:
-            left = self.totals().remaining(self.tracker.wave, self.in_wave())
-            txt += (f" · this run is past it, so the next run: {eta}"
-                    f" = ~{runtime.fmt(left)} left in this run + {runtime.fmt(avg)}")
-        return txt
-
-    def alert_changed(self):
-        try:
-            w = int(self.v_alert.get())
-        except ValueError:
-            return
-        self.s["alert_wave"] = w
-        save_settings(self.s)
-        if self.alert_wave is not None:          # re-arm on the new wave
-            self.alert_wave = None
-            self.toggle_alert()
-
-    def alert_keep_changed(self):
-        """Keep it on: the alert stays armed after going off and goes off again for every run that
-        reaches the wave. Off: it clears the next time it goes off (as before)."""
-        self.s["alert_keep"] = self.v_alert_keep.get()
-        self.s["alert_armed"] = self.alert_wave is not None and self.s["alert_keep"]
-        save_settings(self.s)
-        self.update_live()
-
-    def toggle_alert(self):
-        if self.alert_wave is not None:
-            self.alert_wave = None
-            self.alert_btn.configure(text="Set alert")
-            self.s["alert_armed"] = False
-            save_settings(self.s)
-            self.update_live()
-            return
-        try:
-            w = int(self.v_alert.get())
-        except ValueError:
-            return
-        self.alert_wave = w
-        self.alert_hits = []
-        cur = self.tracker.wave
-        self.alert_below = cur is None or cur < w
-        self.alert_btn.configure(text="Cancel alert")
-        self.s["alert_armed"] = bool(self.s.get("alert_keep", False))
-        save_settings(self.s)
-        self.update_live()
-
-    def check_alert(self):
-        w, cur = self.alert_wave, self.tracker.wave
-        if w is None or cur is None or self.tracker.dead:
-            return
-        if cur < w:
-            self.alert_below = True
-        elif self.alert_below:
-            if self.v_alert_keep.get():         # kept: wait for the next run to come up from below
-                self.alert_below = False
-                self.alert_hits.append(time.time())
-            else:
-                self.alert_wave = None
-                self.alert_btn.configure(text="Set alert")
-                self.s["alert_armed"] = False
-                save_settings(self.s)
-            self.chime("wave_alert", f"Run #{self.tracker.run_id} reached wave {cur} (alert for wave {w})")
-            self.notify("wave_alert", f"Run reached wave {cur}", f"Run #{self.tracker.run_id} hit your wave {w} alert.")
-            self.alert_lbl.configure(text=f"✔ reached wave {w} at {datetime.datetime.now():%H:%M}")
-
-    def check_best(self):
-        """New best wave: the game's own "Best Wave" goes up while the current (confirmed) wave is
-        that wave. The first reading is just the starting point."""
-        tr = self.tracker
-        b = tr.best
-        if not b or tr.wave is None or tr.dead:
-            return
-        prev = getattr(self, "_best_seen", None)
-        if prev is None or b < prev:
-            self._best_seen = max(prev or 0, b) if prev is not None else b
-            return
-        if b > prev and tr.wave == b:
-            self._best_seen = b
-            self.chime("best_wave", f"New best wave: {b}! (Run #{tr.run_id})")
-            self.notify("best_wave", f"New best wave: {b}!", f"Run #{tr.run_id} is now on wave {b}.")
-
     def notify(self, kind, title, body=""):
         """A Windows notification, if that kind is switched on (Controls tab). Repeats of the same
         message are held back for 10 minutes (Deep-Sea arrivals: 5)."""
@@ -3813,866 +2290,6 @@ class App:
         last[(kind, body)] = now
         notify.send(title, body)
 
-    def draw_hpbar(self):
-        c = self.run_hpbar
-        W, H = max(c.winfo_width(), 100), int(c["height"])
-        hp = self.tracker.health if self.tracker.wave is not None else None
-        if getattr(c, "_last", None) == (W, hp):
-            return
-        c._last = (W, hp)
-        c.delete("all")
-        if not hp or not hp[1]:
-            c.create_text(8, H / 2, text="Health –", anchor="w", fill=MUTED, font=("Segoe UI Semibold", 11))
-            return
-        f = max(0.0, min(1.0, hp[0] / hp[1]))
-        col = GOOD if f > 0.5 else WARN if f > 0.25 else "#ff6b6b"
-        c.create_rectangle(0, 0, W * f, H, fill=col, width=0)
-        c.create_text(8, H / 2, text=f"Health {hp[0]:,} / {hp[1]:,}  ·  {100 * f:.0f}%", anchor="w",
-                      fill="#111" if f > 0.3 else FG, font=("Segoe UI Semibold", 11))
-
-    def update_live(self, now=None):
-        """The parts of the live panel that change every second: wave, health, run time, ETAs."""
-        if not hasattr(self, "tiles"):
-            return
-        tr, now = self.tracker, now or time.time()
-        if tr.wave != self._live_wave:               # time each wave from when we first see it
-            self._wave_began = now if self._live_wave is not None and tr.wave is not None else None
-            self._live_wave = tr.wave
-        self.draw_hpbar()
-        T = self.tiles
-        ct = self.ntracker
-        if (tr.wave is None or tr.dead) and ct.wave is not None and now - getattr(self, "n_seen", 0) < 10:
-            self._cfg(self.run_wave, text=f"Normal-mode wave {ct.wave}", fg=FG)
-            self._cfg(self.run_live, text=f"Normal-mode run  ·  best wave {ct.best}  ·  "
-                                         "added to the archive, not to your corruption data")
-            self._cfg(T["time"][0], text="–"); self._cfg(T["time"][1], text="")
-            self._cfg(T["end"][0], text="–"); self._cfg(T["end"][1], text="")
-        elif tr.wave is None or tr.dead:
-            self._cfg(self.run_wave, text="Wave –")
-            self._cfg(self.run_live, text="Run over - waiting for the next one" if tr.dead
-                                    else "Waiting for the event playfield…")
-            self._cfg(T["time"][0], text="–"); self._cfg(T["time"][1], text="")
-            self._cfg(T["end"][0], text="–"); self._cfg(T["end"][1], text="")
-        else:
-            cur = tr.wave
-            self._cfg(self.run_wave, text=f"Wave {cur}", fg=GOOD if tr.best and cur >= tr.best else FG)
-            self._cfg(self.run_live, text=f"Run #{tr.run_id}  ·  best wave {tr.best}" +
-                                    ("  ·  new best!" if tr.best and cur >= tr.best else ""))
-            usual = self.totals().to_reach(cur) + self.in_wave(now)
-            if tr.seen_from_start and tr.run_start:
-                el = now - tr.run_start
-                d = el - usual
-                self._cfg(T["time"][0], text=runtime.fmt(el))
-                self._cfg(T["time"][1], text=(f"{runtime.fmt(abs(d))} {'slower' if d > 0 else 'faster'} than usual"
-                                             if abs(d) >= 5 else "right on the usual pace"))
-            else:
-                self._cfg(T["time"][0], text=f"~{runtime.fmt(usual)}")
-                self._cfg(T["time"][1], text="estimated (joined this run partway)")
-            ex = self.totals().expected_end(cur)
-            if ex:
-                avg_end, best_end, n = ex
-                left = self.totals().remaining(cur, self.in_wave(now))
-                self._cfg(T["end"][0], text=f"Wave {avg_end:.1f}")
-                self._cfg(T["end"][1], text=f"in ~{runtime.fmt(left)} · best {best_end} · from {n} runs that "
-                                           f"reached wave {cur}")
-            else:
-                self._cfg(T["end"][0], text="Uncharted")
-                self._cfg(T["end"][1], text=f"no selected run has reached wave {cur} before")
-        if self.alert_wave is not None:
-            eta, this_run = self.eta_text(self.alert_wave, now)
-            who = "this run" if this_run else "next run"
-            text = f"{who}: {eta.replace('in ', '')}" if eta else "armed"
-            if self.alert_hits:                 # a kept alert that has gone off already
-                n = len(self.alert_hits)
-                text = (f"✔ {datetime.datetime.fromtimestamp(self.alert_hits[-1]):%H:%M}"
-                        + (f" ({n}×)" if n > 1 else "") + " · " + text)
-            self._cfg(self.alert_lbl, text=text)
-        elif not self.alert_lbl.cget("text").startswith("✔"):
-            self._cfg(self.alert_lbl, text="")
-
-    def engine_track(self, mode, tr):
-        """Tell the engine which wave the tracker has confirmed and steady (not mid-change, not
-        dead), for the enemy stats reader. None while unsure."""
-        steady = (tr.wave is not None and not tr.dead and tr.pending in (None, tr.wave) and tr.next_seen == 0)
-        bid = self.cur_build.get("build_id", "") if self.cur_build else ""
-        tracks = getattr(self.engine, "track", {})
-        tracks[mode] = (tr.wave, tr.run_id, bid) if steady else None
-        self.engine.track = tracks
-        if mode == "corruption" and steady:
-            self.auto_replay_check(tr, bid)
-
-    AUTO_REPLAY_FROM = 250      # Snow King waves from here up
-    AUTO_REPLAY_MAX = 600       # then stop (each OBS replay is ~9 MB, so ~5.4 GB): delete rows of data/auto_replays.csv for more
-
-    def auto_replay_check(self, tr, bid):
-        """Once the wave after a Snow King wave (250 up) is confirmed, ask OBS to save its last 30 s:
-        the boss wave and the few before it, for measuring where health goes around boss waves
-        (asked for by the planner, Dec 17). Through OBS's WebSocket server - no key presses. Each save
-        gets a row in data/auto_replays.csv (time, run, boss wave) to find its video by."""
-        w = tr.wave
-        if TESTING or not w or w % 5 != 1 or w - 1 < self.AUTO_REPLAY_FROM:
-            return
-        key = (tr.run_id, w - 1)
-        if getattr(self, "auto_replay_last", None) == key:
-            return
-        self.auto_replay_last = key
-        threading.Thread(target=self._auto_replay, args=(key, bid), name="auto-replay", daemon=True).start()
-
-    def _auto_replay(self, key, bid):
-        try:
-            n = 0
-            if os.path.exists(AUTO_REPLAYS_CSV):
-                with open(AUTO_REPLAYS_CSV, encoding="utf-8") as f:
-                    n = sum(1 for line in f if line.strip()) - 1
-            if n >= self.AUTO_REPLAY_MAX:
-                if not getattr(self, "auto_replay_full", False):
-                    self.auto_replay_full = True
-                    self.engine.log(f"Auto replays: {n} saved already - not saving more (the limit is "
-                                    f"{self.AUTO_REPLAY_MAX}; see data/auto_replays.csv).")
-                return
-            time.sleep(1.5)
-            why = obsws.save_replay()
-            new = not os.path.exists(AUTO_REPLAYS_CSV)
-            with open(AUTO_REPLAYS_CSV, "a", encoding="utf-8", newline="") as f:
-                if new:
-                    f.write("time,run_id,build_id,boss_wave,saved,note\n")
-                note = (why or "").replace(",", ";").replace("\n", " ")
-                f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S},{key[0]},{bid},{key[1]},{int(why is None)},{note}\n")
-            was = getattr(self, "auto_replay_err", None)
-            self.auto_replay_err = why
-            if why and why != was:
-                self.engine.log(f"Auto replay after Snow King wave {key[1]}: couldn't save - {why}.")
-            elif not why and (was or not getattr(self, "auto_replay_said", False)):
-                self.auto_replay_said = True
-                self.engine.log(f"Auto replay: OBS saved the last 30 s after Snow King wave {key[1]} "
-                                f"(Videos\\Obelisk replays; listed in data/auto_replays.csv). Every boss wave from "
-                                f"{self.AUTO_REPLAY_FROM} up does the same, quietly.")
-        except Exception as e:
-            self.engine.log(f"Auto replay: {e!r}")
-
-    def on_hud(self, wave, health, t, enemy=None):
-        self.ntracker.last_seen = 0.0        # (and the same the other way round)
-        for kind, row in self.tracker.observe(wave, health, t, enemy):
-            if kind == "wave_done":
-                self.wave_rows.append(row)
-                self.enemies_refresh()
-            else:
-                self.runs_rows.append(row)
-                self.totals_add_run(row)
-                self.log(f"Run ended on wave {row['end_wave']} (max health {row['max_health']}).")
-            self.redraw_runs_soon(now=kind != "wave_done")
-        tr = self.tracker
-        self.engine_track("corruption", tr)
-        # Max health must show the same value in 6 readings in a row (~3 s) before we trust it:
-        # a single misread (e.g. 318 read as 319) used to start a pointless new build.
-        if health is not None:
-            cand, n = getattr(self, "_max_cand", (None, 0))
-            n = n + 1 if health[1] == cand else 1
-            self._max_cand = (health[1], n)
-            if n >= 6:
-                self.max_confirmed = health[1]
-        # (A max health rise used to start a new build. It mostly comes from best-wave milestones,
-        # which the planning treats as part of the run, not a new build - and each build cost a
-        # 5 s recalculation. Runs still record their max health; builds come from stat reads.)
-        self.check_alert()
-        self.check_best()
-        self.update_live(t)
-
-    def on_hud_n(self, wave, health, t, enemy=None):
-        """Normal mode (before corruption): added to data/archive_before_corruption, never mixed into
-        corruption's runs, builds, best wave or charts."""
-        self.tracker.last_seen = 0.0         # switching modes isn't a death: the corruption run is just left
-        steps = self.ntracker.observe(wave, health, t, enemy)
-        self.engine_track("normal", self.ntracker)
-        for kind, row in steps:
-            if kind == "run_end":
-                self.log(f"Normal-mode run ended on wave {row['end_wave']} (added to the archive).")
-        self.n_seen = t
-        self.update_live(t)
-
-    # ---------------------------------------------------------- upgrades tab (snowflake planner)
-    def _build_upgrades(self, tab):
-        top = ttk.Frame(tab)
-        top.pack(fill="x")
-        ttk.Label(top, text="Snowflake upgrades", style="Head.TLabel").pack(side="left")
-        ttk.Label(top, text="Flakes caught:", background=BG).pack(side="left", padx=(20, 4))
-        self.catch_opts = [("Helper collects them (100%)", 1.0), ("Half of them (50%)", 0.5),
-                           ("Auto Catch only (0%)", 0.0)]
-        cur = self.s.get("snow_catch", 1.0)
-        self.v_catch = tk.StringVar(value=next((t for t, v in self.catch_opts if v == cur), self.catch_opts[0][0]))
-        cb = ttk.Combobox(top, textvariable=self.v_catch, values=[t for t, _ in self.catch_opts],
-                          state="readonly", width=26)
-        cb.pack(side="left")
-        cb.bind("<<ComboboxSelected>>", lambda e: self.levels_changed())
-
-        card = ttk.Frame(tab, style="Card.TFrame", padding=(10, 8))
-        card.pack(fill="x", pady=(8, 0))
-        self.lv_vars, self.lv_next = [], []
-        lv = self.s.get("snow_levels", [0] * 7)
-        for i in range(7):
-            ttk.Label(card, text=planner.LONG_NAMES[i], style="Card.TLabel", width=38).grid(row=i, column=0, sticky="w")
-            ttk.Button(card, text="-", width=2, command=lambda i=i: self.bump_level(i, -1)).grid(row=i, column=1)
-            v = tk.StringVar(value=str(lv[i]))
-            e = ttk.Entry(card, textvariable=v, width=4, justify="center")
-            e.grid(row=i, column=2, padx=2)
-            e.bind("<FocusOut>", lambda ev: self.levels_changed())
-            e.bind("<Return>", lambda ev: self.levels_changed())
-            ttk.Button(card, text="+", width=2, command=lambda i=i: self.bump_level(i, 1)).grid(row=i, column=3)
-            ttk.Label(card, text=f"/ {planner.CAPS[i]}", style="Muted.TLabel", width=5).grid(row=i, column=4, sticky="w")
-            nx = ttk.Label(card, text="", style="Muted.TLabel", width=20)
-            nx.grid(row=i, column=5, sticky="w", padx=(10, 0))
-            self.lv_vars.append(v); self.lv_next.append(nx)
-
-        self.rate_lbl = ttk.Label(tab, text="", background=BG, font=("Segoe UI Semibold", 10))
-        self.rate_lbl.pack(anchor="w", pady=(10, 0))
-        self.next_lbl = tk.Label(tab, text="Calculating…", bg="#70212b", fg=FG, font=("Segoe UI Semibold", 11),
-                                 anchor="w", padx=10, pady=6)
-        self.next_lbl.pack(fill="x", pady=(6, 0))
-        opt = ttk.Frame(tab)
-        opt.pack(fill="x", pady=(6, 0))
-        self.v_afford = tk.BooleanVar(value=self.s.get("afford_alert", True))
-        ttk.Checkbutton(opt, text="Chime when I can afford the next purchase", variable=self.v_afford,
-                        command=self.afford_changed, style="Plain.TCheckbutton").pack(side="left")
-        ttk.Button(opt, text="Read snowflake upgrades", command=self.read_snow_now).pack(side="right")
-        ttk.Label(tab, text="Buying order (fastest way to max every snowflake upgrade)", style="Head.TLabel").pack(
-            anchor="w", pady=(10, 4))
-        pf = ttk.Frame(tab, style="Card.TFrame")
-        pf.pack(fill="both", expand=True)
-        self.plan_txt = tk.Text(pf, height=9, bg=CARD, fg=FG, relief="flat", font=("Consolas", 9), wrap="none",
-                                state="disabled", padx=8, pady=6)
-        self.plan_txt.pack(fill="both", expand=True)
-        self.plan_txt.tag_configure("muted", foreground=MUTED)
-        self.plan_txt.tag_configure("first", foreground=ACCENT)
-        ttk.Label(tab, text=("Planner maths from danik2212's Snowflake Upgrade Planner "
-                             "(danik2212.github.io/ObeliskMinerIdleEventOptimizer). Times assume you start from zero "
-                             "snowflakes and buy each upgrade as soon as you can afford it. When you spend snowflakes "
-                             "the helper works out which upgrade you bought and updates the level for you."),
-                  foreground=MUTED, background=BG, font=("Segoe UI", 9), wraplength=700, justify="left").pack(
-            anchor="w", pady=(6, 0))
-        self.levels_changed(initial=True)
-
-    def on_snowlevels(self, got):
-        """Levels read from the Snowflakes tab: {pattern row: level} (row 7 = Bonus Snowfall)."""
-        cur = self.get_levels()
-        lv = list(cur)
-        pend = getattr(self, "_snow_pending", {})
-        for row, level in got.items():
-            if row not in snowtab.PLANNER_INDEX:
-                continue
-            t = snowtab.PLANNER_INDEX[row]
-            if level < cur[t]:
-                continue                             # upgrades are permanent: a lower reading is a misread
-            if level - cur[t] > 2:                   # a big jump must be seen in two separate reads
-                if pend.get(t) != level:
-                    pend[t] = level
-                    continue
-            pend.pop(t, None)
-            lv[t] = level
-        self._snow_pending = pend
-        if lv == cur:
-            if len(got) >= 6 and not getattr(self, "_snow_quiet", False):
-                self.log("Snowflake upgrade levels checked - unchanged.")
-            self._snow_quiet = True                  # passive reads repeat every 2 s: log once
-            return
-        self._snow_quiet = False
-        changes = [f"{planner.NAMES[i]} {cur[i]} -> {lv[i]}" for i in range(7) if lv[i] != cur[i]]
-        for v, x in zip(self.lv_vars, lv):
-            v.set(str(x))
-        self.log("Snowflake upgrade levels read from the game: " + "; ".join(changes), "good")
-        self.levels_changed()
-
-    def on_seasonal(self, values):
-        lv = stats.seasonal_levels(values)
-        if lv is None:
-            self.log("Couldn't work out your snowflake upgrade levels from the Seasonal panel this time.")
-            return
-        cur = self.get_levels()
-        if lv == cur:
-            self.log("Snowflake upgrade levels checked - unchanged.")
-            return
-        changes = [f"{planner.NAMES[i]} {cur[i]} -> {lv[i]}" for i in range(7) if lv[i] != cur[i]]
-        for v, x in zip(self.lv_vars, lv):
-            v.set(str(x))
-        self.log("Snowflake upgrade levels read from the game: " + "; ".join(changes), "good")
-        self.levels_changed()
-
-    def get_levels(self):
-        out = []
-        for i, v in enumerate(self.lv_vars):
-            try:
-                x = int(v.get())
-            except ValueError:
-                x = self.s["snow_levels"][i]
-            out.append(max(0, min(planner.CAPS[i], x)))
-        return out
-
-    def bump_level(self, i, d):
-        lv = self.get_levels()
-        lv[i] = max(0, min(planner.CAPS[i], lv[i] + d))
-        self.lv_vars[i].set(str(lv[i]))
-        self.levels_changed()
-
-    def afford_changed(self):
-        self.s["afford_alert"] = self.v_afford.get()
-        save_settings(self.s)
-
-    def levels_changed(self, initial=False):
-        lv = self.get_levels()
-        for i, v in enumerate(self.lv_vars):
-            v.set(str(lv[i]))
-            c = planner.next_cost(lv, i)
-            self.lv_next[i].configure(text=f"next: {c:,}" if c else "maxed")
-        catch = dict(self.catch_opts).get(self.v_catch.get(), 1.0)
-        if not initial and lv == self.s.get("snow_levels") and catch == self.s.get("snow_catch") and self.plan:
-            return
-        self.s["snow_levels"], self.s["snow_catch"] = lv, catch
-        save_settings(self.s)
-        self.plan = None                         # don't show the old plan while the new one is computed
-        self.plan_gen += 1
-        gen = self.plan_gen
-        self.next_lbl.configure(text="Calculating the best buying order…")
-
-        def work():
-            res = planner.solve(lv, catch)
-            self.plan_q.put((gen, lv, res))
-        threading.Thread(target=work, daemon=True).start()
-
-    def on_plan(self, gen, lv, res):
-        if gen != self.plan_gen:
-            return                                   # levels changed again since
-        self.plan = res
-        self.afford_alerted = None
-        self.refresh_plan()
-
-    def refresh_plan(self):
-        if not self.plan:
-            return
-        rate, rows = self.plan
-        measured = self.rate("snowflakes")
-        have = self.values.get("snowflakes")
-        txt = f"Predicted: {rate:,.0f} snowflakes/hour"
-        if measured:
-            txt += f"   ·   Measured (last 10 min): {measured:,.0f}/hour"
-        self.rate_lbl.configure(text=txt)
-        if not rows:
-            self.next_lbl.configure(text="All snowflake upgrades are maxed!")
-        else:
-            r = rows[0]
-            line = f"Next: {planner.NAMES[r['track']]} {r['level']}/{planner.CAPS[r['track']]} · {r['cost']:,} snowflakes"
-            if have is not None:
-                if have >= r["cost"]:
-                    line += f"  ·  you have {have:,} - affordable now!"
-                else:
-                    per_h = measured or rate
-                    line += f"  ·  you have {have:,}"
-                    if per_h:
-                        line += f" - about {self.fmt_mins((r['cost'] - have) / per_h * 60)} to go"
-            self.next_lbl.configure(text=line)
-        self.plan_txt.configure(state="normal")
-        self.plan_txt.delete("1.0", "end")
-        self.plan_txt.insert("end", f"{'#':>3}  {'Upgrade':<20}{'Level':>7}{'Cost':>10}{'Rate after':>13}{'Done by':>10}\n", "muted")
-        for i, r in enumerate(rows[:15], start=1):
-            h = r["hours"]
-            when = "" if h is None else (f"{h * 60:.0f} min" if h < 1 else f"{int(h)}h {int(h * 60 % 60):02d}m")
-            self.plan_txt.insert("end", f"{i:>3}  {planner.NAMES[r['track']]:<20}{str(r['level']) + '/' + str(planner.CAPS[r['track']]):>7}"
-                                        f"{r['cost']:>10,}{r['rate']:>11,.0f}/h{when:>10}\n", "first" if i == 1 else ())
-        self.plan_txt.configure(state="disabled")
-
-    def snowflakes_update(self, old, new):
-        """Called on every accepted resource reading: afford chime + automatic level tracking."""
-        if old is not None and new < old:
-            self.detect_purchase(old - new)
-        if self.plan and self.plan[1] and self.v_afford.get() and new is not None:
-            r = self.plan[1][0]
-            key = (r["track"], r["level"])
-            if new >= r["cost"] and self.afford_alerted != key:
-                self.afford_alerted = key
-                self.chime("snow_afford", f"You can afford the next snowflake upgrade: {planner.NAMES[r['track']]} "
-                                            f"{r['level']}/{planner.CAPS[r['track']]} ({r['cost']:,} snowflakes)")
-        self.refresh_plan()
-
-    def detect_purchase(self, spent):
-        """Work out which upgrade(s) a snowflake drop paid for (a few flakes may have been
-        collected in between, so the drop can be slightly smaller than the cost)."""
-        lv = self.get_levels()
-        opts = []
-        for t in range(7):
-            c1 = planner.next_cost(lv, t)
-            if c1 is None:
-                continue
-            opts.append(((t,), c1))
-            for u in range(t, 7):                    # two purchases between readings
-                lv2 = list(lv); lv2[t] += 1
-                c2 = planner.next_cost(lv2, u)
-                if c2 is not None:
-                    opts.append(((t, u), c1 + c2))
-        tol = max(25, 0.15 * spent)            # flakes keep arriving between the two readings
-        hits = [o for o in opts if 0 <= o[1] - spent <= tol]
-        singles = [h for h in hits if len(h[0]) == 1]
-        pick = singles if singles else hits
-        if len(pick) == 1:
-            self.last_snow_purchase = time.time()
-            for t in pick[0][0]:
-                lv[t] += 1
-                self.lv_vars[t].set(str(lv[t]))
-                self.log(f"Looks like you bought {planner.NAMES[t]} {lv[t]}/{planner.CAPS[t]} - level updated "
-                         f"(fix it on the Upgrades tab if not).", "good")
-            self.levels_changed()
-        elif spent >= 10:
-            self.save_bar_evidence("snowflakes")
-            self.log(f"Snowflakes dropped by {spent:,}. If you bought snowflake upgrades, update the levels "
-                     f"on the Upgrades tab.", "warn")
-
-    # ---------------------------------------------------------- stats tab
-    def _build_stats(self, tab):
-        head = ttk.Frame(tab)
-        head.pack(fill="x")
-        self.stats_head = ttk.Label(head, text="Stats not read yet", style="Head.TLabel")
-        self.stats_head.pack(side="left")
-        self.stats_read_btn = ttk.Button(head, text="Read stats now", command=self.read_stats_now)
-        self.stats_read_btn.pack(side="right")
-        card = ttk.Frame(tab, style="Card.TFrame", padding=(10, 8))
-        card.pack(fill="x", pady=(8, 0))
-        self.stat_cells = {}
-        names = ["Max Health"] + stats.STATS
-        half = (len(names) + 1) // 2
-        for i, name in enumerate(names):
-            col, row = (0, i) if i < half else (3, i - half)
-            ttk.Label(card, text=name, style="Muted.TLabel", width=15).grid(row=row, column=col, sticky="w", padx=(0, 4))
-            v = ttk.Label(card, text="-", style="Card.TLabel", width=8, font=("Consolas", 10, "bold"))
-            v.grid(row=row, column=col + 1, sticky="w")
-            d = ttk.Label(card, text="", style="Muted.TLabel", width=12)
-            d.grid(row=row, column=col + 2, sticky="w", padx=(0, 18))
-            self.stat_cells[name] = (v, d)
-        ttk.Label(tab, text="Event pets", style="Head.TLabel").pack(anchor="w", pady=(14, 4))
-        pc = ttk.Frame(tab, style="Card.TFrame", padding=(10, 8))
-        pc.pack(fill="x")
-        self.pet_cells = []
-        for i, p in enumerate(pets.PETS):
-            ttk.Label(pc, text=p["name"], style="Card.TLabel", width=14).grid(row=i, column=0, sticky="w")
-            a = ttk.Label(pc, text="-", style="Card.TLabel", width=9, font=("Consolas", 10, "bold"))
-            a.grid(row=i, column=1, sticky="w")
-            b = ttk.Label(pc, text="", style="Muted.TLabel")
-            b.grid(row=i, column=2, sticky="w", padx=(8, 0))
-            self.pet_cells.append((a, b))
-        self.refresh_pets()
-        ttk.Label(tab, text="Your enemy debuffs (totals, for the enemy stats recorder)", style="Head.TLabel").pack(
-            anchor="w", pady=(14, 4))
-        dc = ttk.Frame(tab, style="Card.TFrame", padding=(10, 8))
-        dc.pack(fill="x")
-        cur = self.s.get("enemy_debuffs") or {}
-        self.v_deb = {}
-        for i, (d, unit) in enumerate(zip(enemy_stats.DEBUFFS, ["", "", "%", "x"])):
-            ttk.Label(dc, text=f"-Enemy {d}{' (' + unit + ')' if unit else ''}", style="Card.TLabel").grid(
-                row=0, column=2 * i, sticky="w", padx=(0, 4))
-            v = tk.StringVar(value=str(cur.get(d, "")))
-            ttk.Entry(dc, textvariable=v, width=6).grid(row=0, column=2 * i + 1, sticky="w", padx=(0, 14))
-            self.v_deb[d] = v
-        ttk.Button(dc, text="Save", command=self.debuffs_saved).grid(row=0, column=8, sticky="e")
-        self.deb_lbl = tk.Label(dc, text="", bg=CARD, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
-        self.deb_lbl.grid(row=1, column=0, columnspan=9, sticky="w", pady=(6, 0))
-        self.debuff_info()
-        ttk.Label(tab, text="Build history", style="Head.TLabel").pack(anchor="w", pady=(14, 4))
-        hf = ttk.Frame(tab, style="Card.TFrame")
-        hf.pack(fill="both", expand=True)
-        self.hist = tk.Text(hf, height=7, bg=CARD, fg=FG, relief="flat", font=("Consolas", 9), wrap="word",
-                            state="disabled", padx=8, pady=6)
-        self.hist.pack(fill="both", expand=True)
-        self.hist.tag_configure("muted", foreground=MUTED)
-        ttk.Label(tab, text=("Stats are read when the app starts and when you press Read stats now (the button "
-                             "turns red when your resources went down, so you've probably bought something). "
-                             "Snowflake upgrade levels have their own button, Read snowflake upgrades. "
-                             "Each new set of stats is a new build; pick a build on the Runs tab to see runs "
-                             "from that build onward."), foreground=MUTED, background=BG, font=("Segoe UI", 9),
-                  wraplength=700, justify="left").pack(anchor="w", pady=(6, 0))
-        self.refresh_stats()
-
-    def debuffs_saved(self):
-        vals = {}
-        for d, v in self.v_deb.items():
-            try:
-                vals[d] = float(v.get().strip() or 0)
-            except ValueError:
-                self.log(f"'{v.get()}' isn't a number (-Enemy {d}).", "warn")
-                return
-        self.s["enemy_debuffs"] = vals
-        self.s["enemy_paused"] = False
-        self.engine.said_no_debuffs = False
-        self.engine.debuff_checked_run = None
-        save_settings(self.s)
-        self.clear_warning("enemy_debuffs")
-        self.log("Enemy debuff totals saved: " + ", ".join(f"-{v:g} {d}" for d, v in vals.items())
-                 + ". Enemy stats recording is on.")
-        self.debuff_info()
-
-    def debuff_info(self):
-        if not hasattr(self, "deb_lbl"):
-            return
-        if self.s.get("enemy_debuffs") is None:
-            t = "Not entered yet - enemy stats aren't recorded until you do (enter 0 for none)."
-        elif self.s.get("enemy_paused"):
-            t = "Paused: a recorded Snow King's stats changed. Update these totals and press Save."
-        else:
-            t = ("The enemy panel shows stats after these debuffs; each recorded row keeps them and the base "
-                 "values (shown + debuff). Update them whenever you buy Weary Enemies, Armor Shred and the like.")
-        self.deb_lbl.configure(text=t)
-
-    def mark_change(self):
-        """Start a new build by hand for a change the stats panel doesn't show (a boon like
-        "-2 Enemy Armor, -1 Enemy Attack Damage"), so the Value tab compares before and after it."""
-        from tkinter import simpledialog
-        if not self.cur_build:
-            self.log("Read your stats once first, then mark changes.", "warn")
-            return
-        note = simpledialog.askstring(
-            "Mark a change", "What changed that the stats panel doesn't show?\n"
-            "(e.g. \"Frostbite Rune: -2 Enemy Armor, -1 Enemy Attack Damage\")", parent=self.root)
-        note = (note or "").strip().replace("\n", " ")
-        if not note:
-            return
-        vals = {k: self.cur_build.get(k, "") for k in BUILD_KEYS}
-        self.pending_mark = note                 # new_build picks it up for its log line
-        self.new_build(vals, self.cur_build.get("max_health", ""), "marked by hand")
-        bid = str(self.cur_build["build_id"])
-        self.marks[bid] = note
-        tracker._append(MARKS_CSV, ["build_id", "time", "note"],
-                        {"build_id": bid, "time": self.cur_build.get("time", ""), "note": note})
-
-    def mark_of(self, b):
-        return self.marks.get(str(b.get("build_id"))) if b else None
-
-    def read_stats_now(self):
-        """Only the stats panel (tap the health bar, read, close it). Snowflake upgrades have their own button."""
-        self.engine.stats_due = True
-        self.engine.stats_next_try = 0
-        self.log("Will read your stats in a moment.")
-
-    def read_snow_now(self):
-        """Only the Snowflakes tab's upgrade levels (switches to that tab, reads, switches back to Fight)."""
-        self.engine.snow_due = True
-        self.engine.snow_tries = 0
-        self.engine.snow_next_try = 0
-        self.log("Will read your snowflake upgrades in a moment.")
-
-    def read_refinery_now(self):
-        """Only the Refinery tab's upgrades (switches to that tab, reads, switches back to Fight)."""
-        self.engine.refinery_due = True
-        self.engine.refinery_tries = 0
-        self.engine.refinery_next_try = 0
-        self.log("Will read your refinery upgrades in a moment.")
-
-    REFINERY_CSV = os.path.join(tracker.DATA, "refinery.csv")
-    REFINERY_FIELDS = ["time", "run_id", "section", "upgrade", "level", "max_level", "effect", "build_id"]
-
-    def on_refinery(self, rows):
-        """A record only: written to data/refinery.csv and logged. Nothing else uses these levels."""
-        old = tracker.load(self.REFINERY_CSV) if os.path.exists(self.REFINERY_CSV) else []
-        last_t = old[-1]["time"] if old else None
-        before = {(r["section"], r["upgrade"]): r for r in old if r["time"] == last_t}
-        now = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}"
-        rid = str(self.tracker.run_id or "")
-        bid = str(self.cur_build["build_id"]) if self.cur_build else ""
-        changes = []
-        for r in rows:
-            k = (r["section"], r["name"])
-            o = before.get(k)
-            short = r["section"].replace(" Bar Upgrades", "").replace(" Upgrades", "")
-            if o is None:
-                if before:
-                    changes.append(f"new: {r['name']} ({short}) {r['level']}/{r['max']}")
-            elif str(o["level"]) != str(r["level"]) or str(o["max_level"]) != str(r["max"]):
-                changes.append(f"{r['name']} ({short}) {o['level']}/{o['max_level']} -> {r['level']}/{r['max']}")
-        for r in rows:
-            tracker._append(self.REFINERY_CSV, self.REFINERY_FIELDS,
-                            {"time": now, "run_id": rid, "section": r["section"], "upgrade": r["name"],
-                             "level": r["level"], "max_level": r["max"], "effect": r["effect"], "build_id": bid})
-        mult, deb = refinery.totals(rows)
-        tot = f"Max Health x{mult:.2f} ({(mult - 1) * 100:+.0f}%)"
-        if deb:
-            tot += "; enemy " + ", ".join(f"{k} {v:+g}" for k, v in deb.items())
-        if not before:
-            self.log(f"Refinery upgrades recorded ({len(rows)} rows) - first read. Totals from it: {tot}.")
-        elif not changes:
-            self.log(f"Refinery upgrades checked - unchanged. Totals: {tot}.")
-        else:
-            self.log("Refinery upgrades changed: " + "; ".join(changes) + f". Totals: {tot}.")
-
-    @staticmethod
-    def build_diff(old, new):
-        if not old:
-            return []
-        out = []
-        for k in ["max_health"] + BUILD_KEYS:
-            a, b = str(old.get(k, "")), str(new.get(k, ""))
-            if a and b and a != b:
-                out.append(f"{'Max Health' if k == 'max_health' else k} {a} -> {b}")
-        return out
-
-    def refresh_stats(self):
-        b = self.cur_build
-        prev = self.builds[-2] if len(self.builds) >= 2 else None
-        if b:
-            when = f" - read {self.stats_read_at:%H:%M}" if self.stats_read_at else f" - since {b['time'][5:16]}"
-            self.stats_head.configure(text=f"Current build: #{b['build_id']}{when}")
-        for name, (v, d) in self.stat_cells.items():
-            key = "max_health" if name == "Max Health" else name
-            val = b.get(key, "") if b else ""
-            v.configure(text=val or "-")
-            old = prev.get(key, "") if prev else ""
-            if val and old and val != old:
-                up = (stats.number(val) or 0) > (stats.number(old) or 0)
-                better = (not up) if key in stats.LOWER_IS_BETTER else up   # e.g. a shorter Spawn Time is better
-                d.configure(text=f"{'▲' if better else '▼'} was {old}", foreground=GOOD if better else WARN)
-            else:
-                d.configure(text="")
-        # The build history goes in with ONE insert call: hundreds of separate Tk calls each hand
-        # Python's lock to the worker and wait for it back, which took ~2.8 s and starved the
-        # worker (stars went untapped) every time a new build came in.
-        by_build = collections.defaultdict(list)
-        for r in self.runs_rows:
-            by_build[str(r.get("build_id", ""))].append(r)
-        parts = []
-        for i, bb in enumerate(reversed(self.builds)):
-            idx = len(self.builds) - 1 - i
-            ch = self.build_diff(self.builds[idx - 1] if idx > 0 else None, bb)
-            if self.mark_of(bb):
-                ch = [f"✎ {self.mark_of(bb)}"] + ch
-            runs = by_build.get(str(bb["build_id"]), [])
-            avg = f"{sum(int(r['end_wave']) for r in runs) / len(runs):.1f}" if runs else "-"
-            if ch:
-                line = "    " + "; ".join(ch)
-            elif idx == 0:
-                line = "    first build recorded"
-            else:
-                line = "    (no stat changes)"
-            parts += [f"#{bb['build_id']}  {bb['time'][5:16]}  ", (),
-                      f"{len(runs)} runs, avg end wave {avg}\n", ("muted",), line + "\n", ()]
-        self.hist.configure(state="normal")
-        self.hist.delete("1.0", "end")
-        if parts:
-            self.hist.insert("end", *parts)
-        self.hist.configure(state="disabled")
-
-    def new_build(self, values, max_hp, reason):
-        if self.pet_levels:
-            values = dict(values)
-            values.update({k: lv for k, lv in zip(PET_KEYS, self.pet_levels)})
-        row = tracker.add_build(values, max_hp, BUILD_KEYS)
-        prev = self.cur_build
-        self.builds.append(row)
-        self.cur_build = row
-        self.tracker.build_id = row["build_id"]
-        ch = self.build_diff(prev, row)
-        note = getattr(self, "pending_mark", None)
-        self.pending_mark = None
-        if note:
-            self.marks[str(row["build_id"])] = note
-            ch = [f"✎ {note}"] + ch
-        self.log(f"New build #{row['build_id']} ({reason})" + (": " + "; ".join(ch) if ch else "."), "good")
-        self.redraw_runs()
-        self.refresh_stats()
-
-    def on_pets_panel(self, levels):
-        """Pet levels from the Event Buddies panels (two matching reads): trusted as they are, so a
-        level that was misread before (e.g. from the old on-field labels) is corrected, even downward."""
-        cur = self.pet_levels
-        if cur is not None and list(levels) == list(cur):
-            return
-        if cur is None or any(new < old for new, old in zip(levels, cur)):
-            if cur is not None:
-                self.log("Pet levels corrected from the Event Buddies panels: " + ", ".join(
-                    f"{p['name']} Lv {old} -> {new}" for p, old, new in zip(pets.PETS, cur, levels) if new != old), "warn")
-            self.pet_pending = (levels, 99)
-            self.pet_levels = None                   # take the "first reading" path: no level-up chime
-            self.on_pets(levels)
-            return
-        self.pet_pending = (levels, 99)              # genuine level ups: the usual chime, warning and new build
-        self.on_pets(levels)
-
-    def on_pets(self, levels):
-        reading, n = self.pet_pending
-        n = n + 1 if reading == levels else 1
-        self.pet_pending = (levels, n)
-        cur = self.pet_levels
-        if cur is None:
-            if n >= 3:
-                self.pet_levels = levels
-                self.s["pet_levels"] = levels; save_settings(self.s)
-                self.log("Pets: " + ", ".join(f"{p['name']} Lv {lv} ({pets.bonus_text(p, lv)})"
-                                              for p, lv in zip(pets.PETS, levels)))
-                self.refresh_pets()
-                # builds made before pets were tracked don't know their levels: stamp them on now
-                if self.cur_build and [str(self.cur_build.get(k, "")) for k in PET_KEYS] != [str(x) for x in levels]:
-                    vals = {k: self.cur_build.get(k, "") for k in stats.STATS}
-                    self.new_build(vals, self.cur_build.get("max_health", ""), "pet levels recorded")
-            return
-        if levels == cur:
-            return
-        if any(new < old for new, old in zip(levels, cur)):
-            return                                   # pets don't lose levels: a misread
-        jump = max(new - old for new, old in zip(levels, cur))
-        if n < (3 if jump == 1 else 6):              # bigger jumps (app was closed) need more proof
-            return
-        self.pet_levels = levels
-        self.s["pet_levels"] = levels; save_settings(self.s)
-        ups = [f"{p['name']} levelled up to Lv {new} ({p['bonus']} "
-               f"{pets.bonus_text(p, old).split()[0]} -> {pets.bonus_text(p, new).split()[0]})"
-               for p, old, new in zip(pets.PETS, cur, levels) if new > old]
-        self.chime("pet", "; ".join(ups))
-        if any(p["name"] == "Jingle Bug" and new > old for p, old, new in zip(pets.PETS, cur, levels)):
-            self.warn("pet", "A pet levelled up, so your Coin Bonus has probably changed - consider refreshing your stats.")
-        self.refresh_pets()
-        if self.cur_build:
-            vals = {k: self.cur_build.get(k, "") for k in stats.STATS}
-            self.new_build(vals, self.cur_build.get("max_health", ""), "pet level up")
-
-    def refresh_pets(self):
-        if not hasattr(self, "pet_cells"):
-            return
-        for i, p in enumerate(pets.PETS):
-            lv_lbl, bonus_lbl = self.pet_cells[i]
-            if self.pet_levels:
-                lv = self.pet_levels[i]
-                lv_lbl.configure(text=f"Lv {lv}/{p['max']}")
-                bonus_lbl.configure(text=f"{pets.bonus_text(p, lv)}   (next level: +{p['per_level']:g}%)")
-            else:
-                lv_lbl.configure(text="-"); bonus_lbl.configure(text="not read yet")
-
-    def on_stats(self, values, nreads, t, missing=None):
-        self.stats_read_at = datetime.datetime.fromtimestamp(t)
-        self.clear_warning("stats", "max_health", "pet", "stats_failed")
-        cur = self.cur_build or {}
-        merged = {k: cur.get(k, "") for k in stats.STATS if cur.get(k)}
-        # Upgrades are permanent, so a stat can only move in its "better" direction.
-        # A reading that moved the other way must be a misread: keep the last good value.
-        for k, v in values.items():
-            old, new = stats.number(cur.get(k)), stats.number(v)
-            if old is not None and new is not None and new != old:
-                worse = new > old if k in stats.LOWER_IS_BETTER else new < old
-                if worse:
-                    self.log(f"Ignored a {k} reading of {v} (was {cur.get(k)}; upgrades can't lower it).", "warn")
-                    continue
-            merged[k] = v                        # rows hidden this time keep their last known value
-        max_hp = getattr(self, "max_confirmed", None) or cur.get("max_health", "")
-        if max_hp and str(cur.get("max_health", "")).isdigit() and int(max_hp) < int(cur["max_health"]):
-            max_hp = cur["max_health"]           # max health never goes down
-        changed = (not self.cur_build
-                   or any(str(merged.get(k, "")) != str(cur.get(k, "")) for k in stats.STATS)
-                   or str(max_hp) != str(cur.get("max_health", "")))
-        if changed:
-            self.new_build(merged, max_hp, f"read {len(values)} of {len(stats.STATS)} stats")
-        else:
-            self.log(f"Stats checked ({len(values)} of {len(stats.STATS)} read) - no changes.")
-            self.refresh_stats()
-        if missing:                              # which rows weren't read, and why (they keep their last value)
-            self.log("Not read this time (kept the last value): " +
-                     "; ".join(f"{k} - {why}" for k, why in missing.items()), "warn")
-
-    # ---------------------------------------------------------- resource rows
-    def name_of(self, key):
-        return self.s["names"].get(key) or DEFAULT_NAMES.get(key, key)
-
-    def icon_of(self, key):
-        if key not in self.icons and key in self.engine.T.icons:
-            bgr = rb.icon_image(key, self.engine.T)
-            im = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)).resize((20, 20), Image.NEAREST)
-            self.icons[key] = ImageTk.PhotoImage(im)
-        return self.icons.get(key)
-
-    def ensure_rows(self, keys):
-        if keys == self.order:
-            return
-        self.order = list(keys)
-        self.res_hint.grid_forget()
-        for w in self.rows.values():
-            for x in w.values():
-                if isinstance(x, tk.Widget):
-                    x.destroy()
-        self.rows = {}
-        for i, key in enumerate(self.order, start=1):
-            w = {}
-            z = i % 2                                  # alternate the row fill
-            last = i == len(self.order)
-            gap = (0, 0) if last else (0, 1)           # the 1 px gap is the row line
-            w["bg"] = ttk.Frame(self.res, style=f"Row{z}.TFrame")
-            w["bg"].grid(row=i, column=0, columnspan=7, sticky="nsew", pady=gap)
-            w["icon"] = ttk.Label(self.res, image=self.icon_of(key), style=f"Row{z}.TLabel")
-            w["name"] = ttk.Label(self.res, text=self.name_of(key), style=f"Row{z}.TLabel", width=14)
-            w["name"].bind("<Button-3>", lambda e, k=key: self.rename(k))
-            w["count"] = ttk.Label(self.res, text="–", style=f"Row{z}.TLabel", width=9, font=("Consolas", 10, "bold"))
-            w["gain"] = ttk.Label(self.res, text="", style=f"Row{z}.TLabel", width=11, font=("Consolas", 10))
-            w["rate"] = ttk.Label(self.res, text="", style=f"Row{z}.TLabel", width=9, font=("Consolas", 10))
-            var = tk.StringVar(value=str(self.s["milestones"].get(key, "")))
-            ent = ttk.Entry(self.res, textvariable=var, width=10)
-            ent.bind("<FocusOut>", lambda e, k=key, v=var: self.set_milestone(k, v))
-            ent.bind("<Return>", lambda e, k=key, v=var: self.set_milestone(k, v))
-            w["ms"], w["var"] = ent, var
-            w["eta"] = ttk.Label(self.res, text="", style=f"Row{z}m.TLabel", width=18)
-            for c, n in enumerate(["icon", "name", "count", "gain", "rate", "ms", "eta"]):
-                w[n].grid(row=i, column=c, sticky="w", padx=4, pady=(2, 2 + gap[1]) if n != "ms" else (1, 1 + gap[1]))
-            self.rows[key] = w
-
-    def rename(self, key):
-        n = simpledialog.askstring("Rename resource", "Name:", initialvalue=self.name_of(key), parent=self.root)
-        if n:
-            self.s["names"][key] = n.strip()
-            save_settings(self.s)
-            if key in self.rows:
-                self.rows[key]["name"].configure(text=n.strip())
-
-    def set_milestone(self, key, var):
-        txt = var.get().replace(",", "").strip()
-        if not txt:
-            self.s["milestones"].pop(key, None); self.reached.discard(key)
-        elif txt.isdigit():
-            self.s["milestones"][key] = int(txt)
-            self.reached.discard(key)
-            if self.values.get(key, -1) >= int(txt):
-                self.reached.add(key)       # already past it: don't chime for that
-        else:
-            var.set(str(self.s["milestones"].get(key, "")))
-            return
-        save_settings(self.s)
-        self.refresh_row(key)
-
-    def is_bar(self, key):
-        return self.name_of(key).strip().lower().endswith("bar")
-
-    def rate(self, key):
-        h = self.history[key]
-        if len(h) < 2 or h[-1][0] - h[0][0] < 60:
-            return None
-        gained = sum(max(0, b[1] - a[1]) for a, b in zip(h, list(h)[1:]))   # ignore spending
-        return gained / ((h[-1][0] - h[0][0]) / 3600)
-
-    def refresh_row(self, key):
-        w = self.rows.get(key)
-        if not w:
-            return
-        v = self.values.get(key)
-        w["count"].configure(text=f"{v:,}" if v is not None else "–")
-        g = self.session_gain.get(key, 0)
-        w["gain"].configure(text=f"+{g:,}" if g else "")
-        rt = None if self.is_bar(key) else self.rate(key)     # bars only craft in the Refinery
-        w["rate"].configure(text=(f"{rt:,.0f}" if rt and rt >= 10 else f"{rt:.1f}") if rt else "")
-        ms = self.s["milestones"].get(key)
-        if ms is None:
-            w["eta"].configure(text="", foreground=MUTED)
-        elif key in self.reached or (v is not None and v >= ms):
-            w["eta"].configure(text="✔ reached", foreground=GOOD)
-        elif v is not None and rt:
-            mins = (ms - v) / rt * 60
-            w["eta"].configure(text=f"{ms - v:,} to go · ~{self.fmt_mins(mins)}", foreground=MUTED)
-        elif v is not None:
-            w["eta"].configure(text=f"{ms - v:,} to go", foreground=MUTED)
-
-    @staticmethod
-    def fmt_mins(m):
-        return f"{m:.0f} min" if m < 90 else f"{m / 60:.1f} h"
-
-    RES_LOG_EVERY = 30            # seconds between rows of data/resources.csv
-    RES_KEYS = list(DEFAULT_NAMES)
-
     def on_gems(self, g, t, wrong_save=False):
         """Gem count (the game's top bar), about once a minute: in the log and data/gems.csv
         (not while the game looks like it's on a different save - see savecheck.py)."""
@@ -4682,60 +2299,6 @@ class App:
         self.log(f"Gems: {g:,}{ch}")
         if "--no-lock" not in sys.argv and not wrong_save:
             tracker._append(GEMS_CSV, ["time", "gems"], {"time": tracker._ts(t), "gems": g})
-
-    def log_resources(self, vals, t):
-        """Every 30 s: your resource totals (coins first) with the run, wave and best wave, in
-        data/resources.csv - so coins per hour can be measured against how far your runs get.
-        Totals drop when you spend, so income = the sum of the increases between rows."""
-        if t - getattr(self, "_res_logged", 0) < self.RES_LOG_EVERY:
-            return
-        self._res_logged = t
-        tr = self.tracker
-        keys = self.RES_KEYS + sorted(k for k in vals if k not in self.RES_KEYS)
-        row = {"time": tracker._ts(t), "run_id": tr.run_id if tr.wave is not None else "",
-               "wave": tr.wave if tr.wave is not None and not tr.dead else "",
-               "best_wave": tr.best or "", "build_id": tr.build_id}
-        row.update({k: vals.get(k, "") for k in keys})
-        tracker._append(RESOURCES_CSV, ["time", "run_id", "wave", "best_wave", "build_id"] + keys, row)
-
-    def on_resources(self, vals, t):
-        self.log_resources(vals, t)
-        self.ensure_rows(list(vals))
-        snow_old = self.values.get("snowflakes")
-        self.snow_upgrade_bought = False
-        for key, v in vals.items():
-            old = self.values.get(key)
-            if old is not None and v > old:
-                self.session_gain[key] += v - old
-            # a drop means you probably spent it. Wait for two more readings to rule out a misread.
-            if key in self.drop_watch:
-                before, n, low = self.drop_watch[key]
-                low = min(low, v)
-                if v >= before:
-                    del self.drop_watch[key]               # came straight back: it was a misread
-                elif n + 1 >= 2:
-                    del self.drop_watch[key]
-                    self.resource_dropped(key, before - low)
-                else:
-                    self.drop_watch[key] = (before, n + 1, low)
-            elif old is not None and v < old:
-                self.drop_watch[key] = (old, 0, v)
-            self.values[key] = v
-            h = self.history[key]
-            h.append((t, v))
-            while h and t - h[0][0] > 600:          # rate over the last 10 minutes
-                h.popleft()
-            ms = self.s["milestones"].get(key)
-            if ms is not None and v >= ms and key not in self.reached:
-                self.reached.add(key)
-                if old is not None and old < ms:
-                    self.chime("milestone", f"Milestone: {self.name_of(key)} reached {v:,} (goal {ms:,})")
-                    self.notify("milestones", f"{self.name_of(key)}: {v:,}", f"Reached your milestone of {ms:,}.")
-            elif ms is not None and v < ms:
-                self.reached.discard(key)            # spent below it again: re-arm
-            self.refresh_row(key)
-        if "snowflakes" in vals and hasattr(self, "lv_vars"):
-            self.snowflakes_update(snow_old, vals["snowflakes"])
 
     # ---------------------------------------------------------- chimes + warnings
     def chime_sound(self, key):
@@ -4763,20 +2326,10 @@ class App:
         self.warnings[kind] = text
         self.refresh_notice()
 
-    def clear_warning(self, *kinds):
-        changed = False
-        for k in kinds:
-            changed |= self.warnings.pop(k, None) is not None
-        if "stats" in kinds:
-            self.drops.clear()
-        if changed:
-            self.refresh_notice()
-
     def dismiss_warnings(self):
         if self.warnings:
             self.log("Warnings dismissed.")
         self.warnings.clear()
-        self.drops.clear()
         self.refresh_notice()
 
     def refresh_notice(self):
@@ -4789,48 +2342,6 @@ class App:
             self.notice.configure(bg=CARD)
             self.notice_lbl.configure(text="No warnings", bg=CARD, fg=MUTED)
             self.dismiss_btn.state(["disabled"])
-        stale = "stats" in self.warnings or "max_health" in self.warnings or "pet" in self.warnings
-        self.read_btn.configure(style="Alert.TButton" if stale else "TButton")
-        if hasattr(self, "stats_read_btn"):
-            self.stats_read_btn.configure(style="Alert.TButton" if stale else "TButton")
-
-    BAR_MIN_DROP = 50                # event bars: smaller drops aren't worth a comment
-    COIN_MIN_SPEND = 1000            # no coin upgrade left costs less; smaller "drops" are misreads (often ~560)
-
-    def spendable(self, key):
-        """Only coins and bars buy stat upgrades for now. Other resources go down when an upgrade
-        starts refining them, and snowflakes are going into snowflake upgrades (spawn/value), which
-        don't change your stats - so none of those ask for a stats read."""
-        return key == "gems" or self.is_bar(key)
-
-    def save_bar_evidence(self, key):
-        """A drop was reported: keep the last ~10 s of resource-bar images (hits/bardrop_*.png, the
-        values read in the file name) so a misread can be found and fixed."""
-        if TESTING:
-            return
-        ring = list(self.engine.bar_ring)
-        stamp = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
-
-        def save():
-            os.makedirs(HITS, exist_ok=True)
-            for i, (t, vals, im) in enumerate(ring):
-                cv2.imwrite(os.path.join(HITS, f"bardrop_{stamp}_{key}_{i:02d}_{vals.get(key)}.png"), im)
-        threading.Thread(target=save, daemon=True).start()
-
-    def resource_dropped(self, key, amount):
-        if not self.spendable(key):
-            return
-        if key == "gems" and amount < self.COIN_MIN_SPEND:
-            return
-        if self.is_bar(key) and amount < self.BAR_MIN_DROP:
-            return
-        self.drops[key] = self.drops.get(key, 0) + amount
-        self.log(f"⚠ {self.name_of(key)} went down by {amount:,} - you probably spent some.", "warn")
-        self.save_bar_evidence(key)
-        parts = [f"{self.name_of(k)} -{v:,}" for k, v in self.drops.items()]
-        self.warn("stats", "Resources went down (" + ", ".join(parts) + "). If you bought an upgrade, "
-                  "consider refreshing your stats.", log=False)
-
     # ---------------------------------------------------------- controls
     def toggle_running(self):
         self.engine.set_running(not self.engine.running)
@@ -4877,9 +2388,6 @@ class App:
         self.s["lootbug_on"] = self.v_bug.get()
         self.s["lootbug_buy"] = self.v_bugbuy.get()
         self.s["freebie_on"] = self.v_free.get()
-        self.s["enemy_stats_on"] = self.v_enemy.get()
-        self.s["enemy_deep_on"] = self.v_deep.get()
-        self.s["enemy_deep_images_only"] = self.v_deep_img.get()
         self.s["keep_game_open"] = self.v_keep.get()
         was = self.s.get("barrage_on", False)
         self.s["barrage_on"] = self.v_barr.get()
@@ -4968,15 +2476,6 @@ class App:
                     self.handle_event(ev)
                 except Exception as e:
                     self.report_error(f"handling {ev[0]}", e)
-            while True:
-                try:
-                    item = self.plan_q.get_nowait()
-                except queue.Empty:
-                    break
-                try:
-                    self.on_plan(*item)
-                except Exception as e:
-                    self.report_error("updating the upgrade plan", e)
         finally:
             self.root.after(150, self.poll)
 
@@ -4999,24 +2498,8 @@ class App:
             self.log(ev[1])
         elif kind == "running":
             self.update_running(ev[1])
-        elif kind == "pets":
-            self.on_pets(ev[1])
-        elif kind == "snowlevels":
-            self.on_snowlevels(ev[1])
-        elif kind == "seasonal":
-            self.on_seasonal(ev[1])
-        elif kind == "stats":
-            self.on_stats(ev[1], ev[2], ev[3], ev[4] if len(ev) > 4 else None)
-        elif kind == "hud":
-            self.on_hud(ev[1], ev[2], ev[3], ev[4] if len(ev) > 4 else None)
-        elif kind == "hud_n":
-            self.on_hud_n(ev[1], ev[2], ev[3], ev[4])
-        elif kind == "resources":
-            self.on_resources(ev[1], ev[2])
         elif kind == "gems":
             self.on_gems(ev[1], ev[2], ev[3] if len(ev) > 3 else False)
-        elif kind == "new_icon":
-            self.order = []                 # force a rebuild with the new icon
         elif kind == "rainbow":
             self.chime("floors", "Rainbow floor spotted!")
             self.notify("floors", "Rainbow floor spotted!", "A rainbow-type floor is showing in the mine.")
@@ -5034,33 +2517,6 @@ class App:
             want = dict(TOGGLE_MODES).get(self.s.get("toggle_mode"))
             self.chime("toggle", f"Drone toggle is on '{ev[1]}', you wanted '{want}'")
             self.warn("toggle", f"Drone toggle is on '{ev[1]}' - you wanted '{want}'.", log=False)
-        elif kind == "enemy_debuff_changed":
-            save_settings(self.s)
-            self.warn("enemy_debuffs", "A recorded Snow King's stats changed (" + ev[1] + "), so your enemy debuffs "
-                      "have probably changed. Enemy stats recording is paused: update the debuff totals on the "
-                      "Stats tab and press Save.")
-            self.debuff_info()
-        elif kind == "enemy_stats":
-            r = ev[1]
-            self.log(f"Enemy stats recorded: {r['enemy']} on wave {r['wave']} ({r['mode']}) - "
-                     f"{r['Max Health']} health, {r['Attack Damage']} attack, {r['Armor']} armor, "
-                     f"{r['Crit Chance']} crit x{r['Crit Damage'].rstrip('x')}, {r['Attack Time']}.")
-        elif kind == "snow_read":
-            if ev[1] < 7:
-                self.log(f"Read {ev[1]} of 7 snowflake upgrade levels (the others were unclear and were left as they were).")
-        elif kind == "pets_panel":
-            self.on_pets_panel(ev[1])
-        elif kind == "refinery":
-            self.on_refinery(ev[1])
-        elif kind == "refinery_failed":
-            self.log("Couldn't read the Refinery tab after 3 tries - press Read refinery upgrades to try again.", "warn")
-        elif kind == "snow_failed":
-            self.log("Couldn't read the Snowflakes tab after 3 tries - press Read snowflake upgrades to try again.", "warn")
-        elif kind == "stats_failed":
-            self.warn("stats_failed", "Couldn't read your stats after 3 tries. Make sure the event's Fight view "
-                                      "is showing, then press Read stats now.")
-            self.notify("needs_you", "Obelisk Helper needs you", "Couldn't read your stats - show the event's "
-                                                                 "Fight view and press Read stats now.")
         elif kind == "needs_you":
             self.warn("needs_you", ev[1])
             self.notify("needs_you", "Obelisk Helper needs you", ev[1])
@@ -5203,8 +2659,7 @@ def main():
         return
     # Block the old standalone scripts while the app runs (they'd fight over the game)
     others = []
-    for name, label in [("Local\\IdleObeliskEventCollector", "Event Collector"),
-                        ("Local\\RainbowPingIdleObeliskMiner", "Rainbow Ping")]:
+    for name, label in [("Local\\RainbowPingIdleObeliskMiner", "Rainbow Ping")]:
         h = k32.CreateMutexW(None, False, name)
         if k32.GetLastError() == 183:
             others.append(label)

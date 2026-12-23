@@ -1,5 +1,4 @@
-"""Finds the buttons the helper uses for its chores outside the event's Fight view:
-the base game's Event and Store buttons, the Store's Freebie Pack row and its Claim button,
+"""Finds the buttons the helper uses for its chores: the Store button, the Store's Freebie Pack row and its Claim button,
 lootbugs in the mine and the lootbug popup's close (X) button.
 
 Everything is found by picture (templates/nav/*.png, cut from a capture at layout scale
@@ -15,7 +14,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TDIR = os.path.join(HERE, "templates", "nav")
 TPL_S = 1.4698                         # layout scale the templates were cut at
 
-EVENT_AREA = (785, 690, 870, 810)      # base game's "Event" button (its label is matched)
 STORE_AREA = (1555, 985, 1655, 1055)   # Store button, bottom right (matched on the shop artwork
                                        # only: a mask leaves out the red/green fill, which rises as freebies bank)
 STORE_FILL = (1558, 1000, 1650, 1065)   # the Store button, whose green fill shows freebies banked
@@ -40,7 +38,7 @@ def tpl(name, s):
 
 
 def _variants(name):
-    """'event_lbl' plus any 'event_lbl~home'-style variants: the same button as drawn on another
+    """'store_btn' plus any 'store_btn~home'-style variants: the same button as drawn on another
     screen (the game's pixels land a fraction of a pixel differently on different monitors)."""
     out = [name]
     if os.path.isdir(TDIR):
@@ -138,12 +136,6 @@ def _centre(img, L, name, area, thresh):
         return None
     t = tpl(last_variant or name, L.s)      # centre of the variant that matched (they differ in size)
     return loc[0] + t.shape[1] // 2, loc[1] + t.shape[0] // 2
-
-
-def event_button(img, L):
-    """Centre of the base game's Event button (tap point: the icon above its label), or None."""
-    c = _centre(img, L, "event_lbl", EVENT_AREA, 0.85)
-    return (c[0], c[1] - int(round(38 * L.s))) if c else None
 
 
 SHORTCUT_AREA = (900, 985, 1090, 1065)  # the three menu shortcut buttons, bottom middle
@@ -338,7 +330,7 @@ def lootbug_offers_to_buy(img, L):
 # ---------------------------------------------------------------- stargazing (star farming)
 # Cut Dec 15 from live captures at TPL_S. The Stargazing menu has no mauve top bar, so the canvas
 # can't be found there: callers keep the Layout from before they opened the menu.
-MENU_X_AREA = (1290, 985, 1380, 1060)      # the red X button below the event panel (opens the main menu)
+MENU_X_AREA = (1290, 985, 1380, 1060)      # the red X under an open menu (closes it: the main menu shows)
 MAIN_MENU_AREA = (900, 100, 1700, 1060)    # the main menu's buttons (Stargazing among them)
 STAR_TAB_AREA = (1060, 910, 1170, 1000)    # Stargazing's "Stars" page tab (bright, or dimmed when open)
 STAR_CARDS_AREA = (980, 150, 1520, 960)    # where the star cards scroll

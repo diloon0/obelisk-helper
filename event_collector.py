@@ -28,7 +28,6 @@ WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON = 0x200, 0x201, 0x202, 1
 DRY = "--dry-run" in sys.argv
 
 
-
 # ---------------------------------------------------------------- window / capture
 class BIH(ctypes.Structure):
     _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG), ("biPlanes", wt.WORD),
@@ -196,13 +195,6 @@ class Layout:
 # ---------------------------------------------------------------- detection
 
 
-
-
-
-
-
-
-
 # ---------------------------------------------------------------- input
 class Pointer:
     """Sends touch-like mouse messages straight to the game's CROSVM window."""
@@ -242,7 +234,6 @@ class Pointer:
         self.press(x, y)
         time.sleep(hold)
         self.release()
-
 
 
 CLICK_PAUSE = 5.0         # seconds to back off after you click (or hold a button) on the game
