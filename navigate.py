@@ -134,7 +134,7 @@ class Nav:
         return self.tap(screen, ns, "open " + screen)
 
     # ------------------------------------------------------------ errands
-    def read(self, fn, boxes, tries=4, quiet=False):
+    def read(self, fn, boxes, tries=4):
         """fn(img, L) on the live screen, looking only at `boxes` (reference px), until two looks in a row
         agree on something other than None. -> that answer, or None (unreadable: never a guess)."""
         px = [self.L.box(b) for b in boxes]
@@ -144,8 +144,7 @@ class Nav:
             if v is not None and v == last:
                 return v
             last = v
-        if not quiet:
-            steps.picture(self.top, "unreadable")
+        steps.picture(self.top, "unreadable")
         return None
 
     TABS = {"bag": ("res_bag", "resources"), "w1": ("res_w1", "resources_w1"), "w2": ("res_w2", "resources_w2"),
@@ -362,13 +361,6 @@ class Nav:
                 if not self.tap(f"world{world}", "floors_w1" if world == 1 else "floors", "floor list page"):
                     return None
         return 0
-
-    def on_mine(self, floor, item):
-        """How much of an ore or vein of this floor there is, from the mine's own counters (nothing opened); or None."""
-        row = readers.mine_row(floor, item)
-        if row is None or self.where(0.1) != "home":
-            return None
-        return self.read(lambda im, L: readers.mine_count(im, L, row), [readers.MINE_ROWS[row]], quiet=True)
 
     def top_bar(self, name):
         """'level' or 'gold', read from the mining screen with nothing opened."""

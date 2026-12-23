@@ -25,7 +25,7 @@ class Pretend:
         self.stars = {"Gemini": 60}
         self.c = {"number": 635, "points": 336, "have": 0.0, "need": 60000.0, "floor": 30}
         self.blind, self.broken, self.takeover, self.menu = set(), set(), 0, False
-        self.drones, self.strip, self.opened = "off", {}, 0
+        self.drones = "off"
         self.travels = self.bomb_sets = self.ticks = self.uses = 0
 
     def pass_time(self, s):
@@ -56,12 +56,7 @@ class Pretend:
     def resource(self, tab, name, kind="ore"):
         want = "bag" if name in readers.VEINS else "star" if name in readers.STARS else "w1" if name in readers.ORES[1] else "w2"
         assert tab == want, (tab, name)
-        self.opened += 1
         return None if not self.use("resources") or name in self.blind else float(int(self.v[name]))
-
-    def on_mine(self, floor, item):                      # opens nothing, so it isn't one of the `uses`
-        assert floor == self.fl
-        return None if readers.mine_row(floor, item) is None or "mine" in self.blind else self.strip.get(item, float(int(self.v[item])))
 
     def contract(self):
         if not self.use("contracts") or "contracts" in self.blind:
@@ -311,7 +306,7 @@ def checks_arent_too_often():
     g = Pretend()
     f = farm([T("ore", 100e6, "Lapis", 43)])
     run(f, g, 3600); n = g.uses
-    assert n < 60, n
+    assert n < 90, n                                     # once a minute, plus the setup checks
 
 
 @test
@@ -384,23 +379,11 @@ def same_contract_number_means_stay():
 
 
 @test
-def small_vein_goal_is_noticed_at_once():
+def small_vein_goal_is_noticed_soon():
     g = Pretend(); g.fl = 54; g.rate["Beach Veins"] = 0; g.needs_floor.pop("Beach Veins")      # Dec 23: 5 more took 15 min
     f = farm([T("vein", 5, "Beach Veins", None, "auto", "veinmorpher", "more"), T("gold", 9e12)])
-    run(f, g, 200); assert f.at == 0 and g.opened <= 3, g.opened
-    g.v["Beach Veins"] += 300; run(f, g, 12); assert f.at == 1
-    g = Pretend(); g.fl = 54; g.rate["Beach Veins"] = 0; g.needs_floor.pop("Beach Veins"); g.blind.add("mine")
-    f = farm([T("vein", 5, "Beach Veins", None, count="more"), T("gold", 9e12)])     # counters hidden: Resources, often enough
-    run(f, g, 200); g.v["Beach Veins"] += 300; run(f, g, 60); assert f.at == 1
-
-
-@test
-def a_wrong_counter_never_finishes_a_task():
-    g = Pretend(); g.fl = 54; g.rate["Beach Veins"] = 0; g.needs_floor.pop("Beach Veins"); g.strip["Beach Veins"] = 9e9
-    f = farm([T("vein", 5, "Beach Veins", None, count="more"), T("gold", 9e12)])
-    run(f, g, 600); assert f.at == 0 and g.opened < 25, g.opened
-    g.strip["Beach Veins"] = 3.0; run(f, g, 300); assert f.at == 0
-    g.v["Beach Veins"] += 5; run(f, g, 130); assert f.at == 1
+    run(f, g, 600); assert f.at == 0
+    g.v["Beach Veins"] += 300; run(f, g, 65); assert f.at == 1
 
 
 @test

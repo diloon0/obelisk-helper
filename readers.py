@@ -60,10 +60,7 @@ def atlas():
 def cells(img, L, box):
     """The characters in a field, left to right, each as H x W grey values (0-255)."""
     x0, y0, x1, y1 = L.box(box)
-    return _cells(img[max(0, y0):y1, max(0, x0):x1], L)
-
-
-def _cells(r, L):
+    r = img[max(0, y0):y1, max(0, x0):x1]
     if r.size == 0:
         return []
     v = r.min(-1).astype(np.float32)                   # white text: every channel is high
@@ -127,12 +124,8 @@ def character(c):
 
 def text(img, L, box):
     """The field's characters as a string, or None if any of them is unclear."""
-    return _text(cells(img, L, box))
-
-
-def _text(cs):
     s = ""
-    for c in cs:
+    for c in cells(img, L, box):
         ch, sure = character(c)
         if sure < CLEAR:
             return None
@@ -146,27 +139,6 @@ def number(s):
     if not m:
         return None
     return int(m[3]) if m[3] else round(float(m[1]) * UNITS[m[2]])
-
-
-MINE_ROWS = [_box(642, y - 9.5, 710, y + 9.5) for y in (118.2, 143.4, 168.6)]      # the mine's own counters, top right
-
-
-def mine_row(floor, item):
-    """Which of the mine's counters shows `item` on this floor: its two ores in order, then its vein. None = none."""
-    if floor not in FLOORS.get(item, ()):
-        return None
-    if item.endswith("Veins"):
-        return 2
-    return [o for o in ORES[1] + ORES[2] if floor in FLOORS[o]].index(item)
-
-
-def mine_count(img, L, row):
-    """A counter at the mine's top right, or None (a row goes away when nothing of it was mined for a while).
-    Only the white number: the rate before it is green, and the mine behind it colourful."""
-    x0, y0, x1, y1 = L.box(MINE_ROWS[row])
-    r = img[y0:y1, x0:x1].copy()
-    r[(r.max(-1).astype(np.int16) - r.min(-1)) > 45] = (82, 81, 107)               # the counter's own background
-    return number((_text(_cells(r, L)) or "").lstrip("."))
 
 
 def field(img, L, name):
