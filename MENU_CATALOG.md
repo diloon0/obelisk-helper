@@ -19,11 +19,12 @@ Pictures of every screen below: `hits/menu_catalog_20261223/` (kept on this comp
 | Gold (98.46b) | Coin counter, top middle |
 | Gems (5,777) | Under the gold (already read by the helper) |
 | The current floor's two ores and its vein: total and rate per minute | Top right of the mine; the vein line comes and goes |
-| Autobomb | Above the bomb menu: chosen bomb, charge bar, green "Stop" while it's on |
+| Autobomb | Above the bomb menu: chosen bomb, charge bar, green "Stop" while it's on. Small pause button beside it: green = Cherry Bomb charges are saved, not spent on autobombing |
 
 ## Floor Select (up/down-arrows button on the mine's right edge)
 
 - World 1 and World 2 tabs (3 and 4 are blank). The **current floor's button is green**.
+- Tapping a floor travels there, and the list closes by itself.
 - Looking at the other world does not move the mine; only a floor number does.
 - Shows the symbol of each star beside the floor where it is right now.
 - Each row is two floors that share two ores.
