@@ -67,6 +67,13 @@ for p, want in (("contracts@parsec1", (640, 401, 17, (138700000, 283300000), Tru
     im = cv2.imread(os.path.join(PICS, p + ".png"))      # as taken over Parsec; never learned from
     L = ec.Layout(ec._find_mauve(im))
     check(p, (*(readers.field(im, L, k) for k in ("contract", "points", "contract_floor")), readers.progress(im, L), readers.auto_complete(im, L)), want)
+for p, want in (("home@beach", [123100000, 122900000, 25241]), ("home@space", [73800000, 17630000, 42421]), ("home", [176500000, 136700000, 106944]),
+                ("home@2", [194500000, 154000000, 122267]), ("home@3", [166400000, 127200000, 99226]), ("home@auto_off", [206900000, 165700000, None]),
+                ("cards", [193900000, 153200000, 121861]), ("construct_monuments", [194100000, 153500000, 122042]), ("contracts@nearly_empty", [None] * 3)):
+    check("the mine's counters on " + p, [readers.mine_count(*pic(p), i) for i in range(3)], want)
+im = cv2.imread(os.path.join(PICS, "home@parsec1.png"))
+check("the mine's counters over Parsec", [readers.mine_count(im, ec.Layout(ec._find_mauve(im)), i) for i in range(3)], [114800000, 114000000, 17942])
+check("counter rows", [readers.mine_row(*a) for a in ((54, "Thunderstone"), (54, "Crabrock"), (54, "Beach Veins"), (46, "Quartz"), (30, "Tin"))], [0, 1, 2, 0, None])
 check("drones", [readers.drone_mode(*pic("home@drones_" + k)) for k in readers.DRONES], readers.DRONES)
 check("drones elsewhere", [readers.drone_mode(*pic(k)) for k in ("home", "floors", "resources")], ["off", None, None])
 for t, v in (("17.44m", 17440000), ("98.46b", 98460000000), ("336", 336), ("1.571t", 1571000000000), ("17..4m", None), ("", None)):

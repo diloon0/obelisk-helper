@@ -31,7 +31,8 @@ CHEAP = ("level", "gold")            # read from the mining screen, nothing to o
 
 FAST, SETUP_EVERY = 15.0, 900.0      # s between looks at level/gold; between checks that the setup still holds
 CONTRACT_EVERY = 30.0                # s between looks at the contract number
-GAP_ELSE = (60.0, 900.0)             # shortest and longest wait between checks of the other goals
+WATCH = 5.0                          # s between looks at the mine's own ore and vein counters (nothing to open)
+GAP_ELSE = (30.0, 120.0)             # shortest and longest wait between checks that open Resources
 RETRY, TRIES = 20.0, 6               # a step that didn't work or couldn't be read: again after 20 s, 6 times
 IDLE_LIMIT = {"star": 6 * 3600.0, "contracts": 12 * 3600.0}    # no change at all for this long = stuck (never for level and gold)
 IDLE_ELSE = 3 * 3600.0
@@ -119,6 +120,7 @@ class Farm:
         """Forget what was confirmed: set up and check again, soon."""
         self.ready, self.next, self.fails, self.why, self.value = False, 0.0, 0, "", None
         self.moved_t = self.rate_from = self.setup_t = self.seen = None
+        self.unsure, self.open_at, self.glanced = 0.0, 0.0, False
         self.where = self.contract = None            # contract: (number, floor) of the one being farmed
         self.armed = False                           # rainbow bombing may go: autobomb off, drones pause on G.Rainbow
 
@@ -340,14 +342,25 @@ class Farm:
         base = self.start if t.get("count") in ("more", "done") else 0
         return t["goal"] - (value - (base or 0))
 
-    def measure(self, t, game):
+    def measure(self, t, game, now):
         """-> (the goal's value, contract details or None); value None = unreadable."""
         k = t["kind"]
+        self.glanced = False
         if k in CHEAP:
             return game.top_bar(k), None
         if k == "contracts":
             c = game.contract()
             return (None if c is None else c["number" if t.get("count") in ("done", "number") else "points"]), c
+        if k in ("ore", "vein") and self.value is not None and self.ready:
+            # a glance at the mine's own counter; Resources has the last word, and is opened when it's due (open_at)
+            v = game.on_mine(self.where, t["item"]) if now >= self.unsure else None
+            if v is not None and v < .999 * self.value:              # it can't have gone down: another row
+                v = None
+            if v is not None and self.left(t, v) <= 0:
+                self.unsure = now + 60                               # reached? If Resources disagrees, no glances for a while
+            elif v is not None or now < self.open_at:                # (hidden while nothing is mined for a moment)
+                self.glanced = True
+                return self.value if v is None else v, None
         if k in ("vein", "star"):
             return game.resource("bag" if k == "vein" else "star", t["item"]), None
         return game.resource("w1" if t["item"] in readers.ORES[1] else "w2", t["item"], k), None
@@ -364,7 +377,7 @@ class Farm:
             if t["kind"] == "star":
                 self.next = min(self.next, self.rotation(now))
             return True
-        value, c = self.measure(t, game)
+        value, c = self.measure(t, game, now)
         if value is None:
             return self.again(now, "couldn't read how much there is")
         self.fails = 0
@@ -396,13 +409,20 @@ class Farm:
             return FAST
         if t["kind"] == "contracts":
             return CONTRACT_EVERY
+        if self.glanced:
+            return WATCH
+        gap = self.gap(t, value, now)
+        self.open_at = now + gap
+        return WATCH if t["kind"] in ("ore", "vein") else gap
+
+    def gap(self, t, value, now):
         lo, hi = GAP_ELSE
         a = self.rate_from
         if a is None or value < a[1]:
             self.rate_from = (now, value)
             return lo
         rate = (value - a[1]) / max(1.0, now - a[0])
-        return hi if rate <= 0 else min(hi, max(lo, 0.5 * self.left(t, value) / rate))
+        return lo if rate <= 0 else min(hi, max(lo, 0.5 * self.left(t, value) / rate))
 
     def reached(self, t, value):
         self.log(f"Farming: done - \"{title(t)}\" (now {short(value)}).")
