@@ -79,3 +79,5 @@ The three-line button at the top left of most menus wasn't opened, so its purpos
 **Contracts:** when the bar is full and Auto Complete is ticked, the bars are taken and a new contract is picked. Unticked, a big red
 "Complete" button appears under the progress bar and does the same (described by Dylan, not pictured yet).
 The progress figure is simply the bars you own: 17.44m Singularity bars in both Contracts and Resources.
+
+**Drone-pause button** (right of the autobomb box): each tap steps through off (red), Golden Floors, Rainbow Floors, G.Rainbow Floors (green, with a label saying which).
