@@ -343,7 +343,9 @@ def finds_the_floor_by_itself():
         g.fl = 60; f = farm([T("ore", 9e9, item)]); g.v[item] = 1; g.rate[item] = 0
         run(f, g, 30); assert g.fl == want, (item, g.fl)
     g.fl = 12; f = farm([T("gold", 9e12)]); run(f, g, 60); assert g.fl == 12
-    g.fl = 12; f = farm([T("vein", 9e9, "Drone Points")]); g.v["Drone Points"] = 5; run(f, g, 60); assert g.fl == 12
+    assert farming.items("vein") == [n + " Veins" for n in ("Stone", "Magma", "Virtual", "Space", "Cloud", "Atomic",
+                                                            "Deepsea", "Beach", "Valley")]
+    assert all(i in readers.FLOORS for k in ("ore", "bar", "vein") for i in farming.items(k))
 
 
 @test

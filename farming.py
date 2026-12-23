@@ -41,7 +41,7 @@ def items(kind):
     """The choices for a task's item."""
     if kind in ("ore", "bar"):
         return readers.ORES[1] + readers.ORES[2]
-    return readers.VEINS if kind == "vein" else readers.STARS[1:] if kind == "star" else []
+    return [v for v in readers.VEINS if v.endswith("Veins")] if kind == "vein" else readers.STARS[1:] if kind == "star" else []
 
 
 def parse(text):
