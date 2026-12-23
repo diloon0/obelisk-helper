@@ -4,6 +4,12 @@ The plan: the desktop runs Idle Obelisk Miner and the helper all the time. You c
 upgrades from the laptop (or your phone) with **Parsec**. **Tailscale** joins the two computers in a
 private network, so Claude can look after the helper there later.
 
+**What the helper does (since December 23, 2026):** base-game work only. It bombs rainbow floors, taps
+shooting stars, loots lootbugs, claims the free pack and fires all the bombs now and then. Its "home" is the plain mining screen:
+the mine on the left, the main menu on the right. It closes the menus it opened with the red X under them.
+The Christmas 2026 event's code (snowflakes, waves, runs, builds) was taken out. It's kept in git under
+the tag `christmas-event-2026`, and your event records are still in data/.
+
 ## 0. Or let Claude on the desktop do most of it
 
 1. Install the Claude app: open PowerShell and run `winget install --id Anthropic.Claude -e`
@@ -93,7 +99,7 @@ the laptop.
    "The game was closed for … min - started it through Google Play Games".
 2. **Screen-off test:** turn the monitor off (or let Windows turn it off). Ten minutes later, look in
    through Parsec from the laptop.
-   - The helper's status should still be collecting, with no "Game window not found" and no "smooth way of
+   - The helper's status should still say "Running", with no "Game window not found" and no "smooth way of
      taking pictures isn't working".
    - If it breaks with the monitor off, a cheap HDMI "dummy plug" (about $10) fixes it by acting as a
      monitor that's always on.

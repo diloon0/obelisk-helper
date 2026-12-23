@@ -2533,7 +2533,7 @@ class App:
 
     def log(self, msg, tag=None, show=True):
         """Everything goes to obelisk_helper.log; the window's small log only shows the lines that
-        logview picks (run ends, gem changes, chimes, problems)."""
+        logview picks (gem changes, chimes, problems)."""
         line = f"[{datetime.datetime.now():%H:%M:%S}] {msg}\n"
         if show and self.log_picker.shows(msg, tag, time.time()):
             self.logbox.configure(state="normal")

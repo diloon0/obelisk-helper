@@ -174,7 +174,7 @@ def slot_patch(img, L, key):
 
 
 def slot_differs(a, b):
-    """True if two slot_patch()es differ by more than drifting snowflakes: the count digits changed
+    """True if two slot_patch()es differ by more than small specks: the count digits changed
     (a share of pixels changing strongly, not an average, since the digits are a small part)."""
     if a is None or b is None or a.shape != b.shape:
         return False
