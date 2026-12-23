@@ -35,6 +35,7 @@ import keepgame                   # noqa: E402
 import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
+import menus                      # noqa: E402
 import farming, farmtab, navigate      # noqa: E402
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
@@ -115,6 +116,23 @@ def save_settings(s):
 
 
 # ============================================================== engine (worker thread)
+class BugSearch(threading.Thread):
+    """Looks for a lootbug in one picture, beside the helper's own work: that search takes 0.6-1.4 s, and every
+    3 s the helper used to see no stars for that long."""
+
+    def __init__(self, img, L):
+        super().__init__(daemon=True, name="lootbug-search")
+        self.img, self.L, self.found = img, L, None
+        self.start()
+
+    def run(self):
+        try:
+            self.found = chores.lootbug(self.img, self.L)
+        except Exception:                        # no answer: the next search is 3 s away
+            pass
+        self.img = None
+
+
 class Engine(threading.Thread):
     """Captures the game several times a second, watches for floors and stars and does the
     chores. Talks to the UI through `events`."""
@@ -149,7 +167,7 @@ class Engine(threading.Thread):
         self.touching = False
         self.off_mine_since = None       # when the plain mining screen was last lost
         self.next_return_try = 0.0
-        self.last_bug_check, self.bug_seen = 0.0, None
+        self.last_bug_check, self.bug_job = 0.0, None
         self.next_freebie = time.time() + 120     # first Store check 2 minutes after starting
         self.freebie_force = False                # "Claim now" on the Controls tab
         self.next_barrage = time.time() + 120     # the timed fire-all-bombs chore: first 2 min after starting
@@ -288,9 +306,12 @@ class Engine(threading.Thread):
                      if slow else "The smooth way of taking pictures of the game works again.")
 
     TICK_PERIOD = 0.16
+    star_hold = False          # no star taps right now: between the game's "Fire All?" question and the answer
+    star_quiet_until = 0.0     # nor until then: a lootbug's popup (it has Buy buttons) may be about to open
 
     def tick(self, now):
         self.farm.do_orders()
+        self.star_hold = False
         self.tick_stage = "no window"
         top, child = ec.find_windows()
         keep = self.s.get("keep_game_open", False) and not self.dry_run and not TESTING
@@ -493,7 +514,9 @@ class Engine(threading.Thread):
             return False
         if self.touching or self.idle_for(now) < float(self.s.get("idle_return_s", 90)):
             self.farm.back_off()                         # confirm floor, bombs and Auto Complete again afterwards
+            self.farm.waiting = int(float(self.s.get("idle_return_s", 90)))
             return False
+        self.farm.waiting = 0
         if now - getattr(self, "star_live_t", 0) < 0.6 or not self.farm.busy(now):
             return False
         self.ptr.release()
@@ -729,6 +752,8 @@ class Engine(threading.Thread):
         test = self.dry_run or "--no-lock" in sys.argv
         if any(T.ready(tr, L) and now - tr["seen"] < 0.5 for tr in tracks):
             self.star_live_t = now                       # chores hold off while a star drifts by
+        if self.star_hold or now < self.star_quiet_until:  # follow them, but don't tap this moment
+            return
         for tr in tracks:
             taps = tr.get("taps", 0)
             if taps >= self.STAR_TAPS or now - tr.get("tap_t", 0) < self.STAR_RETAP or not T.ready(tr, L):
@@ -778,6 +803,7 @@ class Engine(threading.Thread):
         u_.PostMessageW(self.ptr.child, 0x202, 0, lp(x1, y1))
 
     def _frame(self, top):
+        t = time.time()
         img = ec.capture(top)
         if img is None:
             return None, None
@@ -786,7 +812,29 @@ class Engine(threading.Thread):
             return None, None
         L = ec.Layout(cv)
         self.feed_floor(img, L)
+        self.star_glance(t, img, L)
         return img, L
+
+    def star_glance(self, t, img, L):
+        """Stars are only on screen for a few seconds, so chores keep an eye on them: every picture a chore takes
+        is also searched for stars, and one that's ready is tapped right then (~0.1 s), before the chore's next
+        step. Only while nothing covers the mine."""
+        if not self.running or not self.s.get("stars_on", False) or not menus.SCREENS["mine"].ok(img, L):
+            return
+        stage = self.tick_stage
+        self.note_star_look()
+        try:
+            self.star_step(t, img, L)
+        finally:
+            self.tick_stage = stage
+
+    def _rest(self, top, secs):
+        """time.sleep for chores, looking for stars meanwhile."""
+        end = time.time() + secs
+        while (left := end - time.time()) > 0:
+            time.sleep(min(left, 0.12))
+            if left > 0.2:
+                self._frame(top)
 
     def feed_floor(self, img, L):
         """Every frame captured - also those taken while bombing, farming contracts or claiming the
@@ -945,22 +993,25 @@ class Engine(threading.Thread):
         idle = self.idle_for(now) >= float(self.s.get("idle_return_s", 90))
         force = self.freebie_force
         if self.s.get("lootbug_on", True) and idle and now - self.last_bug_check > 3:
-            self.last_bug_check = now
             # Dec 21 (desktop): a popup that opened after loot_bug stopped waiting stayed open for good,
             # hiding the mine and blocking everything else. Any open lootbug popup is finished
             # off the same way (the two approved Buy All offers, then its X).
-            px = chores.lootbug_popup_x(img, L)
-            if px:
-                self.bug_seen = None
-                self.log("A lootbug's popup is open - finishing it off.")
-                self.finish_bug_popup(top, img, px)
-                return True
-            bug = chores.lootbug(img, L)
-            if bug and self.bug_seen and abs(bug[0] - self.bug_seen[0]) < 30 and abs(bug[1] - self.bug_seen[1]) < 30:
-                self.bug_seen = None
-                self.loot_bug(top, bug)
-                return True
-            self.bug_seen = bug                      # needs to be seen twice in a row
+            if not menus.SCREENS["mine"].ok(img, L):        # it dims the mine's buttons: no need to search otherwise
+                self.last_bug_check = now
+                px = chores.lootbug_popup_x(img, L)
+                if px:
+                    self.log("A lootbug's popup is open - finishing it off.")
+                    self.finish_bug_popup(top, img, px)
+                    return True
+            elif self.bug_job is None:
+                self.bug_job = BugSearch(img, L)
+            elif not self.bug_job.is_alive():
+                job, self.bug_job, self.last_bug_check = self.bug_job, None, now
+                same = (job.L.x0, job.L.y0, job.L.s) == (L.x0, L.y0, L.s)
+                bug = chores.lootbug_still(img, L, job.found) if job.found and same else None     # seen twice
+                if bug:
+                    self.loot_bug(top, bug)
+                    return True
         bforce = self.barrage_force
         if (self.s.get("barrage_on", False) or bforce) and (idle or bforce) and now >= self.next_barrage:
             self.barrage_force = False
@@ -986,6 +1037,13 @@ class Engine(threading.Thread):
     BUG_RETAP_DANGER = (390, 440, 745, 990)
 
     def loot_bug(self, top, bug):
+        self.star_quiet_until = time.time() + 60        # until the popup is dealt with
+        try:
+            self._loot_bug(top, bug)
+        finally:                                        # its popup never showed? It may still open
+            self.star_quiet_until = time.time() + (5 if self.last_bug_check > time.time() else 0)
+
+    def _loot_bug(self, top, bug):
         self.ptr.release()
         self.ptr.tap(*bug)
         x = None
@@ -1093,6 +1151,7 @@ class Engine(threading.Thread):
         t0 = time.time()
         self.bd = []                                   # diagnostics: what each step took (hits/bomb_diag.txt)
         left = self.rapid_fire(top, seq, t0)
+        self.star_hold = False
         if left is not None:                            # fired from memory
             if not left:
                 self.bomb_diag(t0)
@@ -1208,6 +1267,7 @@ class Engine(threading.Thread):
         else the list of bombs that didn't go off (the careful way fires those)."""
         if any(k not in bombs.BOMBS for k in seq):
             return None
+        self.star_hold = True                             # under a second, and these floors don't wait
         img, L = self._frame(top)
         if img is None or not self.bomb_cache_ok(L, seq):
             return None
@@ -1392,6 +1452,7 @@ class Engine(threading.Thread):
         barrage fires several kinds in a row and switches back once at the end; the mode is shared
         by all bombs, so the next kind is already on Fire All and needs no taps).
         -> (img, L, 'fired' | 'none' | 'failed' | 'stop')."""
+        self.star_hold = False
         name = bombs.BOMBS[key][0]
         back = (lambda img, L: self.set_fire_mode(top, img, L, name, "single", who)) if restore \
             else (lambda img, L: (img, L))
@@ -1413,6 +1474,7 @@ class Engine(threading.Thread):
         def slot_changed():
             return bombs.slot_differs(before, bombs.slot_patch(img, L, key))
         asked = False
+        self.star_hold = True                           # a tap elsewhere could cancel the question
         for attempt in range(3):                        # press Fire All until it asks to confirm
             if self.took_over():
                 return None, None, "stop"
@@ -1429,10 +1491,12 @@ class Engine(threading.Thread):
             if asked:
                 break
             if slot_changed():
+                self.star_hold = False
                 # with a single bomb left the game fires it straight away, without asking
                 self.log(f"{who}: fired the last {name} (the game didn't ask to confirm a single one).")
                 img, L = back(img, L)
                 return img, L, ("stop" if img is None else "fired")
+        self.star_hold = asked
         if not asked:
             self.log(f"{who}: pressed Fire All for the {name} 3 times but it never asked to confirm - "
                      "probably none left, so nothing fired.")
@@ -1456,6 +1520,7 @@ class Engine(threading.Thread):
                     break
             if fired:
                 break
+        self.star_hold = False
         if fired:
             after = bombs.slot_patch(img, L, key)
             changed = before is None or after is None or bombs.slot_differs(before, after)
@@ -1604,7 +1669,7 @@ class Engine(threading.Thread):
                 return
             self.ptr.tap(*sb)  # standard 0.05 s hold (checked and retried)
             for _ in range(8):
-                time.sleep(0.25)
+                self._rest(top, 0.25)
                 img, L = self._frame(top)
                 if img is None:
                     return
@@ -1645,7 +1710,7 @@ class Engine(threading.Thread):
                     direction = 3                              # hit the bottom: search upwards
                 prev = small.astype(int)
                 self.wheel(top, L, direction)
-            time.sleep(0.7)
+            self._rest(top, 0.7)
             steps += 1
         if closed:
             pass
@@ -1673,7 +1738,7 @@ class Engine(threading.Thread):
                 # Dec 22: a claim shows a reward notice ("+11 Gems, +1 Item Chest, ...") that dims the
                 # Freebie row for a few seconds, so the row isn't recognised right away: keep looking
                 for _w in range(14):
-                    time.sleep(0.5)
+                    self._rest(top, 0.5)
                     img, L = self._frame(top)
                     after = chores.freebie(img, L) if img is not None else None
                     if after and (not after[1] or _w >= 2):

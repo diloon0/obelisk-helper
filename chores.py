@@ -7,6 +7,7 @@ buttons that spend gems or real money, so nothing there is ever tapped by positi
 Boxes below are in the reference layout (see event_collector.Layout).
 """
 import os
+import threading
 import numpy as np
 import cv2
 
@@ -24,6 +25,9 @@ CLAIM_SIZE = (80.3, 55.1)
 POPUP_X_OFFSET = (268.7, 20.4)         # popup's X, from the "Lootbugs Looted:" label's top-left
 
 _tpl = {}
+
+
+_which = threading.local()          # .name: which variant this thread's latest find() matched best
 
 
 def tpl(name, s):
@@ -55,8 +59,7 @@ def find(img, L, name, area=None, px=None):
     x0, y0 = max(0, x0), max(0, y0)
     reg = img[y0:y1, x0:x1]
     best = (0.0, None)
-    global last_variant
-    last_variant = name
+    _which.name = name
     for v in _variants(name):
         t = tpl(v, L.s)
         if t is None or reg.shape[0] < t.shape[0] or reg.shape[1] < t.shape[1]:
@@ -66,7 +69,7 @@ def find(img, L, name, area=None, px=None):
             sc, loc = _find_fast(reg, t, m, L.s)
             if sc > best[0]:
                 best = (sc, (loc[0] + x0, loc[1] + y0))
-                last_variant = v
+                _which.name = v
             continue
         if m is not None:
             m = cv2.cvtColor(m, cv2.COLOR_BGR2GRAY)
@@ -77,11 +80,10 @@ def find(img, L, name, area=None, px=None):
         _, mx, _, loc = cv2.minMaxLoc(r)
         if mx > best[0]:
             best = (float(mx), (loc[0] + x0, loc[1] + y0))
-            last_variant = v
+            _which.name = v
     return best
 
 
-last_variant = None                    # which variant the latest find() matched best
 
 # Dec 22 (desktop at 4K): the game is drawn ~2x as big as on Augury, and a search over a big area
 # costs ~4x the pixels times ~4x the template: the lootbug look alone took ~3.4 s, every 3 s, so the
@@ -134,7 +136,7 @@ def _centre(img, L, name, area, thresh):
     sc, loc = find(img, L, name, area)
     if sc < thresh:
         return None
-    t = tpl(last_variant or name, L.s)      # centre of the variant that matched (they differ in size)
+    t = tpl(_which.name, L.s)      # centre of the variant that matched (they differ in size)
     return loc[0] + t.shape[1] // 2, loc[1] + t.shape[0] // 2
 
 
@@ -264,6 +266,18 @@ def lootbug(img, L):
     unseen - the full template scored ~0.6 there, this one 0.89-0.96; on ~11,600 saved frames it
     matched nothing the full template didn't, except one such half-hidden bug)."""
     return _centre(img, L, "lootbug", MINE_AREA, 0.85)
+
+
+def lootbug_still(img, L, at):
+    """The lootbug found at `at` a moment ago, if it's still there (within ~30 px): looks only around that spot."""
+    t = [tpl(v, L.s) for v in _variants("lootbug")]
+    w, h = (30 + max(x.shape[i] for x in t if x is not None) for i in (1, 0))
+    sc, loc = find(img, L, "lootbug", px=(at[0] - w, at[1] - h, at[0] + w, at[1] + h))
+    if sc < 0.85:
+        return None
+    t = tpl(_which.name, L.s)
+    p = loc[0] + t.shape[1] // 2, loc[1] + t.shape[0] // 2
+    return p if abs(p[0] - at[0]) < 30 and abs(p[1] - at[1]) < 30 else None
 
 
 def lootbug_popup_x(img, L):
