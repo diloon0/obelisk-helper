@@ -207,19 +207,68 @@ def star_floors(img, L, world):
     return out
 
 
+# ---------------------------------------------------------------- bombs
+BOMB_FILE = os.path.join(HERE, "readers_bombs.npz")
+BOMB_NAMES = {"gem": "Gem Bomb", "cherry": "Cherry Bomb", "battery": "Battery Bomb", "d20": "D20 Bomb",
+              "veinmorpher": "Veinmorpher", "basic": "Basic Bomb", "chain": "Chain Bomb", "plenty": "Bomb Of Plenty",
+              "exp": "Exp Bomb", "mega": "MEGABOMB", "purple": "Infinity Bomb", "transmuter": "Transmuter Bomb"}
+BOMB_SLOTS = {k: S(281.8 + 49.04 * (i if i < 5 else i - 5), 637.4 if i < 5 else 691.8) for i, k in enumerate(BOMB_NAMES)}
+BOMB_SHOWN = S(280.6, 749.7)          # the selected bomb's picture, beside its name
+BOMB_AUTO = S(270, 569.5)             # the bomb in the autobomb's box
+BOMB_SWITCH, CHERRY_SWITCH = S(270, 603), S(306, 605)      # Auto / Stop, and the cherry button beside it
+AUTO_COMPLETE = S(939, 172)                                # Contracts' tick box
+_bombs = [None]
+
+
+def bomb_scores(img, L, at, slack=2):
+    """{bomb: share of its fingerprint that matches at the spot `at`}."""
+    if _bombs[0] is None:
+        with np.load(BOMB_FILE) as z:
+            _bombs[0] = {k: (z[k + "_at"], z[k + "_col"]) for k in BOMB_NAMES}
+    x, y = L.pt(*at)
+    out = {}
+    for k, (p, col) in _bombs[0].items():
+        q = np.round(p * L.s).astype(int) + (x, y)
+        if q.min() < slack or (q.max(0) + slack >= (img.shape[1], img.shape[0])).any():
+            return {n: 0.0 for n in BOMB_NAMES}
+        out[k] = max(float((np.abs(img[q[:, 1] + dy, q[:, 0] + dx].astype(np.int16) - col).max(1) <= 40).mean())
+                     for dy in range(-slack, slack + 1) for dx in range(-slack, slack + 1))
+    return out
+
+
+def bomb_in_slot(img, L, bomb):
+    """Is `bomb` in its place in the bomb grid? (Numbers cover part of the drawing, so a looser look.)"""
+    s = bomb_scores(img, L, BOMB_SLOTS[bomb])
+    return s[bomb] >= 0.6 and s[bomb] >= max(v for k, v in s.items() if k != bomb) + 0.1
+
+
+def bomb_at(img, L, at, need=0.7):
+    """Which bomb is drawn at a spot, or None if that isn't clear."""
+    s = sorted(bomb_scores(img, L, at).items(), key=lambda t: -t[1])
+    return s[0][0] if s[0][1] >= need and s[0][1] - s[1][1] >= 0.2 else None
+
+
 # ---------------------------------------------------------------- switches
-def _greens(img, L, spots):
-    return sum(_is(img, L, S(x, y), 0, 0, GREEN) or _is(img, L, S(x, y), 0, 0, (66, 181, 24)) for x, y in spots)
+FACE_GREENS = (GREEN, (66, 181, 24))
+AUTO_FACE = [(257.6, 600), (257.6, 603), (282.4, 600), (282.4, 603)]          # beside the word Stop / Auto
+CHERRY_FACE = [(299.9, 601.4), (299.9, 609), (312.9, 601.4), (312.9, 609.8)]  # beside the pause bars
+
+
+def _face(img, L, spots):
+    """'green', 'red' or None: a button's colour, from four spots of its face (three must agree)."""
+    g = sum(any(_is(img, L, S(x, y), 0, 0, c) for c in FACE_GREENS) for x, y in spots)
+    r = sum(_is(img, L, S(x, y), 0, 0, RED) for x, y in spots)
+    return "green" if g >= 3 else "red" if r >= 3 else None
 
 
 def autobomb_on(img, L):
-    """The autobomb's button is green (it says "Stop")."""
-    return _greens(img, L, [(257.6, 600), (257.6, 607), (282.4, 600), (282.4, 607)]) >= 3
+    """True (green, "Stop"), False (red, "Auto") or None (covered, or the bomb menu is closed)."""
+    return {"green": True, "red": False}.get(_face(img, L, AUTO_FACE))
 
 
 def cherry_saved(img, L):
-    """The small pause button beside it is green: Cherry Bomb charges are not spent on autobombing."""
-    return _greens(img, L, [(299.9, 601.4), (299.9, 609), (312.9, 601.4), (312.9, 609.8)]) >= 3
+    """The small button beside it: True (green, pause sign: Cherry Bomb charges are kept) or False (red)."""
+    return {"green": True, "red": False}.get(_face(img, L, CHERRY_FACE))
 
 
 def auto_complete(img, L):

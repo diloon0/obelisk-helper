@@ -181,3 +181,134 @@ class Nav:
                     return go
         steps.record(self.procedure, "travel", False, tries, 0, 0, looks, f"floor {go}")
         return None
+
+    def press(self, step, spot, boxes, ready, done):
+        """Tap `spot` once ready(img, L) is true, then look at every new frame until done(img, L) is.
+        Both look only at `boxes` (reference px). For switches, whose two looks are read rather than
+        recognised as a screen. -> True if it worked. Repeats only while the button still shows as untouched."""
+        t0 = time.perf_counter()
+        px = [self.L.box(b) for b in boxes]
+        x, y = self.L.pt(*spot)
+        looks, first = 0, None
+        for tries in range(1, TRIES + 1):
+            ok, end = False, time.perf_counter() + 1.5
+            while not ok and time.perf_counter() < end:
+                if self.stop():
+                    raise Stop
+                looks += 1
+                ok = bool(ec.look(self.top, lambda im: ready(im, self.L), px))
+            if not ok:
+                break
+            tap = time.perf_counter()
+            first = first or tap
+            self.ptr.tap(x, y)
+            while time.perf_counter() - tap < RETRY:
+                if self.stop():
+                    raise Stop
+                looks += 1
+                if ec.look(self.top, lambda im: done(im, self.L), px):
+                    now = time.perf_counter()
+                    steps.record(self.procedure, step, True, tries, 1e3 * (first - t0), 1e3 * (now - tap), looks)
+                    return True
+        steps.record(self.procedure, step, False, tries, 1e3 * ((first or time.perf_counter()) - t0), 0, looks,
+                     "button not there" if first is None else "no result")
+        return False
+
+    BOMB_PANEL = (*readers.S(250, 545), *readers.S(620, 775))      # autobomb box, bomb grid, selected bomb
+
+    def bombs(self):
+        """-> (autobomb on?, cherries saved?, bomb in its box, selected bomb) from the mine, or None."""
+        def look(im, L):
+            on, cherry = readers.autobomb_on(im, L), readers.cherry_saved(im, L)
+            if on is None or cherry is None:
+                return None
+            return (on, cherry, readers.bomb_at(im, L, readers.BOMB_AUTO) if on else None,
+                    readers.bomb_at(im, L, readers.BOMB_SHOWN))
+        end = time.perf_counter() + 3.0            # the game's "Auto-Bomb" tooltip covers the box for a moment
+        while True:
+            got = self.read(look, [self.BOMB_PANEL])
+            if (got and (not got[0] or got[2])) or time.perf_counter() > end:
+                return got
+            if self.stop():
+                raise Stop
+
+    def stop_autobomb(self):
+        p = [self.BOMB_PANEL]
+        return self.press("autobomb off", readers.BOMB_SWITCH, p, lambda im, L: readers.autobomb_on(im, L) is True,
+                          lambda im, L: readers.autobomb_on(im, L) is False)
+
+    def set_autobomb(self, bomb):
+        """Autobomb with `bomb` (a key of readers.BOMB_NAMES), or None for no autobombing.
+        It's never left running, nor started, unless the cherry button is confirmed green. -> True if it's as asked."""
+        if not self.home():
+            return False
+        now = self.bombs()
+        if now is None:
+            return False
+        on, cherry, which, shown = now
+        if bomb is None:
+            return not on or self.stop_autobomb()
+        if on and which == bomb and cherry:
+            return True
+        if on and not self.stop_autobomb():
+            return False
+        p = [self.BOMB_PANEL]
+        if not cherry and not self.press("cherries saved", readers.CHERRY_SWITCH, p,
+                                         lambda im, L: readers.cherry_saved(im, L) is False,
+                                         lambda im, L: readers.cherry_saved(im, L) is True):
+            return False
+        if shown != bomb and not self.press("select bomb", readers.BOMB_SLOTS[bomb], p,
+                                            lambda im, L: readers.bomb_in_slot(im, L, bomb),
+                                            lambda im, L: readers.bomb_at(im, L, readers.BOMB_SHOWN) == bomb):
+            return False
+        return self.press("autobomb on", readers.BOMB_SWITCH, p,
+                          lambda im, L: (readers.autobomb_on(im, L) is False and readers.cherry_saved(im, L) is True
+                                         and readers.bomb_at(im, L, readers.BOMB_SHOWN) == bomb),
+                          lambda im, L: readers.autobomb_on(im, L) is True)
+
+    TICK_BOX = (*readers.S(920, 150), *readers.S(960, 192))
+
+    def set_auto_complete(self, want):
+        """Contracts' Auto Complete box, ticked or not (Contracts is left open). -> True if it's as asked."""
+        if self.go_to("contracts") != "contracts":
+            return False
+        b = [self.TICK_BOX]
+        have = self.read(readers.auto_complete, b)
+        if have is None:
+            return False
+        return have == want or self.press("auto complete " + ("on" if want else "off"), readers.AUTO_COMPLETE, b,
+                                          lambda im, L: readers.auto_complete(im, L) is (not want),
+                                          lambda im, L: readers.auto_complete(im, L) is want)
+
+    def contract(self):
+        """The open Contracts menu -> dict(number, points, floor, have, need, auto), or None if anything is unreadable."""
+        if self.go_to("contracts") != "contracts":
+            return None
+        def look(im, L):
+            v = [readers.field(im, L, k) for k in ("contract", "points", "contract_floor")]
+            p, a = readers.progress(im, L), readers.auto_complete(im, L)
+            return None if None in v or p is None or a is None else (*v, *p, a)
+        got = self.read(look, [readers.FIELDS[k] for k in ("contract", "points", "contract_floor", "progress")] + [self.TICK_BOX])
+        return got and dict(zip(("number", "points", "floor", "have", "need", "auto"), got))
+
+    def star_floor(self, name):
+        """The floor a star is on right now, 0 if it's on none of them, None if the list can't be read."""
+        at = self.go_to("floors")
+        if not at:
+            return None
+        world = 1 if at == "floors_w1" else 2
+        for turn in range(2):
+            got = self.read(lambda im, L: readers.star_floors(im, L, world), [self.FLOOR_LIST])
+            if got is None:
+                return None
+            if name in got:
+                return got[name]
+            if turn == 0:
+                world = 3 - world
+                if not self.tap(f"world{world}", "floors_w1" if world == 1 else "floors", "floor list page"):
+                    return None
+        return 0
+
+    def top_bar(self, name):
+        """'level' or 'gold', read from the mining screen with nothing opened."""
+        return self.read(lambda im, L: readers.field(im, L, name), [readers.FIELDS[name]])

@@ -1,0 +1,388 @@
+"""The farming task list: farm, check, and either keep farming or go on to the next task.
+
+A task is a small dict:
+  kind     level | gold | ore | bar | vein | star | contracts
+  item     the ore, bar, vein or star (not for level, gold and contracts)
+  floor    where to farm; None = stay where the mine is (stars and contracts find their own floor)
+  bombing  none | auto | rainbow       (one choice: autobombing and rainbow bombing never run together)
+  bomb     which bomb to autobomb with (a key of readers.BOMB_NAMES)
+  goal     the number to reach
+  count    total = have this many in all; more = this many more than when the task started
+           (contracts: done = contracts completed since the start; points = contract points in all)
+
+This file only decides. Looking and tapping is done by a `game` object (navigate.Nav, or the pretend
+game in tests/test_farming.py). A look that can't be read is None = unknown, never "goal reached".
+"""
+import json, os, threading
+import readers, tracker
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FILE = os.path.join(HERE, "data", "farm_tasks.json")
+KINDS = {"level": "Player Level", "gold": "Gold", "ore": "Ore", "bar": "Bar", "vein": "Vein", "star": "Star",
+         "contracts": "Contracts"}
+BOMBING = {"none": "No bombing", "auto": "Autobomb", "rainbow": "Rainbow floors"}
+UNIT = {"k": 1e3, "m": 1e6, "b": 1e9, "t": 1e12}
+CHEAP = ("level", "gold")            # read from the mining screen, nothing to open
+
+FAST, SETUP_EVERY = 15.0, 900.0      # s between looks at level/gold; between checks that the setup still holds
+GAP = {"contracts": (30.0, 300.0)}   # shortest and longest wait between checks of a goal
+GAP_ELSE = (60.0, 900.0)
+RETRY, TRIES = 20.0, 6               # a step that didn't work or couldn't be read: again after 20 s, 6 times
+IDLE_LIMIT = {"star": 6 * 3600.0}    # no change at all for this long = stuck (never for level and gold)
+IDLE_ELSE = 3 * 3600.0
+
+
+def items(kind):
+    """The choices for a task's item."""
+    if kind in ("ore", "bar"):
+        return readers.ORES[1] + readers.ORES[2]
+    return readers.VEINS if kind == "vein" else readers.STARS[1:] if kind == "star" else []
+
+
+def parse(text):
+    """'200m' -> 200000000, '1,500' -> 1500; None if it isn't a number above 0."""
+    t = str(text).strip().lower().replace(",", "").replace(" ", "")
+    mult = UNIT.get(t[-1:], 1)
+    try:
+        v = float(t[:-1] if mult != 1 else t) * mult
+    except ValueError:
+        return None
+    return int(round(v)) if 0 < v < 1e18 else None
+
+
+def short(v):
+    """200000000 -> '200m'."""
+    for u, k in (("t", 1e12), ("b", 1e9), ("m", 1e6)):
+        if v >= k:
+            return f"{v / k:.4g}{u}"
+    return f"{int(v):,}"
+
+
+def problem(t):
+    """Why a task can't be used, or None if it's fine."""
+    if t.get("kind") not in KINDS:
+        return "choose what to farm"
+    if items(t["kind"]) and t.get("item") not in items(t["kind"]):
+        return "choose which " + KINDS[t["kind"]].lower()
+    if not isinstance(t.get("goal"), (int, float)) or t["goal"] <= 0:
+        return "enter a goal number"
+    f = t.get("floor")
+    if f is not None and not (isinstance(f, int) and 1 <= f <= readers.LAST[2]):
+        return f"the floor must be 1 to {readers.LAST[2]}"
+    if t.get("bombing", "none") not in BOMBING:
+        return "choose the bombing"
+    if t.get("bombing") == "auto" and t.get("bomb") not in readers.BOMB_NAMES:
+        return "choose the autobomb"
+    return None
+
+
+def title(t):
+    """One line describing a task."""
+    k, g = t["kind"], short(t["goal"])
+    if k == "contracts":
+        s = f"Contracts: complete {g}" if t.get("count") == "done" else f"Contracts: reach {g} points"
+    elif k in CHEAP:
+        s = f"{KINDS[k]}: " + (f"{g} more" if t.get("count") == "more" else f"reach {g}")
+    else:
+        s = f"{t['item']} {KINDS[k].lower() + 's' if k != 'vein' else ''}".rstrip() + ": " + (
+            f"{g} more" if t.get("count") == "more" else f"reach {g}")
+    if k not in ("star", "contracts"):
+        s += f", floor {t['floor']}" if t.get("floor") else ", current floor"
+    b = t.get("bombing", "none")
+    return s + ("" if b == "none" else ", rainbow bombing" if b == "rainbow" else f", autobomb {readers.BOMB_NAMES[t['bomb']]}")
+
+
+class Farm:
+    """The list, where it is, and what to do next. step() does at most one errand (under ~1 s)."""
+
+    def __init__(self, log=print, notify=lambda text: None, path=None):
+        self.log, self.notify, self.path = log, notify, path or FILE
+        self.lock = threading.RLock()
+        self.on, self.repeat, self.tasks, self.marks = False, False, [], []
+        self.at, self.finished = 0, False
+        self.owe_untick = False          # we ticked Auto Complete and haven't unticked it yet
+        self.start = None                # the value when this task began
+        self.worked = False              # something was farmed since the top of the list
+        self.nagged = False              # you've been told it can't do its part
+        self.fresh()
+        self.load()
+
+    def fresh(self):
+        """Forget what was confirmed: set up and check again, soon."""
+        self.ready, self.next, self.fails, self.value = False, 0.0, 0, None
+        self.moved_t = self.rate_from = self.setup_t = self.seen = None
+        self.where = None
+
+    # ---------------------------------------------------------------- saved list
+    KEEP = ("on", "repeat", "tasks", "marks", "at", "finished", "owe_untick", "start", "worked")
+
+    def load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return
+        tasks = [t for t in d.get("tasks", []) if isinstance(t, dict) and not problem(t)]
+        same = len(tasks) == len(d.get("tasks", []))
+        for k in self.KEEP:
+            if k in d:
+                setattr(self, k, d[k])
+        self.tasks = tasks
+        if not same or len(self.marks) != len(tasks) or not 0 <= self.at < max(1, len(tasks)):
+            self.marks, self.at, self.start, self.finished = [""] * len(tasks), 0, None, False
+
+    def save(self):
+        if not tracker.WRITE:
+            return
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({k: getattr(self, k) for k in self.KEEP}, f, indent=1)
+        os.replace(tmp, self.path)
+
+    # ---------------------------------------------------------------- what the app calls
+    def set_tasks(self, tasks):
+        """A new list. If the task being farmed is still in it, it carries on; else the list starts over."""
+        with self.lock:
+            now = self.task()
+            old = {id(t): m for t, m in zip(self.tasks, self.marks)}
+            if now is not None and any(t is now for t in tasks):
+                at = next(i for i, t in enumerate(tasks) if t is now)
+                self.tasks, self.marks, self.at = list(tasks), [old.get(id(t), "") for t in tasks], at
+            else:
+                self.tasks = list(tasks)
+                self.rewind()
+            self.save()
+
+    def rewind(self):
+        with self.lock:
+            self.at, self.marks, self.finished = 0, [""] * len(self.tasks), False
+            self.start, self.worked = None, False
+            self.fresh()
+            self.save()
+
+    def switch(self, on):
+        with self.lock:
+            self.on = bool(on) and bool(self.tasks)
+            if self.on and self.finished:
+                self.rewind()
+            self.fresh()
+            self.save()
+
+    def skip(self):
+        with self.lock:
+            if self.on and self.task() and not self.finished:
+                self.log(f"Farming: skipped \"{title(self.task())}\".")
+                self.leave("skipped")
+
+    def back_off(self):
+        """You used the game: confirm floor, bombing and Auto Complete again before farming on."""
+        if self.ready:
+            self.ready, self.next = False, 0.0
+
+    def task(self):
+        return self.tasks[self.at] if self.tasks and self.at < len(self.tasks) else None
+
+    def bombing(self):
+        """The current task's bombing choice, or None when the list isn't running (the floor bomber is yours then)."""
+        t = self.task() if self.on else None
+        return t.get("bombing", "none") if t else None
+
+    def busy(self, now):
+        """Is there something to do right now?"""
+        return bool((self.on and self.tasks and now >= self.next) or (self.owe_untick and not self.contracting() and now >= self.next))
+
+    def contracting(self):
+        t = self.task()
+        return bool(self.on and t and t["kind"] == "contracts" and not self.finished)
+
+    # ---------------------------------------------------------------- one step
+    def step(self, now, game):
+        """Do what's due. -> True if the game was used."""
+        with self.lock:
+            if not self.busy(now):
+                return False
+            if self.owe_untick and not self.contracting():          # whatever ended the Contracts task
+                if not self.untick(game):
+                    self.again(now, "couldn't untick Contracts' Auto Complete box")
+            elif not self.ready:
+                self.set_up(now, game)
+            else:
+                self.check(now, game)
+            game.home()                      # not reached when you took over (navigate.Stop): the game is yours then
+            return True
+
+    def untick(self, game):
+        if game.set_auto_complete(False):
+            self.owe_untick = False
+            self.fails = 0
+            self.log("Farming: Contracts' Auto Complete is unticked.")
+            self.save()
+            return True
+        return False
+
+    def again(self, now, why):
+        """Something didn't work or couldn't be read: try again shortly; after TRIES, give up on the task."""
+        self.fails += 1
+        self.next = now + RETRY
+        if self.fails < TRIES:
+            return True
+        self.fails = 0
+        if not self.on or self.finished or not self.task() or (self.owe_untick and not self.contracting()):
+            self.next = now + 900                                    # nothing to skip: ask for help once, keep trying
+            if not self.nagged:
+                self.nagged = True
+                self.notify(f"Farming: {why}. Please take a look.")
+            return True
+        self.notify(f"Farming: stuck on \"{title(self.task())}\": {why}. Moving on.")
+        self.leave("stuck")
+        return True
+
+    def set_up(self, now, game):
+        """Auto Complete, floor and bombing as this task wants them - each only touched if it isn't already."""
+        t = self.task()
+        if t["kind"] == "contracts" and not self.finished:
+            c = game.contract()
+            if c is None:
+                return self.again(now, "couldn't read the Contracts menu")
+            if self.begin(t, c["number"] if t.get("count") == "done" else c["points"], now):
+                return True                                          # already there: never tick the box
+            if not c["auto"]:
+                self.owe_untick = True                               # noted first, so a crash can't leave it ticked
+                self.save()
+                if not game.set_auto_complete(True):
+                    return self.again(now, "couldn't tick Contracts' Auto Complete box")
+            self.owe_untick = True
+            go = c["floor"]
+        elif t["kind"] == "star":
+            go = game.star_floor(t["item"])
+            if go is None:
+                return self.again(now, "couldn't read the floor list")
+            if go == 0:
+                if self.where != 0:
+                    self.log(f"Farming: {t['item']} isn't on any floor right now - waiting for the stars to move.")
+                self.where, go = 0, None
+        else:
+            go = None if t["kind"] == "contracts" else t.get("floor")
+        if go and game.floor(go) != go:
+            return self.again(now, f"couldn't get to floor {go}")
+        want = t["bomb"] if t.get("bombing") == "auto" else None
+        if not game.set_autobomb(want):
+            return self.again(now, f"couldn't autobomb with the {readers.BOMB_NAMES[want]} and cherries saved" if want
+                              else "couldn't stop the autobomb")
+        if go and go != self.where:
+            self.log(f"Farming: \"{title(t)}\" on floor {go}.")
+        self.where = go or self.where
+        self.ready, self.setup_t, self.fails, self.next, self.nagged = True, now, 0, now, False
+        self.save()
+        return True
+
+    def begin(self, t, value, now):
+        """The first good reading of a task sets its starting point. -> True if the goal is already reached."""
+        if self.start is None:
+            self.start = value
+            self.save()
+        if self.left(t, value) <= 0:
+            self.reached(t, value)
+            return True
+        return False
+
+    def left(self, t, value):
+        base = self.start if t.get("count") in ("more", "done") else 0
+        return t["goal"] - (value - (base or 0))
+
+    def measure(self, t, game):
+        """-> (the goal's value, contract details or None); value None = unreadable."""
+        k = t["kind"]
+        if k in CHEAP:
+            return game.top_bar(k), None
+        if k == "contracts":
+            c = game.contract()
+            return (None if c is None else c["number"] if t.get("count") == "done" else c["points"]), c
+        if k in ("vein", "star"):
+            return game.resource("bag" if k == "vein" else "star", t["item"]), None
+        return game.resource("w1" if t["item"] in readers.ORES[1] else "w2", t["item"], k), None
+
+    @staticmethod
+    def rotation(now):
+        """The stars change floors at :00 and :30 -> the next time that has just happened."""
+        return (now // 1800 + 1) * 1800 + 5
+
+    def check(self, now, game):
+        t = self.task()
+        if self.finished:                                            # end of the list: keep its last farming going
+            self.ready, self.next = False, now + SETUP_EVERY
+            if t["kind"] == "star":
+                self.next = min(self.next, self.rotation(now))
+            return True
+        value, c = self.measure(t, game)
+        if value is None:
+            return self.again(now, "couldn't read how much there is")
+        self.fails = 0
+        if self.begin(t, value, now):
+            return True
+        self.worked = True
+        seen = (value, c and c["have"])
+        if self.moved_t is None or seen != self.seen:
+            self.moved_t, self.seen = now, seen
+        limit = None if t["kind"] in CHEAP else IDLE_LIMIT.get(t["kind"], IDLE_ELSE)
+        if limit and now - self.moved_t > limit:
+            self.notify(f"Farming: \"{title(t)}\" hasn't moved for {limit / 3600:.0f} hours. Moving on.")
+            self.leave("stuck")
+            return True
+        self.value = value
+        self.next = now + self.wait(t, value, c, now)
+        if c and (not c["auto"] or c["floor"] != self.where):        # next contract, or the box got unticked
+            self.ready, self.next = False, now
+        elif now - self.setup_t >= SETUP_EVERY or (t["kind"] == "star" and self.rotation(self.setup_t) <= now):
+            self.ready, self.next = False, now
+        elif t["kind"] == "star":
+            self.next = min(self.next, self.rotation(now))
+        return True
+
+    def wait(self, t, value, c, now):
+        """How long until the next look: half the time that's left at the rate seen so far."""
+        if t["kind"] in CHEAP:
+            return FAST
+        lo, hi = GAP.get(t["kind"], GAP_ELSE)
+        amount, left = (c["have"], c["need"] - c["have"]) if c else (value, self.left(t, value))
+        a = self.rate_from
+        key = c["number"] if c else None
+        if a is None or a[0] != key or amount < a[2]:
+            self.rate_from = (key, now, amount)
+            return lo
+        rate = (amount - a[2]) / max(1.0, now - a[1])
+        return hi if rate <= 0 else min(hi, max(lo, 0.5 * left / rate))
+
+    def reached(self, t, value):
+        self.log(f"Farming: done - \"{title(t)}\" (now {short(value)}).")
+        self.leave("done")
+
+    def leave(self, mark):
+        """On to the next task (or the end of the list)."""
+        self.marks[self.at] = mark
+        self.start = None
+        self.fresh()
+        if self.at + 1 < len(self.tasks):
+            self.at += 1
+            self.log(f"Farming: next, \"{title(self.task())}\".")
+        elif self.repeat and self.worked:
+            self.at, self.marks, self.worked = 0, [""] * len(self.tasks), False
+            self.log("Farming: list finished - starting again from the top.")
+        else:
+            self.finished = True
+            why = " (every goal was already reached, so repeating it would do nothing)" if self.repeat else ""
+            self.notify(f"Farming list finished{why}. Keeping the last task going.")
+        self.save()
+
+    def status(self):
+        """One line for the window."""
+        t = self.task()
+        if not self.on or not t:
+            return "Off"
+        if self.finished:
+            return "List finished - keeping the last task going"
+        if self.value is None:
+            return f"Task {self.at + 1} of {len(self.tasks)}: getting set up"
+        left = self.left(t, self.value)
+        return f"Task {self.at + 1} of {len(self.tasks)}: {short(self.value)} now, {short(max(0, left))} to go"

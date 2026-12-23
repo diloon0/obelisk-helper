@@ -1,0 +1,330 @@
+"""The farming task list against a pretend game. Touches neither the real game nor data/.
+python tests/test_farming.py"""
+import os, sys, tempfile
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.argv = [sys.argv[0], "--no-lock"]
+sys.path.insert(0, HERE)
+import farming, readers      # noqa: E402
+
+TMP = tempfile.mkdtemp()
+
+
+class TookOver(Exception):
+    pass
+
+
+class Pretend:
+    """Behaves like the game as far as the list can tell, and objects to anything forbidden."""
+
+    def __init__(self):
+        self.t = 1_000_000 * 1800.0
+        self.fl, self.auto, self.cherry, self.ticked = 46, "veinmorpher", True, False
+        self.v = {"level": 174.0, "gold": 1e9, "Lapis": 1e6, "Gemini": 100.0, "Beach Veins": 1000.0, "Tin": 5e6}
+        self.rate = {"level": 0, "gold": 1e6, "Lapis": 1000.0, "Gemini": .01, "Beach Veins": 1.0, "Tin": 0}
+        self.needs_floor = {"Lapis": 43, "Beach Veins": 50, "Gemini": 60}
+        self.stars = {"Gemini": 60}
+        self.c = {"number": 635, "points": 336, "have": 0.0, "need": 60000.0, "floor": 30}
+        self.blind, self.broken, self.takeover, self.menu = set(), set(), 0, False
+        self.travels = self.bomb_sets = self.ticks = self.uses = 0
+
+    def pass_time(self, s):
+        self.t += s
+        for k, r in self.rate.items():
+            if self.needs_floor.get(k, self.fl) == self.fl:
+                self.v[k] += r * s
+        if self.fl == self.c["floor"]:
+            self.c["have"] += 100.0 * s
+        while self.ticked and self.c["have"] >= self.c["need"]:
+            self.c.update(number=self.c["number"] + 1, points=self.c["points"] + 13, have=0.0,
+                          floor=31 if self.c["floor"] == 30 else 30)
+
+    def use(self, what):
+        self.uses += 1
+        self.menu = True
+        if self.takeover and self.uses >= self.takeover:
+            raise TookOver
+        return what not in self.broken
+
+    def home(self):
+        self.menu = False
+        return True
+
+    def top_bar(self, k):
+        return None if not self.use("bar") or k in self.blind else float(self.v[k])
+
+    def resource(self, tab, name, kind="ore"):
+        want = "bag" if name in readers.VEINS else "star" if name in readers.STARS else "w1" if name in readers.ORES[1] else "w2"
+        assert tab == want, (tab, name)
+        return None if not self.use("resources") or name in self.blind else float(int(self.v[name]))
+
+    def contract(self):
+        return None if not self.use("contracts") or "contracts" in self.blind else dict(self.c, auto=self.ticked)
+
+    def set_auto_complete(self, want):
+        if not self.use("tick"):
+            return False
+        self.ticks += self.ticked != want
+        self.ticked = want
+        return True
+
+    def floor(self, go=None):
+        if not self.use("floors"):
+            return None
+        if go and go != self.fl:
+            self.fl = go
+            self.travels += 1
+        return self.fl
+
+    def star_floor(self, name):
+        return None if not self.use("floors") else self.stars.get(name, 0)
+
+    def set_autobomb(self, bomb):
+        if not self.use("bombs"):
+            return False
+        self.bomb_sets += self.auto != bomb
+        self.auto = bomb
+        return True
+
+
+def T(kind, goal, item=None, floor=None, bombing="none", bomb=None, count="total"):
+    t = dict(kind=kind, goal=goal, item=item, floor=floor, bombing=bombing, bomb=bomb, count=count)
+    assert farming.problem(t) is None, farming.problem(t)
+    return t
+
+
+N = [0]
+
+
+def farm(tasks, repeat=False):
+    N[0] += 1
+    said, told = [], []
+    f = farming.Farm(said.append, told.append, os.path.join(TMP, f"{N[0]}.json"))
+    f.said, f.told, f.repeat = said, told, repeat
+    f.set_tasks(tasks)
+    f.switch(True)
+    return f
+
+
+def run(f, g, secs, until=lambda: False, tick=5.0):
+    end = g.t + secs
+    while g.t < end and not until():
+        f.step(g.t, g)
+        assert not g.menu, "left a menu open"
+        if g.auto:
+            assert g.cherry
+        if f.contracting() is False and not f.owe_untick:
+            assert not g.ticked, "Auto Complete left ticked"
+        if f.on and f.bombing() == "rainbow" and f.ready:
+            assert g.auto is None, "autobomb together with rainbow bombing"
+        g.pass_time(tick)
+
+
+tests = []
+
+
+def test(fn):
+    tests.append(fn)
+
+
+@test
+def one_after_the_other():
+    g = Pretend()
+    f = farm([T("ore", 2_000_000, "Lapis", 43, "auto", "plenty"), T("vein", 500, "Beach Veins", 50, count="more"), T("gold", 3e9)])
+    run(f, g, 100, lambda: f.ready)
+    assert (g.fl, g.auto) == (43, "plenty")
+    run(f, g, 5000, lambda: f.at == 1)
+    assert f.at == 1 and g.v["Lapis"] >= 2e6 and f.marks[0] == "done"
+    began = g.v["Beach Veins"]
+    run(f, g, 5000, lambda: f.at == 2)
+    assert g.fl == 50 and g.auto is None and g.v["Beach Veins"] >= began + 490
+    run(f, g, 9000, lambda: f.finished)
+    assert f.finished and len(f.told) == 1 and g.v["gold"] >= 3e9
+
+
+@test
+def never_done_while_unreadable():
+    g = Pretend(); g.blind.add("Lapis"); g.v["Lapis"] = 9e9
+    f = farm([T("ore", 2_000_000, "Lapis", 43), T("gold", 5e12)])
+    run(f, g, 60)
+    assert f.at == 0 and f.marks[0] == ""
+    run(f, g, 600, lambda: f.at == 1)
+    assert f.marks[0] == "stuck" and "stuck" in f.told[0]
+
+
+@test
+def window_wont_open_then_does():
+    g = Pretend(); g.broken.add("floors")
+    f = farm([T("ore", 2_000_000, "Lapis", 43), T("gold", 5e12)])
+    run(f, g, 50); g.broken.clear(); run(f, g, 60)
+    assert f.at == 0 and f.ready and g.fl == 43 and not f.told
+
+
+@test
+def already_reached_goals_are_passed_over_and_dont_loop():
+    g = Pretend(); g.v["Lapis"] = 9e6
+    f = farm([T("ore", 2_000_000, "Lapis", 43), T("gold", 5e8)], repeat=True)
+    run(f, g, 600)
+    assert f.finished and len(f.told) == 1 and f.marks == ["done", "done"]
+
+
+@test
+def repeats_from_the_top():
+    g = Pretend()
+    f = farm([T("ore", 100_000, "Lapis", 43, count="more"), T("vein", 100, "Beach Veins", 50, count="more")], repeat=True)
+    run(f, g, 20000, lambda: sum("again" in s for s in f.said) >= 2)
+    assert not f.finished and not f.told and sum("again" in s for s in f.said) == 2
+
+
+@test
+def not_repeating_keeps_the_last_farming_going():
+    g = Pretend()
+    f = farm([T("ore", 100_000, "Lapis", 43, "auto", "plenty", count="more")])
+    run(f, g, 5000, lambda: f.finished)
+    g.fl, g.auto = 46, None
+    run(f, g, 2000)
+    assert (g.fl, g.auto) == (43, "plenty") and len(f.told) == 1
+
+
+@test
+def contracts_tick_follow_and_untick():
+    g = Pretend()
+    f = farm([T("contracts", 3, count="done", bombing="rainbow"), T("gold", 5e12, floor=40)])
+    run(f, g, 60)
+    assert g.ticked and g.fl == 30 and g.auto is None
+    run(f, g, 9000, lambda: f.at == 1)
+    run(f, g, 60)
+    assert g.c["number"] >= 638 and not g.ticked and g.fl == 40 and g.travels >= 4
+
+
+@test
+def contract_points():
+    g = Pretend()
+    f = farm([T("contracts", 360)])
+    run(f, g, 9000, lambda: f.finished)
+    run(f, g, 60)
+    assert g.c["points"] >= 360 and not g.ticked
+
+
+@test
+def contract_points_already_there_never_ticks():
+    g = Pretend()
+    f = farm([T("contracts", 300)])
+    run(f, g, 100)
+    assert f.finished and g.ticks == 0
+
+
+@test
+def auto_complete_is_unticked_whatever_ends_the_task():
+    for how in ("skip", "off", "stuck", "delete", "restart"):
+        g = Pretend()
+        a, b = T("contracts", 50, count="done"), T("gold", 5e12)
+        f = farm([a, b])
+        run(f, g, 60)
+        assert g.ticked, how
+        if how == "skip":
+            f.skip()
+        elif how == "off":
+            f.switch(False)
+        elif how == "stuck":
+            g.blind.add("contracts")
+        elif how == "delete":
+            f.set_tasks([b])
+        else:
+            path = f.path
+            f = farming.Farm(lambda s: None, lambda s: None, path)       # the helper was restarted
+            assert f.owe_untick and f.contracting()
+            f.skip()
+        for _ in range(400):
+            f.step(g.t, g); g.pass_time(5)
+        assert not g.ticked and not f.owe_untick, how
+
+
+@test
+def you_take_over_midway_and_it_confirms_everything_after():
+    g = Pretend()
+    f = farm([T("contracts", 50, count="done", bombing="auto", bomb="exp")])
+    g.takeover = 3
+    try:
+        run(f, g, 60)
+        raise AssertionError("no takeover")
+    except TookOver:
+        assert g.menu                                    # the menu stays as it is: the game is yours
+    g.takeover, g.menu = 0, False
+    f.back_off(); run(f, g, 60)
+    assert g.ticked and f.ready
+    g.ticked, g.fl, g.auto = False, 12, "cherry"         # you changed all of it
+    f.back_off(); run(f, g, 60)
+    assert (g.ticked, g.fl, g.auto) == (True, 30, "exp")
+
+
+@test
+def nothing_is_touched_when_all_is_right():
+    g = Pretend()
+    f = farm([T("ore", 2e9, "Lapis", 43, "auto", "plenty")])
+    run(f, g, 60)
+    n = g.travels, g.bomb_sets
+    for _ in range(5):
+        f.back_off(); run(f, g, 60)
+    assert (g.travels, g.bomb_sets) == n
+
+
+@test
+def stars_move():
+    g = Pretend()
+    f = farm([T("star", 150, "Gemini")])
+    run(f, g, 60); assert g.fl == 60
+    g.stars["Gemini"] = g.needs_floor["Gemini"] = 41
+    run(f, g, 1900); assert g.fl == 41
+    del g.stars["Gemini"]; run(f, g, 1800); assert g.fl == 41 and not f.told
+    g.stars["Gemini"] = 7; run(f, g, 1900); assert g.fl == 7
+
+
+@test
+def no_progress_moves_on():
+    g = Pretend()
+    f = farm([T("ore", 1e9, "Tin", 1), T("level", 175)])
+    run(f, g, 4 * 3600, lambda: f.at == 1, tick=30)
+    assert f.marks[0] == "stuck"
+    run(f, g, 24 * 3600, tick=60)                        # levels can take days: never stuck
+    assert f.at == 1 and not f.finished
+
+
+@test
+def checks_arent_too_often():
+    g = Pretend()
+    f = farm([T("ore", 100e6, "Lapis", 43)])
+    run(f, g, 3600); n = g.uses
+    assert n < 60, n
+
+
+@test
+def restart_carries_on():
+    g = Pretend()
+    f = farm([T("vein", 10, "Beach Veins", 50, count="more"), T("ore", 500_000, "Lapis", 43, count="more")])
+    run(f, g, 2000, lambda: f.at == 1 and f.start is not None)
+    start = f.start; run(f, g, 200)
+    f2 = farming.Farm(lambda s: None, lambda s: None, f.path)
+    assert (f2.on, f2.at, f2.start, f2.marks) == (True, 1, start, ["done", ""])
+
+
+@test
+def numbers_and_words():
+    P = farming.parse
+    assert [P(x) for x in ("200m", "1.5B", "1,500", "2 t", "", "abc", "-5", "0", "nan", "m")] == [200_000_000, 1_500_000_000, 1500, 2 * 10**12] + [None] * 6
+    assert farming.short(200e6) == "200m" and farming.short(1500) == "1,500"
+    assert farming.problem(dict(kind="ore", goal=5, item="Nope")) and farming.problem(dict(kind="gold", goal=0))
+    assert farming.problem(dict(kind="gold", goal=5, floor=63)) and farming.problem(dict(kind="gold", goal=5, bombing="auto"))
+
+
+bad = 0
+for t in tests:
+    try:
+        t()
+    except Exception as e:
+        bad += 1
+        tb = e.__traceback__
+        while tb.tb_next:
+            tb = tb.tb_next
+        print(f"FAILED {t.__name__}: {type(e).__name__} {e} (line {tb.tb_lineno} of {os.path.basename(tb.tb_frame.f_code.co_filename)})")
+print(f"{len(tests) - bad} of {len(tests)} right")
+sys.exit(bool(bad))
