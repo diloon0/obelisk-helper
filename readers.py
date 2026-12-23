@@ -117,7 +117,7 @@ def number(s):
     m = re.fullmatch(r"(\d{1,3}(?:\.\d{1,3})?)([kmbtq])|(\d+)", s or "")
     if not m:
         return None
-    return float(m[3]) if m[3] else round(float(m[1]) * UNITS[m[2]])
+    return int(m[3]) if m[3] else round(float(m[1]) * UNITS[m[2]])
 
 
 def field(img, L, name):

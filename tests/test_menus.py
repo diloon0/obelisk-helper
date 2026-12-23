@@ -6,6 +6,7 @@ PICS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "hits", "menu_pi
 sys.argv = [sys.argv[0], "--no-lock"]
 sys.path.insert(0, HERE)
 import cv2      # noqa: E402
+import numpy as np      # noqa: E402
 import event_collector as ec, menus, readers, tools_glyphs      # noqa: E402
 
 ims, bad = {}, []
@@ -50,6 +51,22 @@ check("autobomb", (readers.autobomb_on(*pic("home")), readers.cherry_saved(*pic(
 check("auto complete", tuple(readers.auto_complete(*pic(p)) for p in ("contracts", "contracts@ticked", "craft")), (False, True, None))
 for t, v in (("17.44m", 17440000), ("98.46b", 98460000000), ("336", 336), ("1.571t", 1571000000000), ("17..4m", None), ("", None)):
     check("number " + t, readers.number(t), v)
+# a contract's bar fills up behind its number: dark, half and fully green (painted from the bar's own green)
+im, L = pic("contracts")
+x0, y0, x1, y1 = L.box(readers.FIELDS["progress"])
+gx = L.pt(*readers.S(1012, 245))[0]
+for share in (0, .3, .5, .7, 1):
+    q = im.copy()
+    w = int((x1 - x0) * share)
+    if w:
+        a = q[y0:y1, x0:x0 + w].astype(float)
+        dark = np.median(a, 1, keepdims=True)
+        k = np.clip((a.min(2, keepdims=True) - dark.min(2, keepdims=True)) / (250 - dark.min(2, keepdims=True)), 0, 1)
+        green = im[y0:y1, gx:gx + 1].astype(float)
+        q[y0:y1, x0:x0 + w] = (green * (1 - k) + 255 * k).astype(np.uint8)
+    check(f"contract bar {share:.0%} full", readers.progress(q, L), (17440000, 213300000))
+    if share == .7:
+        cv2.imwrite(os.path.join(os.environ.get("TEMP", "."), "bar70.png"), q[y0 - 10:y1 + 10, x0 - 60:x1 + 60])
 im, L = pic("home")
 t0 = time.perf_counter()
 for _ in range(200):

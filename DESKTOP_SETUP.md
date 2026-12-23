@@ -158,3 +158,11 @@ literal explanations. Work through the steps above, doing the parts you can and 
    - Start the helper as above. It starts OBS in the tray. Press F9 (or run
      `python -c "import obsws; print(obsws.save_replay())"`): a "Replay ….mp4" should appear in
      Videos\Obelisk replays.
+
+## The Farming tab (added December 23, 2026)
+- A list of tasks: farm, check, then keep going or start the next one. `farming.py` decides, `navigate.py` taps, `menus.py` and `readers.py` recognise and read, `farmtab.py` is the tab. The list is kept in `data/farm_tasks.json`.
+- While the list is on, it alone moves the mine: "Star farming", "Farm Contracts after bombing" and the floor step are held back. The floor bomber only works during a task set to "Bomb rainbow floors".
+- It never autobombs unless the small cherry button is green, and never presses "Complete" in Contracts.
+- Every tap is timed in `hits/step_times.csv`. `python steps.py` lists the slowest and least reliable steps.
+- Tests, which touch nothing: `python tests/test_menus.py`, `python tests/test_farming.py`, `python tests/test_app_farming.py`.
+- After a game update that changes how a menu looks: save new pictures in `hits/menu_pictures` (`<screen>.png`, `<screen>@anything.png`) and run `tools_fingerprints.py`, `tools_glyphs.py` and `tools_bombs.py` on that folder. Take the mining screen on several different floors.
