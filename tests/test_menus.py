@@ -2,7 +2,9 @@
 Taps nothing and writes nothing.   python tests/test_menus.py [picture folder]"""
 import glob, os, sys, time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PICS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "hits", "menu_pictures")
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+PICS = ARGS[0] if ARGS else os.path.join(HERE, "hits", "menu_pictures")
+SIZE = next((float(a[7:]) for a in sys.argv if a.startswith("--size=")), 1.0)     # e.g. 0.677: the screen over Parsec
 sys.argv = [sys.argv[0], "--no-lock"]
 sys.path.insert(0, HERE)
 import cv2      # noqa: E402
@@ -15,7 +17,10 @@ ims, bad = {}, []
 def pic(name):
     if name not in ims:
         im = cv2.imread(os.path.join(PICS, name + ".png"))
-        ims[name] = im, ec.Layout(ec._find_mauve(im) or (369, 45, 2.041994750656168))
+        x, y, s = ec._find_mauve(im) or (369, 45, 2.041994750656168)
+        if SIZE != 1:
+            im = cv2.resize(im, None, fx=SIZE, fy=SIZE, interpolation=cv2.INTER_AREA)
+        ims[name] = im, ec.Layout((x * SIZE, y * SIZE, s * SIZE))
     return ims[name]
 
 
@@ -48,7 +53,8 @@ check("floor, other world", readers.current_floor(*pic("floors_w1"), 1), None)
 check("stars", readers.star_floors(*pic("floors_w1"), 1),
       {"Libra": 4, "Sagittarius": 7, "Leo": 13, "Scorpio": 21, "Aries": 26, "Taurus": 36, "Virgo": 41})
 check("autobomb", (readers.autobomb_on(*pic("home")), readers.cherry_saved(*pic("home"))), (True, True))
-check("auto complete", tuple(readers.auto_complete(*pic(p)) for p in ("contracts", "contracts@ticked", "craft")), (False, True, None))
+check("auto complete", tuple(readers.auto_complete(*pic(p)) for p in ("contracts", "contracts@ticked", "craft", "home", "sell", "store", "upgrades", "cloud", "floors", "resources")),
+      (False, True) + (None,) * 8)
 for t, v in (("17.44m", 17440000), ("98.46b", 98460000000), ("336", 336), ("1.571t", 1571000000000), ("17..4m", None), ("", None)):
     check("number " + t, readers.number(t), v)
 # a contract's bar fills up behind its number: dark, half and fully green (painted from the bar's own green)

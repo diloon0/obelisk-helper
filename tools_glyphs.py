@@ -27,14 +27,29 @@ def fields():
     return out
 
 
-def samples(folder, want=None):
+SIZES = (1.0, 0.677, 0.6, 0.8)     # as taken (4K), and as the game looks on a smaller screen (0.677: over Parsec)
+
+
+def samples(folder, want=None, sizes=SIZES):
+    out, bad = [], []
+    for z in sizes:
+        o, b = _samples(folder, want, z)
+        out += o
+        bad += b
+    return out, bad
+
+
+def _samples(folder, want, size):
     ims, out, bad = {}, [], []
     for n, (pic, box, t) in enumerate(fields()):
         if want and not want(n):
             continue
         if pic not in ims:
             im = cv2.imread(os.path.join(folder, pic + ".png"))
-            ims[pic] = im, ec.Layout(ec._find_mauve(im))
+            x, y, s = ec._find_mauve(im)
+            if size != 1:
+                im = cv2.resize(im, None, fx=size, fy=size, interpolation=cv2.INTER_AREA)
+            ims[pic] = im, ec.Layout((x * size, y * size, s * size))
         c = readers.cells(*ims[pic], box)
         if len(c) != len(t):
             bad.append((pic, t, len(c)))
@@ -58,13 +73,14 @@ if __name__ == "__main__":
         im = cv2.imread(os.path.join(ARGS[0], pic + ".png"))
         stars.update({n: readers.star_tile(im, ec.Layout(ec._find_mauve(im)), k) for n, k in f.items()})
     np.savez_compressed(readers.STAR_TILES, **stars)
-    S, bad = samples(ARGS[0])
-    a, c = atlas(S)
+    a, c = atlas(samples(ARGS[0], sizes=(1.0,))[0])
     # two different characters that look alike mean a wrong known value: say so instead of learning it
     d = np.abs(c[:, None].astype(int) - c[None]).mean((2, 3)) / 255 + (a[:, None] == a[None])
     i, j = np.unravel_index(d.argmin(), d.shape)
     print(f"closest two different characters: {a[i]} and {a[j]}, {d.min():.3f} apart")
     if d.min() < 0.08:
         sys.exit("A known value in tests/readings.json must be wrong - nothing saved.")
+    S, bad = samples(ARGS[0])
+    a, c = atlas(S)
     np.savez_compressed(readers.ATLAS, chars=a, cells=c)
     print(len(S), "characters ->", len(a), "patterns:", "".join(sorted(set(a))), "| wrong character count:", bad)

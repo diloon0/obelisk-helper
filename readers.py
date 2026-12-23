@@ -237,12 +237,13 @@ def bomb_scores(img, L, at, slack=2):
 
 
 def bomb_in_slot(img, L, bomb):
-    """Is `bomb` in its place in the bomb grid? (Numbers cover part of the drawing, so a looser look.)"""
+    """Is `bomb` in its place in the bomb grid? Numbers cover part of the drawing, so this is a looser look;
+    after the tap, the selected bomb's own uncovered picture is what counts."""
     s = bomb_scores(img, L, BOMB_SLOTS[bomb])
-    return s[bomb] >= 0.6 and s[bomb] >= max(v for k, v in s.items() if k != bomb) + 0.1
+    return s[bomb] >= 0.55 and s[bomb] >= max(v for k, v in s.items() if k != bomb) + 0.02
 
 
-def bomb_at(img, L, at, need=0.7):
+def bomb_at(img, L, at, need=0.6):
     """Which bomb is drawn at a spot, or None if that isn't clear."""
     s = sorted(bomb_scores(img, L, at).items(), key=lambda t: -t[1])
     return s[0][0] if s[0][1] >= need and s[0][1] - s[1][1] >= 0.2 else None
@@ -250,15 +251,19 @@ def bomb_at(img, L, at, need=0.7):
 
 # ---------------------------------------------------------------- switches
 FACE_GREENS = (GREEN, (66, 181, 24))
-AUTO_FACE = [(257.6, 600), (257.6, 603), (282.4, 600), (282.4, 603)]          # beside the word Stop / Auto
-CHERRY_FACE = [(299.9, 601.4), (299.9, 609), (312.9, 601.4), (312.9, 609.8)]  # beside the pause bars
+AUTO_FACE, CHERRY_FACE = _box(255, 595, 285, 609), _box(296, 597, 316, 612)
 
 
-def _face(img, L, spots):
-    """'green', 'red' or None: a button's colour, from four spots of its face (three must agree)."""
-    g = sum(any(_is(img, L, S(x, y), 0, 0, c) for c in FACE_GREENS) for x, y in spots)
-    r = sum(_is(img, L, S(x, y), 0, 0, RED) for x, y in spots)
-    return "green" if g >= 3 else "red" if r >= 3 else None
+def _face(img, L, box):
+    """'green', 'red' or None: a button's colour, by how much of its face has the game's green or red
+    (its words and symbols cover the rest). Works at any window size."""
+    x0, y0, x1, y1 = L.box(box)
+    p = img[max(0, y0):y1, max(0, x0):x1].astype(np.int16)
+    if p.size == 0:
+        return None
+    g = np.logical_or.reduce([np.abs(p - c).max(-1) <= 40 for c in FACE_GREENS]).mean()
+    r = (np.abs(p - RED).max(-1) <= 40).mean()
+    return "green" if g > 0.09 and r < 0.05 else "red" if r > 0.2 and g < 0.08 else None
 
 
 def autobomb_on(img, L):
@@ -273,8 +278,16 @@ def cherry_saved(img, L):
 
 def auto_complete(img, L):
     """Contracts' Auto Complete box: True (ticked), False (empty) or None (not showing)."""
-    if not _is(img, L, S(939, 163.7), 0, 0, (33, 154, 239)) and not _is(img, L, S(929.5, 172), 0, 0, (33, 154, 239)):
+    x0, y0, x1, y1 = L.box(_box(925, 160, 953, 186))
+    f = img[y0:y1, x0:x1].astype(np.int16)
+    if f.size == 0:
+        return None
+    gold = np.logical_or.reduce([np.abs(f - c).max(-1) <= 40 for c in ((33, 154, 239), (66, 211, 255), (16, 93, 206))]).mean()
+    if gold < 0.15:                                        # no golden frame here: not the box
         return None
     x0, y0, x1, y1 = L.box(_box(933, 166, 945, 179))
-    p = img[y0:y1, x0:x1].min(-1)
-    return bool((p > 190).mean() > .15)
+    f = img[y0:y1, x0:x1].astype(np.int16)
+    white, dark = (f.min(-1) > 190).mean(), (np.abs(f - (74, 56, 41)).max(-1) <= 25).mean()
+    if dark < 0.15:                                        # nor its dark inside
+        return None
+    return True if white > 0.15 else False if white < 0.03 else None

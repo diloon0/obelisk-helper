@@ -304,8 +304,10 @@ class Nav:
         have = self.read(readers.auto_complete, b)
         if have is None:
             return False
+        page = menus.SCREENS["contracts"]                     # in the very frame before the tap, so it can't land elsewhere
+        b.append((*page.xy.min(0), *page.xy.max(0)))
         return have == want or self.press("auto complete " + ("on" if want else "off"), readers.AUTO_COMPLETE, b,
-                                          lambda im, L: readers.auto_complete(im, L) is (not want),
+                                          lambda im, L: page.ok(im, L) and readers.auto_complete(im, L) is (not want),
                                           lambda im, L: readers.auto_complete(im, L) is want)
 
     def contract(self):
