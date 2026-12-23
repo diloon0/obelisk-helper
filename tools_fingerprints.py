@@ -51,6 +51,9 @@ def candidates(pics, zones):
         hi = cv2.dilate(im, np.ones((2 * FLAT + 1,) * 2, np.uint8))
         a, b = lo[pts[:, 1], pts[:, 0]].astype(int), hi[pts[:, 1], pts[:, 0]].astype(int)
         ok &= (np.abs(a - col).max(-1) <= 12) & (np.abs(b - col).max(-1) <= 12)
+    if zones == [MINE]:             # only the buttons themselves: the gaps between them show the floor's scenery
+        r = col[:, 2]
+        ok &= ((r > 110) & (col[:, :2].max(1) < 75)) | (col.min(1) > 190)
     return pts[ok] + (x0, y0), col[ok]
 
 

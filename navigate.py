@@ -33,13 +33,27 @@ class Nav:
         pre = FIRST_TAB.get(screen)
         return [n for n in menus.SCREENS if n.startswith(pre)] if pre else [screen]
 
-    def where(self):
-        """The screen beside or over the mine right now ('home' = the plain mining screen), or None."""
+    def where(self, patience=1.0):
+        """The screen showing ('home' = the plain mining screen). An unclear look (a menu still sliding, a
+        tooltip) is followed by the next frame, for `patience` s at most; then None."""
+        t0, looks = time.perf_counter(), 0
+        while True:
+            looks += 1
+            w = self.where_now()
+            if w or time.perf_counter() - t0 > patience:
+                if looks > 1:
+                    steps.record(self.procedure, "unclear screen", bool(w), looks, 0, 1e3 * (time.perf_counter() - t0), looks, w or "")
+                return w
+            if self.stop():
+                raise Stop
+
+    def where_now(self):
+        """The screen on the next frame, or None if that look is unclear."""
         ns = [n for n in menus.SCREENS if n != "mine"]
         sc = self.see([menus.SCREENS[n] for n in ns] + [menus.SCREENS["mine"]])
         over = [n for n in ns if n.startswith(("floors", "resources"))]
         best = max(range(len(ns)), key=lambda i: (sc[i] >= menus.SURE and ns[i] in over, sc[i]))
-        if sc[best] < menus.SURE or (ns[best] == "home" and sc[-1] < menus.SURE):
+        if sc[best] < menus.SCREENS[ns[best]].sure or (ns[best] == "home" and sc[-1] < menus.SCREENS["mine"].sure):
             return None
         return ns[best]
 
@@ -59,7 +73,14 @@ class Nav:
                 if self.stop():
                     raise Stop
                 looks += 1
-                if self.see([fp])[0] >= menus.SURE:
+                sc = self.see([fp] + want)
+                hit = [n for n, v in zip(expect, sc[1:]) if v >= menus.SCREENS[n].sure
+                       and (n != "home" or sc[-1] >= menus.SCREENS["mine"].sure)]
+                if hit and sc[0] < menus.SURE:             # it got there by itself (a list that closes on its own)
+                    steps.record(self.procedure, step or button, True, tries - 1, 0, 1e3 * (time.perf_counter() - t0), looks,
+                                 hit[0] + " by itself")
+                    return hit[0]
+                if sc[0] >= menus.SURE:
                     ready = True
                     break
             if not ready:
@@ -72,7 +93,7 @@ class Nav:
                     raise Stop
                 looks += 1
                 sc = self.see(want)
-                hit = [n for n, v in zip(expect, sc) if v >= menus.SURE and (n != "home" or sc[-1] >= menus.SURE)]
+                hit = [n for n, v in zip(expect, sc) if v >= menus.SCREENS[n].sure and (n != "home" or sc[-1] >= menus.SCREENS["mine"].sure)]
                 if hit:
                     now = time.perf_counter()
                     steps.record(self.procedure, step or button, True, tries, 1e3 * (first - t0), 1e3 * (now - tap), looks, hit[0])
@@ -87,8 +108,10 @@ class Nav:
             w = self.where()
             if w == "home":
                 return True
-            x = "floors_x" if w and w.startswith("floors") else "resources_x" if w and w.startswith("resources") else "menu_x"
-            if self.tap(x, "home", "close " + (w or "?").split("_")[0]):
+            if w is None:                            # a popup or something unknown: nothing to tap
+                continue
+            x = "floors_x" if w.startswith("floors") else "resources_x" if w.startswith("resources") else "menu_x"
+            if self.tap(x, "home", "close " + w.split("_")[0]):
                 return True
         return False
 
@@ -170,14 +193,19 @@ class Nav:
             self.ptr.tap(x, y)
             while time.perf_counter() - tap < RETRY:
                 looks += 1
-                here, sc = ec.look(self.top, lambda im: (readers.floor_state(im, self.L, go),
-                                   [menus.SCREENS[k].score(im, self.L) for k in ("home", "mine")]),
+                here, plain = ec.look(self.top, lambda im: (readers.floor_state(im, self.L, go),
+                                   all(menus.SCREENS[k].ok(im, self.L) for k in ("home", "mine"))),
                                    [self.L.box(self.FLOOR_LIST), menus.SCREENS["home"].at(self.L).box,
-                                    menus.SCREENS["mine"].at(self.L).box]) or (None, [0, 0])
-                if here == "here" or min(sc) >= menus.SURE:        # its button turned green, or the list closed itself
+                                    menus.SCREENS["mine"].at(self.L).box]) or (None, False)
+                if here == "here" or plain:        # its button turned green, or the list closed itself
                     now = time.perf_counter()
                     steps.record(self.procedure, "travel", True, tries, 1e3 * (tap - t0), 1e3 * (now - tap), looks,
                                  "green" if here == "here" else "list closed")
+                    while not plain and time.perf_counter() - now < 1.0:     # the list now closes by itself
+                        if self.stop():
+                            raise Stop
+                        plain = self.where_now() == "home"
+                    steps.record(self.procedure, "list closes", plain, 1, 0, 1e3 * (time.perf_counter() - now), 0)
                     return go
         steps.record(self.procedure, "travel", False, tries, 0, 0, looks, f"floor {go}")
         return None

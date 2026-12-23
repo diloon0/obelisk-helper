@@ -55,7 +55,7 @@ def summary(path=None):
     out = []
     for k, rs in by.items():
         ms = sorted(float(r["seen_ms"]) for r in rs if r["ok"] == "1") or [0.0]
-        first = sum(r["ok"] == "1" and r["tries"] == "1" for r in rs)
+        first = sum(r["ok"] == "1" and r["tries"] in "01" for r in rs)
         out.append((k, len(rs), 100 * first / len(rs), ms[len(ms) // 2], ms[min(len(ms) - 1, int(len(ms) * .95))],
                     sum(r["ok"] != "1" for r in rs)))
     return sorted(out, key=lambda r: -r[1] * r[3])

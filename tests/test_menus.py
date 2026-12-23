@@ -35,12 +35,19 @@ for n in names:
 wrong = 0
 for p, box, t in tools_glyphs.fields():
     check(f"{p} number", readers.text(*pic(p), box), t)
+for p in names:
+    if p.startswith("home@bomb_"):
+        check(p, readers.bomb_at(*pic(p), readers.BOMB_SHOWN), p[10:])
+        check(p + " box", readers.bomb_at(*pic(p), readers.BOMB_AUTO), "veinmorpher")
+        check(p + " grid", [k for k in readers.BOMB_NAMES if not readers.bomb_in_slot(*pic(p), k)], [])
+check("autobomb off", [(readers.autobomb_on(*pic(p)), readers.cherry_saved(*pic(p)))
+                       for p in ("home@auto_off", "home@cherry_red", "floors")], [(False, True), (False, False), (None, None)])
 check("floor", readers.current_floor(*pic("floors"), 2), 46)
 check("floor, other world", readers.current_floor(*pic("floors_w1"), 1), None)
 check("stars", readers.star_floors(*pic("floors_w1"), 1),
       {"Libra": 4, "Sagittarius": 7, "Leo": 13, "Scorpio": 21, "Aries": 26, "Taurus": 36, "Virgo": 41})
 check("autobomb", (readers.autobomb_on(*pic("home")), readers.cherry_saved(*pic("home"))), (True, True))
-check("auto complete", (readers.auto_complete(*pic("contracts")), readers.auto_complete(*pic("craft"))), (False, None))
+check("auto complete", tuple(readers.auto_complete(*pic(p)) for p in ("contracts", "contracts@ticked", "craft")), (False, True, None))
 for t, v in (("17.44m", 17440000), ("98.46b", 98460000000), ("336", 336), ("1.571t", 1571000000000), ("17..4m", None), ("", None)):
     check("number " + t, readers.number(t), v)
 im, L = pic("home")
