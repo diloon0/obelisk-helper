@@ -35,6 +35,7 @@ import keepgame                   # noqa: E402
 import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
+import farming, farmtab, navigate      # noqa: E402
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
 
@@ -153,6 +154,7 @@ class Engine(threading.Thread):
         self.freebie_force = False                # "Claim now" on the Controls tab
         self.next_barrage = time.time() + 120     # the timed fire-all-bombs chore: first 2 min after starting
         self.barrage_force = False                # "Fire now" on the Controls tab
+        self.farm = farming.Farm(self.log, lambda text: self.emit("needs_you", text))     # the Farming tab's list
         # F9: save the last 30 s of frames + what each tick did (hits/replay_*), even if the worker is stuck
         self.replay = replay.Replay(HITS, LOGFILE, self._replay_saved)
         if "--no-lock" not in sys.argv:
@@ -287,6 +289,7 @@ class Engine(threading.Thread):
     TICK_PERIOD = 0.16
 
     def tick(self, now):
+        self.farm.do_orders()
         self.tick_stage = "no window"
         top, child = ec.find_windows()
         keep = self.s.get("keep_game_open", False) and not self.dry_run and not TESTING
@@ -350,17 +353,20 @@ class Engine(threading.Thread):
                 self.bd_spotted = now - waited           # for the bomb-timing diagnostics
                 self.fire_bombs(top, seq)
                 if (not getattr(self, "bomb_followups", 0) and self.s.get("farm_contracts", False)  # not follow-ups
-                        and not self.star_farming()):                 # star farming overrules it
+                        and not self.star_farming() and not self.farm.on):    # these overrule it
                     self.farm_contracts(top)
                 return
         self.tick_stage = "chores"
         if self.do_chores(now, top, img, L):
             return
+        self.tick_stage = "farming list"
+        if self.farm_list(now, top, L):
+            return
         self.tick_stage = "floor step"
         if self.step_pending and now >= self.step_pending and not self.touching:
             waited = now - self.step_pending
             self.step_pending = 0.0
-            if waited <= 60 and not self.star_farming():   # star farming overrules the floor step
+            if waited <= 60 and not self.star_farming() and not self.farm.on:   # these overrule the floor step
                 self.step_floor(top)
                 return
         self.tick_stage = "back to the mine"
@@ -477,7 +483,25 @@ class Engine(threading.Thread):
                 break
 
     def star_farming(self):
-        return bool(self.s.get("star_farm_on", False) and self.s.get("star_farm"))
+        """The old single-star switch; the farming list overrules it (only one thing moves the mine)."""
+        return bool(self.s.get("star_farm_on", False) and self.s.get("star_farm")) and not self.farm.on
+
+    def farm_list(self, now, top, L):
+        """The Farming tab's list: at most one short errand, once you're away. -> True if it used the game."""
+        if not self.running or self.dry_run or TESTING or not (self.farm.on or self.farm.owe_untick):
+            return False
+        if self.touching or self.idle_for(now) < float(self.s.get("idle_return_s", 90)):
+            self.farm.back_off()                         # confirm floor, bombs and Auto Complete again afterwards
+            return False
+        if now - getattr(self, "star_live_t", 0) < 0.6 or not self.farm.busy(now):
+            return False
+        self.ptr.release()
+        try:
+            return self.farm.step(now, navigate.Nav(self.ptr, top, L, self.clicks.touching, "farming"))
+        except navigate.Stop:
+            self.log("Farming: you're using the game - stopped what I was doing.")
+            self.farm.back_off()
+            return True
 
     STAR_CHECK = 10.0     # s between looks at the telescope badge
 
@@ -770,7 +794,7 @@ class Engine(threading.Thread):
         looked like the bombed floor still being there."""
         self.replay.add_frame(img)
         now = time.time()
-        if ((self.s.get("rainbow_ping", True) or self.s.get("bomber_on", False))
+        if ((self.s.get("rainbow_ping", True) or self.s.get("bomber_on", False) or self.farm.bombing() == "rainbow")
                 and now - getattr(self, "last_floor", 0) > 0.05):
             self.last_floor = now
             self.floor_check(img, L)
@@ -1747,7 +1771,10 @@ class Engine(threading.Thread):
     def bomber_active(self):
         """The floor bomber is ticked and - when "only while the drone button is green" is on -
         the game's drone-pause button was last seen green."""
-        if not self.s.get("bomber_on", False):
+        plan = self.farm.bombing()               # the farming list decides while it's on: never beside an autobomb
+        if plan is not None and (plan != "rainbow" or not self.farm.ready):
+            return False
+        if not (self.s.get("bomber_on", False) or plan == "rainbow"):
             return False
         return not self.s.get("bomb_by_drones", True) or getattr(self, "drone_state", None) == "green"
 
@@ -1999,6 +2026,7 @@ class App:
         ctl = ttk.Frame(nb, padding=(0, 8))
         nb.add(ctl, text="Controls")
 
+        self.farmtab = farmtab.FarmTab(self, nb, (CARD, FG, MUTED, WARN))
         head = self.section(ctl, "General", "collecting", pady=(4, 4))
         opts = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 6))
         opts.pack(fill="x")

@@ -308,6 +308,22 @@ def restart_carries_on():
 
 
 @test
+def changing_the_list_while_farming():
+    g = Pretend()
+    a, b, c = T("ore", 9e9, "Lapis", 43), T("vein", 9e9, "Beach Veins", 50), T("gold", 5e12, floor=40)
+    f = farm([a, b]); run(f, g, 60)
+    f.order("set_tasks", [b, a]); f.do_orders(); run(f, g, 60)
+    assert f.at == 1 and g.fl == 43                      # moved down: still the one being farmed
+    f.order("set_tasks", [b, c]); f.do_orders(); run(f, g, 60)
+    assert f.at == 1 and g.fl == 40                      # replaced: the new one starts
+    f.order("skip"); f.do_orders(); assert f.finished
+    f.order("set_tasks", [b, c, a]); f.do_orders(); run(f, g, 60)
+    assert not f.finished and f.at == 2 and g.fl == 43   # added after the end: farmed
+    f.order("set_tasks", []); f.do_orders(); run(f, g, 60)
+    assert not f.on and f.status() == "Off"
+
+
+@test
 def numbers_and_words():
     P = farming.parse
     assert [P(x) for x in ("200m", "1.5B", "1,500", "2 t", "", "abc", "-5", "0", "nan", "m")] == [200_000_000, 1_500_000_000, 1500, 2 * 10**12] + [None] * 6
@@ -316,15 +332,20 @@ def numbers_and_words():
     assert farming.problem(dict(kind="gold", goal=5, floor=63)) and farming.problem(dict(kind="gold", goal=5, bombing="auto"))
 
 
-bad = 0
-for t in tests:
-    try:
-        t()
-    except Exception as e:
-        bad += 1
-        tb = e.__traceback__
-        while tb.tb_next:
-            tb = tb.tb_next
-        print(f"FAILED {t.__name__}: {type(e).__name__} {e} (line {tb.tb_lineno} of {os.path.basename(tb.tb_frame.f_code.co_filename)})")
-print(f"{len(tests) - bad} of {len(tests)} right")
-sys.exit(bool(bad))
+def main():
+    bad = 0
+    for t in tests:
+        try:
+            t()
+        except Exception as e:
+            bad += 1
+            tb = e.__traceback__
+            while tb.tb_next:
+                tb = tb.tb_next
+            print(f"FAILED {t.__name__}: {type(e).__name__} {e} (line {tb.tb_lineno} of {os.path.basename(tb.tb_frame.f_code.co_filename)})")
+    print(f"{len(tests) - bad} of {len(tests)} right")
+    sys.exit(bool(bad))
+
+
+if __name__ == "__main__":
+    main()

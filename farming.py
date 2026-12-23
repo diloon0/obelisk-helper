@@ -13,7 +13,7 @@ A task is a small dict:
 This file only decides. Looking and tapping is done by a `game` object (navigate.Nav, or the pretend
 game in tests/test_farming.py). A look that can't be read is None = unknown, never "goal reached".
 """
-import json, os, threading
+import json, os, queue
 import readers, tracker
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -97,7 +97,7 @@ class Farm:
 
     def __init__(self, log=print, notify=lambda text: None, path=None):
         self.log, self.notify, self.path = log, notify, path or FILE
-        self.lock = threading.RLock()
+        self.orders = queue.SimpleQueue()    # what you clicked in the window, done by the helper's own thread
         self.on, self.repeat, self.tasks, self.marks = False, False, [], []
         self.at, self.finished = 0, False
         self.owe_untick = False          # we ticked Auto Complete and haven't unticked it yet
@@ -141,39 +141,56 @@ class Farm:
         os.replace(tmp, self.path)
 
     # ---------------------------------------------------------------- what the app calls
+    def order(self, name, *args):
+        """From the window: have the helper's thread call switch / set_tasks / set_repeat / skip / rewind."""
+        self.orders.put((name, args))
+
+    def do_orders(self):
+        while not self.orders.empty():
+            name, args = self.orders.get()
+            getattr(self, name)(*args)
+
+    def set_repeat(self, on):
+        self.repeat = bool(on)
+        self.save()
+
     def set_tasks(self, tasks):
-        """A new list. If the task being farmed is still in it, it carries on; else the list starts over."""
-        with self.lock:
-            now = self.task()
-            old = {id(t): m for t, m in zip(self.tasks, self.marks)}
-            if now is not None and any(t is now for t in tasks):
-                at = next(i for i, t in enumerate(tasks) if t is now)
-                self.tasks, self.marks, self.at = list(tasks), [old.get(id(t), "") for t in tasks], at
-            else:
-                self.tasks = list(tasks)
-                self.rewind()
-            self.save()
+        """A changed list. The task being farmed carries on if it's still there; if it was removed or
+        changed, the one now in its place starts. New tasks after a finished list get farmed too."""
+        now, at = self.task(), self.at
+        old = {id(t): m for t, m in zip(self.tasks, self.marks)}
+        self.tasks = list(tasks)
+        self.marks = [old.get(id(t), "") for t in tasks]
+        kept = [i for i, t in enumerate(tasks) if t is now]
+        if kept:
+            self.at = kept[0]
+            if self.finished and self.at + 1 < len(tasks):
+                self.at, self.finished, self.start = self.at + 1, False, None
+                self.fresh()
+        else:
+            self.at, self.finished, self.start = (at if at < len(tasks) else 0), False, None
+            self.fresh()
+        if not tasks:
+            self.on = False
+        self.save()
 
     def rewind(self):
-        with self.lock:
-            self.at, self.marks, self.finished = 0, [""] * len(self.tasks), False
-            self.start, self.worked = None, False
-            self.fresh()
-            self.save()
+        self.at, self.marks, self.finished = 0, [""] * len(self.tasks), False
+        self.start, self.worked = None, False
+        self.fresh()
+        self.save()
 
     def switch(self, on):
-        with self.lock:
-            self.on = bool(on) and bool(self.tasks)
-            if self.on and self.finished:
-                self.rewind()
-            self.fresh()
-            self.save()
+        self.on = bool(on) and bool(self.tasks)
+        if self.on and self.finished:
+            self.rewind()
+        self.fresh()
+        self.save()
 
     def skip(self):
-        with self.lock:
-            if self.on and self.task() and not self.finished:
-                self.log(f"Farming: skipped \"{title(self.task())}\".")
-                self.leave("skipped")
+        if self.on and self.task() and not self.finished:
+            self.log(f"Farming: skipped \"{title(self.task())}\".")
+            self.leave("skipped")
 
     def back_off(self):
         """You used the game: confirm floor, bombing and Auto Complete again before farming on."""
@@ -199,18 +216,17 @@ class Farm:
     # ---------------------------------------------------------------- one step
     def step(self, now, game):
         """Do what's due. -> True if the game was used."""
-        with self.lock:
-            if not self.busy(now):
-                return False
-            if self.owe_untick and not self.contracting():          # whatever ended the Contracts task
-                if not self.untick(game):
-                    self.again(now, "couldn't untick Contracts' Auto Complete box")
-            elif not self.ready:
-                self.set_up(now, game)
-            else:
-                self.check(now, game)
-            game.home()                      # not reached when you took over (navigate.Stop): the game is yours then
-            return True
+        if not self.busy(now):
+            return False
+        if self.owe_untick and not self.contracting():          # whatever ended the Contracts task
+            if not self.untick(game):
+                self.again(now, "couldn't untick Contracts' Auto Complete box")
+        elif not self.ready:
+            self.set_up(now, game)
+        else:
+            self.check(now, game)
+        game.home()                      # not reached when you took over (navigate.Stop): the game is yours then
+        return True
 
     def untick(self, game):
         if game.set_auto_complete(False):
