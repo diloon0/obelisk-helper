@@ -1773,7 +1773,7 @@ class Engine(threading.Thread):
         """The floor bomber is ticked and - when "only while the drone button is green" is on -
         the game's drone-pause button was last seen green."""
         plan = self.farm.bombing()               # the farming list decides while it's on: never beside an autobomb
-        if plan is not None and (plan != "rainbow" or not self.farm.ready):
+        if plan is not None and (plan != "rainbow" or not self.farm.armed):
             return False
         if not (self.s.get("bomber_on", False) or plan == "rainbow"):
             return False

@@ -328,15 +328,16 @@ class Nav:
                                           lambda im, L: readers.auto_complete(im, L) is want)
 
     def contract(self):
-        """The open Contracts menu -> dict(number, points, floor, have, need, auto), or None if anything is unreadable."""
+        """The open Contracts menu -> dict(number, auto, points, floor), or None if the number or the Auto Complete
+        box is unreadable. points and floor are None when only they are: not every look needs them."""
         if self.go_to("contracts") != "contracts":
             return None
+
         def look(im, L):
-            v = [readers.field(im, L, k) for k in ("contract", "points", "contract_floor")]
-            p, a = readers.progress(im, L), readers.auto_complete(im, L)
-            return None if None in v or p is None or a is None else (*v, *p, a)
-        got = self.read(look, [readers.FIELDS[k] for k in ("contract", "points", "contract_floor", "progress")] + [self.TICK_BOX])
-        return got and dict(zip(("number", "points", "floor", "have", "need", "auto"), got))
+            n, a = readers.field(im, L, "contract"), readers.auto_complete(im, L)
+            return None if n is None or a is None else (n, a, readers.field(im, L, "points"), readers.field(im, L, "contract_floor"))
+        got = self.read(look, [readers.FIELDS[k] for k in ("contract", "points", "contract_floor")] + [self.TICK_BOX])
+        return got and dict(zip(("number", "auto", "points", "floor"), got))
 
     def star_floor(self, name):
         """The floor a star is on right now, 0 if it's on none of them, None if the list can't be read."""

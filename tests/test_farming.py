@@ -59,7 +59,10 @@ class Pretend:
         return None if not self.use("resources") or name in self.blind else float(int(self.v[name]))
 
     def contract(self):
-        return None if not self.use("contracts") or "contracts" in self.blind else dict(self.c, auto=self.ticked)
+        if not self.use("contracts") or "contracts" in self.blind:
+            return None
+        return {k: None if "contract " + k in self.blind else v for k, v in
+                (("number", self.c["number"]), ("auto", self.ticked), ("points", self.c["points"]), ("floor", self.c["floor"]))}
 
     def set_auto_complete(self, want):
         if not self.use("tick"):
@@ -123,8 +126,8 @@ def run(f, g, secs, until=lambda: False, tick=5.0):
             assert g.drones == ("g_rainbow" if f.bombing() == "rainbow" else "off"), "drones pause on the wrong thing"
         if f.contracting() is False and not f.owe_untick:
             assert not g.ticked, "Auto Complete left ticked"
-        if f.on and f.bombing() == "rainbow" and f.ready:
-            assert g.auto is None, "autobomb together with rainbow bombing"
+        if f.on and f.bombing() == "rainbow" and (f.ready or f.armed):
+            assert g.auto is None and g.drones == "g_rainbow", "autobomb together with rainbow bombing"
         g.pass_time(tick)
 
 
@@ -354,6 +357,25 @@ def says_what_it_cannot_read():
     f = farm([T("contracts", 640, count="number"), T("gold", 9e12)])
     run(f, g, 5); assert "couldn't read the Contracts menu" in f.status(), f.status()
     g.broken.clear(); run(f, g, 60); assert f.at == 0 and "to go" in f.status(), f.status()
+
+
+@test
+def bombing_never_waits_for_the_contracts_menu():
+    g = Pretend(); g.blind.add("contracts")              # Dec 23: one unreadable number there stopped all bombing
+    f = farm([T("contracts", 640, count="number", bombing="rainbow"), T("gold", 9e12)])
+    run(f, g, 60); assert f.armed and not f.ready and g.auto is None and g.drones == "g_rainbow"
+    g.auto, g.drones = "exp", "off"; f.back_off(); assert not f.armed          # you changed things: not until confirmed
+    run(f, g, 25); assert f.armed and g.auto is None and g.drones == "g_rainbow"
+
+
+@test
+def same_contract_number_means_stay():
+    g = Pretend(); g.c["need"] = 1e12
+    f = farm([T("contracts", 640, count="number")])
+    run(f, g, 600); assert g.fl == 30 and g.travels == 1
+    g.blind.add("contract floor"); run(f, g, 2000); assert f.at == 0 and f.ready and g.travels == 1 and not f.told
+    g.fl = 5; f.back_off(); run(f, g, 60); assert g.fl == 30                    # you moved the mine: back to its floor
+    g.blind.clear(); g.c["need"] = 60000.0; run(f, g, 900); assert g.c["number"] > 636 and g.travels > 3
 
 
 @test

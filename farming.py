@@ -30,10 +30,10 @@ UNIT = {"k": 1e3, "m": 1e6, "b": 1e9, "t": 1e12}
 CHEAP = ("level", "gold")            # read from the mining screen, nothing to open
 
 FAST, SETUP_EVERY = 15.0, 900.0      # s between looks at level/gold; between checks that the setup still holds
-GAP = {"contracts": (30.0, 300.0)}   # shortest and longest wait between checks of a goal
-GAP_ELSE = (60.0, 900.0)
+CONTRACT_EVERY = 30.0                # s between looks at the contract number
+GAP_ELSE = (60.0, 900.0)             # shortest and longest wait between checks of the other goals
 RETRY, TRIES = 20.0, 6               # a step that didn't work or couldn't be read: again after 20 s, 6 times
-IDLE_LIMIT = {"star": 6 * 3600.0}    # no change at all for this long = stuck (never for level and gold)
+IDLE_LIMIT = {"star": 6 * 3600.0, "contracts": 12 * 3600.0}    # no change at all for this long = stuck (never for level and gold)
 IDLE_ELSE = 3 * 3600.0
 
 
@@ -117,7 +117,8 @@ class Farm:
         """Forget what was confirmed: set up and check again, soon."""
         self.ready, self.next, self.fails, self.why, self.value = False, 0.0, 0, "", None
         self.moved_t = self.rate_from = self.setup_t = self.seen = None
-        self.where = None
+        self.where = self.contract = None            # contract: (number, floor) of the one being farmed
+        self.armed = False                           # rainbow bombing may go: autobomb off, drones pause on G.Rainbow
 
     # ---------------------------------------------------------------- saved list
     KEEP = ("on", "repeat", "tasks", "marks", "at", "finished", "owe_untick", "start", "worked")
@@ -200,6 +201,7 @@ class Farm:
 
     def back_off(self):
         """You used the game: confirm floor, bombing and Auto Complete again before farming on."""
+        self.armed = False
         if self.ready:
             self.ready, self.next = False, 0.0
 
@@ -263,11 +265,21 @@ class Farm:
     def set_up(self, now, game):
         """Auto Complete, floor and bombing as this task wants them - each only touched if it isn't already."""
         t = self.task()
+        if t.get("bombing") == "rainbow" and not self.armed:         # first, so nothing else can hold the bombing up
+            if not game.set_autobomb(None):
+                return self.again(now, "couldn't stop the autobomb")
+            if not game.set_drones("g_rainbow"):
+                return self.again(now, "couldn't set the drones to pause on G.Rainbow floors")
+            self.armed = True
+        c = None
         if t["kind"] == "contracts" and not self.finished:
             c = game.contract()
             if c is None:
                 return self.again(now, "couldn't read the Contracts menu")
-            if self.begin(t, c["number" if t.get("count") in ("done", "number") else "points"], now):
+            value = c["points" if t.get("count") not in ("done", "number") else "number"]
+            if value is None:
+                return self.again(now, "couldn't read the contract points")
+            if self.begin(t, value, now):
                 return True                                          # already there: never tick the box
             if not c["auto"]:
                 self.owe_untick = True                               # noted first, so a crash can't leave it ticked
@@ -275,7 +287,9 @@ class Farm:
                 if not game.set_auto_complete(True):
                     return self.again(now, "couldn't tick Contracts' Auto Complete box")
             self.owe_untick = True
-            go = c["floor"]
+            go = c["floor"] or (self.contract[1] if self.contract and self.contract[0] == c["number"] else None)
+            if go is None:
+                return self.again(now, "couldn't read which floor the contract needs")
         elif t["kind"] == "star":
             go = game.star_floor(t["item"])
             if go is None:
@@ -294,15 +308,15 @@ class Farm:
                 go = now_on if now_on in has_it else has_it[-1]
         if go and game.floor(go) != go:
             return self.again(now, f"couldn't get to floor {go}")
-        want = t["bomb"] if t.get("bombing") == "auto" else None
-        pause = "g_rainbow" if t.get("bombing") == "rainbow" else "off"
-        if pause == "off" and not game.set_drones(pause):            # before autobombing starts, after it stops
-            return self.again(now, "couldn't set the drones to never pause")
-        if not game.set_autobomb(want):
-            return self.again(now, f"couldn't autobomb with the {readers.BOMB_NAMES[want]} and cherries saved" if want
-                              else "couldn't stop the autobomb")
-        if pause != "off" and not game.set_drones(pause):
-            return self.again(now, "couldn't set the drones to pause on G.Rainbow floors")
+        if c:
+            self.contract = (c["number"], go)
+        if t.get("bombing") != "rainbow":
+            want = t["bomb"] if t.get("bombing") == "auto" else None
+            if not game.set_drones("off"):                           # before autobombing starts, after it stops
+                return self.again(now, "couldn't set the drones to never pause")
+            if not game.set_autobomb(want):
+                return self.again(now, f"couldn't autobomb with the {readers.BOMB_NAMES[want]} and cherries saved" if want
+                                  else "couldn't stop the autobomb")
         if go and go != self.where:
             self.log(f"Farming: \"{title(t)}\" on floor {go}.")
         self.where = go or self.where
@@ -344,7 +358,7 @@ class Farm:
     def check(self, now, game):
         t = self.task()
         if self.finished:                                            # end of the list: keep its last farming going
-            self.ready, self.next = False, now + SETUP_EVERY
+            self.ready, self.next = False, now + SETUP_EVERY         # (still armed: the bombing goes on meanwhile)
             if t["kind"] == "star":
                 self.next = min(self.next, self.rotation(now))
             return True
@@ -355,7 +369,7 @@ class Farm:
         if self.begin(t, value, now):
             return True
         self.worked = True
-        seen = (value, c and c["have"])
+        seen = (value, c and c["number"])
         if self.moved_t is None or seen != self.seen:
             self.moved_t, self.seen = now, seen
         limit = None if t["kind"] in CHEAP else IDLE_LIMIT.get(t["kind"], IDLE_ELSE)
@@ -364,8 +378,9 @@ class Farm:
             self.leave("stuck")
             return True
         self.value = value
-        self.next = now + self.wait(t, value, c, now)
-        if c and (not c["auto"] or c["floor"] != self.where):        # next contract, or the box got unticked
+        self.next = now + self.wait(t, value, now)
+        # Dylan's rule: with Auto Complete ticked, the same number means this contract isn't finished yet - stay
+        if c and (not c["auto"] or self.contract is None or c["number"] != self.contract[0]):
             self.ready, self.next = False, now
         elif now - self.setup_t >= SETUP_EVERY or (t["kind"] == "star" and self.rotation(self.setup_t) <= now):
             self.ready, self.next = False, now
@@ -373,19 +388,19 @@ class Farm:
             self.next = min(self.next, self.rotation(now))
         return True
 
-    def wait(self, t, value, c, now):
+    def wait(self, t, value, now):
         """How long until the next look: half the time that's left at the rate seen so far."""
         if t["kind"] in CHEAP:
             return FAST
-        lo, hi = GAP.get(t["kind"], GAP_ELSE)
-        amount, left = (c["have"], c["need"] - c["have"]) if c else (value, self.left(t, value))
+        if t["kind"] == "contracts":
+            return CONTRACT_EVERY
+        lo, hi = GAP_ELSE
         a = self.rate_from
-        key = c["number"] if c else None
-        if a is None or a[0] != key or amount < a[2]:
-            self.rate_from = (key, now, amount)
+        if a is None or value < a[1]:
+            self.rate_from = (now, value)
             return lo
-        rate = (amount - a[2]) / max(1.0, now - a[1])
-        return hi if rate <= 0 else min(hi, max(lo, 0.5 * left / rate))
+        rate = (value - a[1]) / max(1.0, now - a[0])
+        return hi if rate <= 0 else min(hi, max(lo, 0.5 * self.left(t, value) / rate))
 
     def reached(self, t, value):
         self.log(f"Farming: done - \"{title(t)}\" (now {short(value)}).")

@@ -13,7 +13,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ATLAS = os.path.join(HERE, "readers_glyphs.npz")
 PITCH, TALL = 9.3, 11.8          # reference px between characters, height of a digit
 W, H = 8, 12
-CLOSE, CLEAR = 0.13, 1.35         # worst match that still counts; how much worse the runner-up must be
+CLOSE, CLEAR = 0.13, 1.35         # worst match that still counts; how much worse the runner-up must be, looking
+                                  # only where the two differ (8 and 0 differ in their middle alone)
 UNITS = {"": 1, "k": 1e3, "m": 1e6, "b": 1e9, "t": 1e12, "q": 1e15}
 
 
@@ -63,7 +64,10 @@ def cells(img, L, box):
     if r.size == 0:
         return []
     v = r.min(-1).astype(np.float32)                   # white text: every channel is high
-    lo = float(np.median(v))
+    # What's behind the text, row by row: brightness that is wider than a character. (Contracts' numbers lie
+    # on a bar that turns green as it fills, so there isn't one background colour - Dec 23.)
+    wide = np.ones((1, int(round(PITCH * L.s)) | 1), np.uint8)
+    lo = np.minimum(cv2.morphologyEx(v, cv2.MORPH_OPEN, wide, borderType=cv2.BORDER_REPLICATE), 150)
     v = np.clip((v - lo - 12) / (238 - lo), 0, 1)
     on = v > 0.42
     cols = on.any(0)
@@ -98,17 +102,34 @@ def cells(img, L, box):
     return out
 
 
+def character(c):
+    """-> (the character this cell shows, how sure: CLEAR or more counts). 0 = like nothing known."""
+    chars, A = atlas()
+    D = np.abs(A - c.reshape(-1).astype(np.int16))
+    e = D.mean(1) / 255
+    i = int(np.argmin(e))
+    if e[i] > CLOSE:
+        return str(chars[i]), 0.0
+    sure = 9.0
+    for k in set(chars) - {chars[i]}:
+        same = np.flatnonzero(chars == k)
+        j = same[np.argmin(e[same])]
+        if e[j] < 1.1 * e[i]:
+            return str(chars[i]), 0.0
+        if e[j] < 2.2 * e[i] + 0.02:                       # close enough to be mistaken for it
+            differ = np.abs(A[i] - A[j]) > 70
+            sure = min(sure, D[j][differ].mean() / max(D[i][differ].mean(), 4.0) if differ.sum() > 1 else 0.0)
+    return str(chars[i]), sure
+
+
 def text(img, L, box):
     """The field's characters as a string, or None if any of them is unclear."""
-    chars, A = atlas()
     s = ""
     for c in cells(img, L, box):
-        e = np.abs(A - c.reshape(-1).astype(np.int16)).mean(1) / 255
-        i = int(np.argmin(e))
-        rival = e[chars != chars[i]].min()
-        if e[i] > CLOSE or rival < e[i] * CLEAR:
+        ch, sure = character(c)
+        if sure < CLEAR:
             return None
-        s += str(chars[i])
+        s += ch
     return s or None
 
 
