@@ -28,5 +28,5 @@ try:
     raise SystemExit("it may not run from inside")
 except ValueError:
     pass
-print("freeze recorder: 12 reports, no freeze")
+print("freeze recorder: 12 reports, no freeze", flush=True)
 os._exit(0)

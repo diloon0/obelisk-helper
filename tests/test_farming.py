@@ -349,6 +349,14 @@ def finds_the_floor_by_itself():
 
 
 @test
+def says_what_it_cannot_read():
+    g = Pretend(); g.broken.add("contracts")
+    f = farm([T("contracts", 640, count="number"), T("gold", 9e12)])
+    run(f, g, 5); assert "couldn't read the Contracts menu" in f.status(), f.status()
+    g.broken.clear(); run(f, g, 60); assert f.at == 0 and "to go" in f.status(), f.status()
+
+
+@test
 def contract_number():
     g = Pretend()
     f = farm([T("contracts", 640, count="number", bombing="rainbow")])

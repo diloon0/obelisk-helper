@@ -29,6 +29,32 @@ DRY = "--dry-run" in sys.argv
 
 
 # ---------------------------------------------------------------- window / capture
+def real_pixels():
+    """From now on this thread sees windows, pictures and taps in the screen's real pixels, whatever its scale.
+    Without it Windows keeps using the scale from when the program started: after Parsec changed 125 % to 100 %
+    (Dec 23), every picture was a stretched copy, and Contracts' progress line couldn't be read."""
+    try:
+        f = u.SetThreadDpiAwarenessContext
+        f.restype, f.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+        return bool(f(ctypes.c_void_p(-4)))                 # per-monitor aware v2
+    except AttributeError:                                  # older Windows
+        return False
+
+
+def _my_dpi(h):
+    """The scale this thread measures window h in."""
+    try:
+        u.GetThreadDpiAwarenessContext.restype = u.MonitorFromWindow.restype = ctypes.c_void_p
+        if u.GetAwarenessFromDpiAwarenessContext(ctypes.c_void_p(u.GetThreadDpiAwarenessContext())) == 2:
+            x, y = ctypes.c_uint(), ctypes.c_uint()
+            m = ctypes.c_void_p(u.MonitorFromWindow(wt.HWND(h), 2))
+            if ctypes.windll.shcore.GetDpiForMonitor(m, 0, ctypes.byref(x), ctypes.byref(y)) == 0:
+                return x.value
+    except (AttributeError, OSError):
+        pass
+    return u.GetDpiForSystem()
+
+
 class BIH(ctypes.Structure):
     _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG), ("biPlanes", wt.WORD),
                 ("biBitCount", wt.WORD), ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
@@ -100,7 +126,7 @@ def capture(h):
     # its own scale into a bigger picture and shrink that back down. (k is 1 on the laptop.)
     out_w, out_h = w, ht
     try:
-        kz = u.GetDpiForWindow(h) / max(1, u.GetDpiForSystem())
+        kz = u.GetDpiForWindow(h) / max(1, _my_dpi(h))
     except Exception:
         kz = 1.0
     if abs(kz - 1) > 0.01:

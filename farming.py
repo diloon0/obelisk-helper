@@ -115,7 +115,7 @@ class Farm:
 
     def fresh(self):
         """Forget what was confirmed: set up and check again, soon."""
-        self.ready, self.next, self.fails, self.value = False, 0.0, 0, None
+        self.ready, self.next, self.fails, self.why, self.value = False, 0.0, 0, "", None
         self.moved_t = self.rate_from = self.setup_t = self.seen = None
         self.where = None
 
@@ -245,7 +245,7 @@ class Farm:
 
     def again(self, now, why):
         """Something didn't work or couldn't be read: try again shortly; after TRIES, give up on the task."""
-        self.fails += 1
+        self.fails, self.why = self.fails + 1, why
         self.next = now + RETRY
         if self.fails < TRIES:
             return True
@@ -415,6 +415,8 @@ class Farm:
             return "Off"
         if self.finished:
             return "List finished - keeping the last task going"
+        if self.fails:
+            return f"Task {self.at + 1} of {len(self.tasks)}: {self.why} - trying again"
         if self.value is None:
             return f"Task {self.at + 1} of {len(self.tasks)}: getting set up"
         left = self.left(t, self.value)

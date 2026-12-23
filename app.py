@@ -190,6 +190,7 @@ class Engine(threading.Thread):
         if self.s.get("work_lock", False) and not TESTING:
             worklock.run_in_background(self.worklock, self.log, lambda t: notify.send("Work-hours lock", t),
                                        lambda: self.stop_flag)
+        ec.real_pixels()                             # this thread only: every picture and tap of the helper is made here
         while not self.stop_flag:
             # one tick about every TICK_PERIOD s (at least a 0.06 s rest between ticks): the same pace
             # as before ticks got faster, so the time saved is CPU saved rather than extra captures
