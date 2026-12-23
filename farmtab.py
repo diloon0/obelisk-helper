@@ -196,6 +196,8 @@ class FarmTab:
                 self.tasks = list(fm.tasks)
             if self.v_on.get() != fm.on:
                 self.v_on.set(fm.on)
+            if self.v_rep.get() != fm.repeat:
+                self.v_rep.set(fm.repeat)
         now = (fm.on, fm.at, tuple(fm.marks), tuple(id(t) for t in self.tasks))
         if now != self.shown:
             self.shown = now

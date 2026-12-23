@@ -7,6 +7,14 @@ import app, farming, navigate      # noqa: E402
 farming.FILE = os.path.join(tempfile.mkdtemp(), "farm_tasks.json")
 from test_farming import Pretend, T      # noqa: E402
 
+class Box:                                                      # what looks for instructions from Augury
+    seen, next = [], 0
+
+    def check(self, now):
+        self.seen.append(now)
+        raise RuntimeError("pretend trouble")
+
+
 e = app.Engine({"idle_return_s": 15, "bomber_on": True, "bomb_by_drones": False, "star_farm_on": True, "star_farm": "Gemini"})
 g = Pretend()
 made = []
@@ -51,6 +59,12 @@ g = Took()
 assert e.farm_list(1030.0, 1, None) and not e.farm.ready       # you took over midway
 e.farm.switch(False)
 assert e.bomber_active() and e.star_farming()                  # your own switches are back in charge
+e.inbox, e.log = Box(), lambda text: None
+e.read_inbox(1040.0)
+assert e.inbox.seen == [1040.0] and e.inbox.next == 1340.0     # trouble there never stops the helper
+app.TESTING = True
+e.read_inbox(1041.0)
+assert e.inbox.seen == [1040.0]                                # a test copy leaves the instructions alone
 assert not os.path.exists(farming.FILE)
 app.TESTING = True
 print("the list inside the helper: all right")

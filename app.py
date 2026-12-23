@@ -36,7 +36,7 @@ import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
 import menus                      # noqa: E402
-import farming, farmtab, navigate      # noqa: E402
+import farming, farmtab, inbox, navigate      # noqa: E402
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
 
@@ -173,6 +173,7 @@ class Engine(threading.Thread):
         self.next_barrage = time.time() + 120     # the timed fire-all-bombs chore: first 2 min after starting
         self.barrage_force = False                # "Fire now" on the Controls tab
         self.farm = farming.Farm(self.log, lambda text: self.emit("needs_you", text))     # the Farming tab's list
+        self.inbox = inbox.Inbox(self.farm, self.log, lambda text: self.emit("needs_you", text))      # and what Augury sends for it
         # F9: save the last 30 s of frames + what each tick did (hits/replay_*), even if the worker is stuck
         self.replay = replay.Replay(HITS, LOGFILE, self._replay_saved)
         if "--no-lock" not in sys.argv:
@@ -309,8 +310,19 @@ class Engine(threading.Thread):
     star_hold = False          # no star taps right now: between the game's "Fire All?" question and the answer
     star_quiet_until = 0.0     # nor until then: a lootbug's popup (it has Buy buttons) may be about to open
 
+    def read_inbox(self, now):
+        """Farming instructions sent from Augury (never in work-lock hours: see inbox.py)."""
+        if TESTING:
+            return
+        try:
+            self.inbox.check(now)
+        except Exception as e:                       # never at the cost of the rest of the helper
+            self.inbox.next = now + 300
+            self.log(f"Farming: couldn't read the instructions sent to this PC: {e!r}")
+
     def tick(self, now):
         self.farm.do_orders()
+        self.read_inbox(now)
         self.star_hold = False
         self.tick_stage = "no window"
         top, child = ec.find_windows()
