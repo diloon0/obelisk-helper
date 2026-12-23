@@ -8,7 +8,7 @@ SHOW = re.compile("|".join([
     r"^(Run|Normal-mode run) ended on wave",
     r"^Gems: .*\(",                                   # only when the count changed
     r"^F9:",                                          # you pressed it: did it save?
-    r"^Collector (started|paused)",
+    r"^Helper (started|paused)",
     r"^The mine (reached|is already in) the ",
     r"^(Firing all the bombs|Claiming the Store's Freebie) now",     # you pressed the button
     r"^Auto replays: ",                               # reached their limit
@@ -40,7 +40,6 @@ HIDE = re.compile("|".join([
     r"^The game is off the event's Fight view",        # if it stays off, a warning follows
     r"popup didn't show - will look again",
     r"couldn't confirm it was claimed|^The Store closed while",
-    r"^An ore didn't finish",
     r"^Star farming: not on the ",
     r"\(dry run|\(test copy",
 ]))

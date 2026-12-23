@@ -118,7 +118,7 @@ def flash(h):
 # ============================================================== settings
 def load_settings():
     s = {"names": {}, "milestones": {}, "toggle_mode": "rainbow", "rainbow_ping": True,
-         "collect_flakes": True, "collect_ores": True, "geometry": "",
+         "geometry": "",
          "snow_levels": [0, 0, 0, 0, 0, 0, 0], "snow_catch": 1.0, "afford_alert": True}
     try:
         with open(SETTINGS, encoding="utf-8") as f:
@@ -152,12 +152,9 @@ class Engine(threading.Thread):
         self.stop_flag = False
         self.T = rb.Templates()
         self.rp_templates = rp.load_templates()
-        # collector state
         self.ptr = ec.Pointer()
-        self.target, self.target_since, self.missing = None, 0.0, 0
-        self.skip, self.flake_hist, self.flake_ignore = [], [], []
         self.star_tracker, self.last_star_scan, self.stars_caught = stars.StarTracker(), 0.0, 0
-        self.mouse_state, self.hidden_since, self.status = {}, None, ""
+        self.status = ""
         # rainbow state
         self.rb_streak, self.rb_last_alert = 0, 0.0
         self.bomb_pending = 0.0          # when a spotted floor is waiting for the auto-bomber
@@ -343,7 +340,6 @@ class Engine(threading.Thread):
                      if slow else "The smooth way of taking pictures of the game works again.")
 
     TICK_PERIOD = 0.16
-    FLAKE_SCAN = 0.3
 
     def tick(self, now):
         self.tick_stage = "no window"
@@ -430,9 +426,6 @@ class Engine(threading.Thread):
             if waited <= 60 and not self.star_farming():   # star farming overrules the floor step
                 self.step_floor(top)
                 return
-        self.tick_stage = "close seasonal"
-        if self.maybe_close_seasonal(now, top, img, L):
-            return
         self.tick_stage = "back to the mine"
         if self.s.get("idle_return_on", True) and now - getattr(self, "home_look_t", 0) > 2:
             self.home_look_t = now
@@ -575,7 +568,7 @@ class Engine(threading.Thread):
 
         self.tick_stage = "paused"
         if not self.running:
-            self.ptr.release(); self.set_status("Collector paused"); return
+            self.ptr.release(); self.set_status("Paused"); return
         self.tick_stage = "star farming"
         if self.star_farming() and self.star_farm_check(now, top, img, L):
             return
@@ -583,8 +576,10 @@ class Engine(threading.Thread):
         if self.s.get("stars_on", False):
             self.note_star_look()
             self.star_step(now, img, L)            # even while you're using the game (one quick tap)
-        self.tick_stage = "collect"
-        self.collect(now, top, hsv, L, visible)
+        if self.touching:
+            self.set_status("You're using the game - backing off")
+        else:
+            self.set_status("Running" + (" (dry run)" if self.dry_run else ""))
 
     def zone_check(self, now, img, L):
         """About once a second: has the mine arrived in the Deep-Sea zone? It counts as arriving after 3
@@ -745,7 +740,7 @@ class Engine(threading.Thread):
         menu only the Stars page tab and the card's own arrow are ever tapped (never the buy or
         upgrade buttons), and the list is only scrolled by dragging on empty sky beside the cards."""
         self.star_travel_next = time.time() + 120                  # if anything fails: not again for 2 min
-        self.ptr.release(); self.target = None
+        self.ptr.release()
         who = "Star farming"
         img, L = self._frame_keep(top, L)
         if img is None:
@@ -924,7 +919,6 @@ class Engine(threading.Thread):
         """Open a panel by tapping `bar`, read it several times, close it again.
         -> (values, number of reads) or None."""
         self.ptr.release()
-        self.target = None
         x, y = L.pt(*bar)
         img = ec.capture(top)
         if img is None:
@@ -1009,7 +1003,6 @@ class Engine(threading.Thread):
         if not sc.blocking():
             return False
         self.ptr.release()
-        self.target = None
         if now - self.last_slow > 1.0:
             self.last_slow = now
             self.gem_check(img, L)
@@ -1068,28 +1061,6 @@ class Engine(threading.Thread):
                 if self.at_mine(img, L):
                     return True
         return False
-
-    def maybe_close_seasonal(self, now, top, img, L):
-        """The "Seasonal (Christmas)" menu is open (it covers the playfield, so nothing can be
-        collected and the Fight view isn't recognised): once you haven't clicked the game for 30 s,
-        tap its button to close it. Only when the open menu and its up-arrow are recognised."""
-        if (self.dry_run or "--no-lock" in sys.argv or self.touching or now < getattr(self, "seasonal_next", 0)
-                or not ec.seasonal_menu_open(img, L)):
-            return False
-        if self.idle_for(now) < 30:
-            return False
-        self.seasonal_next = now + 10
-        self.ptr.release()
-        self.target = None
-        self.ptr.tap(*L.pt(*ec.SEASONAL_BTN))
-        for _ in range(10):
-            time.sleep(0.2)
-            img2 = ec.capture(top)
-            if img2 is not None and not ec.seasonal_menu_open(img2, L):
-                self.log("Closed the Seasonal (Christmas) menu - it was covering the playfield.")
-                return True
-        self.log("Tapped the Seasonal (Christmas) menu's button to close it, but it's still open - will try again.")
-        return True
 
     def maybe_return_to_mine(self, now, top, img, L):
         """A menu was left open (or something covers the mine) and you haven't used the game for the
@@ -1203,7 +1174,7 @@ class Engine(threading.Thread):
     BUG_RETAP_DANGER = (390, 440, 745, 990)
 
     def loot_bug(self, top, bug):
-        self.ptr.release(); self.target = None
+        self.ptr.release()
         self.ptr.tap(*bug)
         x = None
         taps = 1
@@ -1306,7 +1277,7 @@ class Engine(threading.Thread):
         seq = [k for k in (seq or self.s.get("bomb_seq", ["transmuter", "plenty"])) if k in bombs.FLOOR_CHOICES]
         if not seq:
             return
-        self.ptr.release(); self.target = None
+        self.ptr.release()
         t0 = time.time()
         self.bd = []                                   # diagnostics: what each step took (hits/bomb_diag.txt)
         left = self.rapid_fire(top, seq, t0)
@@ -1695,7 +1666,7 @@ class Engine(threading.Thread):
         if self.dry_run or "--no-lock" in sys.argv:
             self.log("Fire all bombs: would fire them now (dry run - nothing tapped).")
             return
-        self.ptr.release(); self.target = None
+        self.ptr.release()
         img, L = self.open_bomb_menu(top, "Fire all bombs", "will try again next time")
         if img is None:
             self.next_barrage = time.time() + min(every, 300)
@@ -1747,7 +1718,7 @@ class Engine(threading.Thread):
             h = im[max(0, y0):y1, max(0, x0):x1]
             return np.array([np.median(h[..., c]) for c in range(3)], float)
         before = bg(img)
-        self.ptr.release(); self.target = None
+        self.ptr.release()
         self.ptr.tap(*pt, hold=0.2)
         changed = False
         for _ in range(8):                            # the game takes ~1.2 s to show the new floor
@@ -1814,7 +1785,7 @@ class Engine(threading.Thread):
         if not force and not chores.store_has_freebies(img, L):
             self.next_freebie = time.time() + every
             return                                             # nothing banked: don't open the Store
-        self.ptr.release(); self.target = None
+        self.ptr.release()
         opened = False
         for attempt in range(3):                    # make sure the Store really opened before searching it
             if attempt and self.took_over():
@@ -1942,7 +1913,6 @@ class Engine(threading.Thread):
         is recognised) and drags on the list; buy buttons are never touched.
         -> [rows] (see refinery.Collector.result), [] if the read didn't work, None if you took over."""
         self.ptr.release()
-        self.target = None
         try:
             img, L, vis = self._frame(top)
             if img is None or not (vis or snowtab.fight_button_seen(img, L)):
@@ -2005,7 +1975,6 @@ class Engine(threading.Thread):
         -> {pattern row: level} (rows 0-5 and 7) or None.
         The pets are maxed, so their panels at the bottom are no longer read (self.pet_panel = None)."""
         self.ptr.release()
-        self.target = None
         self.pet_panel = None
         try:
             img, L, vis = self._frame(top)
@@ -2127,7 +2096,6 @@ class Engine(threading.Thread):
         self.enemy_ours = True                                 # until it's seen closed with an enemy showing
         self.enemy_opened[inst] = opened + 1
         self.ptr.release()
-        self.target = None
         x, y = L.pt(*enemy_stats.ENEMY_BAR)
         self.ptr.tap(x, y)
         reads, ok = [], False
@@ -2561,58 +2529,6 @@ class Engine(threading.Thread):
                                stats.vote_seasonal)
 
     # ---------------------------------------------------------- collector
-    def collect(self, now, top, hsv, L, visible):
-        ec.DRY = self.dry_run
-        if self.touching:
-            self.ptr.release(); self.set_status("You're using the game - backing off"); return
-        corrupt = getattr(self, "corrupt", False)
-        if not visible and not corrupt:
-            self.hidden_since = self.hidden_since or now
-            self.ptr.release()
-            if now - self.hidden_since > 2:
-                self.set_status("Event playfield not visible (other tab open?)")
-            return
-        self.hidden_since = None
-        self.set_status("Collecting" + (" in corruption mode" if corrupt else "") + (" (dry run)" if self.dry_run else ""))
-        d = 22 * L.s
-        all_ores = ec.find_ores(hsv, L, corrupt)
-        # flakes: scanned every FLAKE_SCAN s, not every tick (a scan is ~65 ms of CPU, the biggest cost
-        # of collecting; flakes drift slowly, so a tap lands at most ~0.15 s later than before)
-        if self.s.get("collect_flakes", True) and now - getattr(self, "last_flake_scan", 0) >= self.FLAKE_SCAN:
-            self.last_flake_scan = now
-            self.flake_ignore = [(p, t) for p, t in self.flake_ignore if t > now]
-            self.flake_hist = [(p, t) for p, t in self.flake_hist if now - t < 3]
-            flakes = [f for f in ec.find_flakes(hsv, L, corrupt)
-                      if not any(ec.near(f, p, 2 * d) for p, _ in self.flake_ignore)
-                      and not any(ec.near(f, o, d) for o in all_ores)]
-            if flakes:
-                f = flakes[0]
-                self.ptr.tap(*f)
-                self.flake_hist.append((f, now))
-                if sum(ec.near(f, p, 2 * d) for p, _ in self.flake_hist) >= 4:
-                    self.flake_ignore.append((f, now + 6))
-                return
-        if not self.s.get("collect_ores", True):
-            self.ptr.release(); self.target = None; return
-        self.skip = [(p, t) for p, t in self.skip if t > now]
-        ores = [o for o in all_ores if not any(ec.near(o, p, d) for p, _ in self.skip)]
-        if self.target:
-            match = next((o for o in ores if abs(o[0] - self.target[0]) <= d
-                          and abs(o[1] - self.target[1]) <= 42 * L.s), None)
-            self.missing = 0 if match else self.missing + 1
-            if match is None and self.missing >= 4:
-                self.target = None; self.ptr.release()
-            elif match is not None and now - self.target_since > ec.ORE_TIMEOUT:
-                self.log(f"An ore didn't finish in {ec.ORE_TIMEOUT}s - skipping it for {ec.ORE_SKIP}s.")
-                self.skip.append((self.target, now + ec.ORE_SKIP))
-                self.target = None; self.ptr.release()
-        if not self.target and ores:
-            self.target, self.target_since, self.missing = ores[0], now, 0
-        if self.target:
-            if self.ptr.down_at != self.target:
-                self.ptr.press(*self.target)
-            else:
-                self.ptr.keepalive()
 
     # ---------------------------------------------------------- once a second
     @staticmethod
@@ -2914,7 +2830,7 @@ class App:
         self._build()
         self.engine.start()
         self.root.after(150, self.poll)
-        self.log("Obelisk Helper started. Press Start (or F8) to begin collecting.")
+        self.log("Obelisk Helper started. Press Start (or F8) to begin.")
         if self._snow_reset is not None:
             self.log("Fresh start for corruption mode: snowflake upgrade levels set to 0 (the old ones, "
                      f"{self._snow_reset}, are kept in settings as snow_levels_before_corruption).")
@@ -2922,7 +2838,7 @@ class App:
             self.log("Fresh start for corruption mode: moved your earlier data (" + ", ".join(self._archived) +
                      ") to data/archive_before_corruption. Nothing was deleted. Your stats will be read "
                      "shortly to log the first corruption build.")
-        # Collect from the start (it still backs off for a few seconds whenever you click the game).
+        # Run from the start (it still backs off for a few seconds whenever you click the game).
         # "--paused" starts it paused; test copies ("--no-lock") never start on their own.
         if "--paused" not in sys.argv and "--no-lock" not in sys.argv:
             self.toggle_running()
@@ -2967,7 +2883,7 @@ class App:
         # --- top: status + controls
         top = ttk.Frame(outer)
         top.pack(fill="x")
-        self.start_btn = ttk.Button(top, text="▶  Start collecting", style="Big.TButton", command=self.toggle_running)
+        self.start_btn = ttk.Button(top, text="▶  Start", style="Big.TButton", command=self.toggle_running)
         self.start_btn.pack(side="left")
         self.status = ttk.Label(top, text="Starting…", style="Status.TLabel")
         self.status.pack(side="left", padx=14)
@@ -3074,15 +2990,11 @@ class App:
                   justify="left",
                   font=("Segoe UI", 9)).pack(anchor="w", pady=(4, 0))
 
-        head = self.section(ctl, "Collecting", "collecting", pady=(4, 4))
+        head = self.section(ctl, "General", "collecting", pady=(4, 4))
         opts = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 6))
         opts.pack(fill="x")
         self.fold(head, opts)
-        self.v_flakes = tk.BooleanVar(value=self.s.get("collect_flakes", True))
-        self.v_ores = tk.BooleanVar(value=self.s.get("collect_ores", True))
         self.v_dry = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opts, text="Snowflakes", variable=self.v_flakes, command=self.opts_changed).pack(side="left")
-        ttk.Checkbutton(opts, text="Ores", variable=self.v_ores, command=self.opts_changed).pack(side="left", padx=12)
         ttk.Checkbutton(opts, text="Dry run (detect only, no clicks)", variable=self.v_dry,
                         command=self.opts_changed).pack(side="left")
         self.v_obs = tk.BooleanVar(value=self.s.get("obs_autostart", True))
@@ -3118,7 +3030,7 @@ class App:
                            "as before.",
                  bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
                  ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        tk.Label(stf, text="Works while the collector runs, even while you're using the game: one quick tap per "
+        tk.Label(stf, text="Works while the helper runs, even while you're using the game: one quick tap per "
                            "star, aimed a little ahead of it, never on the game's buttons or panels. A star is only "
                            "tapped once it has drifted steadily for a moment. A picture of each one goes in hits/.",
                  bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
@@ -4925,12 +4837,10 @@ class App:
         self.update_running(self.engine.running)
 
     def update_running(self, on):
-        self.start_btn.configure(text="⏸  Pause collecting" if on else "▶  Start collecting")
-        self.log("Collector started." if on else "Collector paused.")
+        self.start_btn.configure(text="⏸  Pause" if on else "▶  Start")
+        self.log("Helper started." if on else "Helper paused.")
 
     def opts_changed(self):
-        self.s["collect_flakes"] = self.v_flakes.get()
-        self.s["collect_ores"] = self.v_ores.get()
         self.s["stars_on"] = self.v_stars.get()
         self.s["obs_autostart"] = self.v_obs.get()
         self.s["star_farm_on"] = self.v_sfarm.get()
