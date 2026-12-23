@@ -127,6 +127,18 @@ def capture(h):
         g.DeleteObject(bmp); g.DeleteDC(mdc); u.ReleaseDC(h, hdc)
 
 
+def look(h, read, boxes=None):
+    """read(img) on the game as it is now, copying only the pixels `read` asks for; the same answer as
+    read(capture(h)), several times faster - more so with `boxes`, the areas (x0, y0, x1, y1) `read` stays
+    inside (anything outside them is garbage). None if the game can't be seen."""
+    if not u.IsIconic(h):
+        got = wgc.look(h, read, boxes)
+        if got is not None:
+            return got[0]
+    img = capture(h)
+    return None if img is None else read(img)
+
+
 _canvas_y = [0]                 # row the top bar was on last time: checked first (it rarely moves)
 
 

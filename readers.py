@@ -1,0 +1,231 @@
+"""Reads the game's numbers: level, gold, the Resources lists, the floor list and Contracts.
+
+The game draws all of them in one font at one size, always in the same places, so nothing is searched
+for: each field has a fixed box, and each character is boiled down to 8 x 12 grey values and compared
+with the few patterns in readers_glyphs.npz (made by tools_glyphs.py). A character that isn't clearly
+one pattern makes the whole field unreadable (None): a number is right or it's unknown, never a guess.
+"""
+import os, re
+import numpy as np
+import cv2
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ATLAS = os.path.join(HERE, "readers_glyphs.npz")
+PITCH, TALL = 9.3, 11.8          # reference px between characters, height of a digit
+W, H = 8, 12
+CLOSE, CLEAR = 0.13, 1.35         # worst match that still counts; how much worse the runner-up must be
+UNITS = {"": 1, "k": 1e3, "m": 1e6, "b": 1e9, "t": 1e12, "q": 1e15}
+
+
+def S(x, y):                      # a spot on the 42 % pictures -> reference px
+    return 164 + (x / .42 - 369) / 2.042, 63 + (y / .42 - 45) / 2.042
+
+
+def _box(x0, y0, x1, y1):
+    return (*S(x0, y0), *S(x1, y1))
+
+
+ROW0, ROW_H = 173.1, 18.14        # Resources: middle of the first row, distance between rows
+FIELDS = {"level": _box(160, 80, 184, 97), "gold": _box(533, 51, 606, 66),
+          "points": _box(1220, 110, 1286, 127), "contract": _box(1126, 110, 1161, 127),
+          "contract_floor": _box(950, 236, 973, 252), "progress": _box(1022, 236, 1188, 254)}
+ORES = {1: ["Tin", "Copper", "Mithril", "Adamant", "Runite", "Citrine", "Amethyst", "Topaz", "Obsidian", "Demonite",
+            "VR-Tin", "VR-Amethyst", "VR-Demonite", "VR-ERROR", "Lunarium", "Earth-C-137", "Meteorite", "Singularity",
+            "Halium", "Blasphemite", "Angelite", "Elysium", "Enemite", "Beepboopium", "Radion-73", "Cranium"],
+        2: ["Lapis", "Quartz", "Glacialite", "Twinklestone", "Sandcasium", "Clamite", "Thunderstone", "Crabrock",
+            "Hailstone", "Frostbite", "Icebloom", "Pinguinus", "Macawrock", "Cocore"]}
+STARS = ["Super Stars", "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius"]
+VEINS = ["Item Chests", "Relic Chests", "Mythic Chests", "Divine Chests", "Drone Points", "Skill Points", "Stone Veins",
+         "Magma Veins", "Virtual Veins", "Space Veins", "Cloud Veins", "Atomic Veins", "Deepsea Veins", "Beach Veins", "Valley Veins"]
+
+
+def row_box(row, col):
+    """The value on row `row` (0 = first) of the Resources window; col 'ore', 'bar' or 'bag'."""
+    y = ROW0 + ROW_H * row
+    x0, x1 = {"ore": (386, 445), "bar": (486, 545), "bag": (426, 490)}[col]
+    return _box(x0, y - 8.2, x1, y + 8.2)
+
+
+_atlas = [None]
+
+
+def atlas():
+    if _atlas[0] is None:
+        with np.load(ATLAS) as z:
+            _atlas[0] = (z["chars"], z["cells"].astype(np.int16).reshape(len(z["chars"]), -1))
+    return _atlas[0]
+
+
+def cells(img, L, box):
+    """The characters in a field, left to right, each as H x W grey values (0-255)."""
+    x0, y0, x1, y1 = L.box(box)
+    r = img[max(0, y0):y1, max(0, x0):x1]
+    if r.size == 0:
+        return []
+    v = r.min(-1).astype(np.float32)                   # white text: every channel is high
+    lo = float(np.median(v))
+    v = np.clip((v - lo - 12) / (238 - lo), 0, 1)
+    on = v > 0.42
+    cols = on.any(0)
+    edge = np.flatnonzero(np.diff(np.concatenate([[0], cols.astype(np.int8), [0]])))
+    pitch, tall = PITCH * L.s, int(round(TALL * L.s))
+    runs = []
+    for a, b in zip(edge[::2], edge[1::2]):
+        if runs and b - runs[-1][0] <= 0.92 * pitch:   # a faint stroke broke one character in two
+            runs[-1][1] = b
+        else:
+            runs.append([a, b])
+    spans = []
+    for a, b in runs:
+        k = max(1, int(round((b - a) / pitch)))        # touching characters: cut evenly
+        spans += [(a + (b - a) * i / k, a + (b - a) * (i + 1) / k) for i in range(k)]
+    boxes = []
+    for a, b in spans:
+        ys = np.flatnonzero(on[:, int(a):max(int(a) + 1, int(np.ceil(b)))].any(1))
+        boxes.append((a, b, ys[0], ys[-1] + 1))
+    if not boxes:
+        return []
+    base = int(np.median([q[3] for q in boxes]))       # the line's bottom ('/' reaches below it)
+    top, hw = base - tall, pitch / 2
+    pad = cv2.copyMakeBorder(v, 12, 12, 12, 12, cv2.BORDER_CONSTANT)
+    out = []
+    for a, b, _, _ in boxes:
+        c = (a + b) / 2
+        g = pad[max(0, top - 1 + 12):base + 1 + 12, max(0, int(round(c - hw)) + 12):int(round(c + hw)) + 12]
+        if g.shape[0] < 4 or g.shape[1] < 4:
+            return []
+        out.append((cv2.resize(g, (W, H), interpolation=cv2.INTER_AREA) * 255).astype(np.uint8))
+    return out
+
+
+def text(img, L, box):
+    """The field's characters as a string, or None if any of them is unclear."""
+    chars, A = atlas()
+    s = ""
+    for c in cells(img, L, box):
+        e = np.abs(A - c.reshape(-1).astype(np.int16)).mean(1) / 255
+        i = int(np.argmin(e))
+        rival = e[chars != chars[i]].min()
+        if e[i] > CLOSE or rival < e[i] * CLEAR:
+            return None
+        s += str(chars[i])
+    return s or None
+
+
+def number(s):
+    """'17.44m' -> 17440000.0; None for anything that isn't a plain number."""
+    m = re.fullmatch(r"(\d{1,3}(?:\.\d{1,3})?)([kmbtq])|(\d+)", s or "")
+    if not m:
+        return None
+    return float(m[3]) if m[3] else round(float(m[1]) * UNITS[m[2]])
+
+
+def field(img, L, name):
+    return number(text(img, L, FIELDS[name]))
+
+
+def progress(img, L):
+    """Contracts' progress bar -> (bars owned, bars needed) or None."""
+    a = (text(img, L, FIELDS["progress"]) or "").split("/")
+    v = [number(x) for x in a]
+    return tuple(v) if len(v) == 2 and None not in v else None
+
+
+def resource(img, L, tab, name, kind="ore"):
+    """One line of the open Resources tab ('w1', 'w2', 'star', 'bag') -> number or None."""
+    if tab == "star":
+        return number(text(img, L, row_box(STARS.index(name), "ore")))
+    if tab == "bag":
+        return number(text(img, L, row_box(VEINS.index(name), "bag")))
+    return number(text(img, L, row_box(ORES[int(tab[1])].index(name), kind)))
+
+
+# ---------------------------------------------------------------- the floor list
+FLOOR_TOP, FLOOR_H = 147.4, 28.13          # 42 % picture: middle of the first row, distance between rows
+FIRST = {1: 1, 2: 43}                      # the first floor on each world's page
+LAST = {1: 42, 2: 62}
+
+
+def world_of(floor):
+    return 1 if floor <= LAST[1] else 2
+
+
+def floor_spot(floor):
+    """Middle of a floor's button in the floor list, reference px (its world's page must be showing)."""
+    i = floor - FIRST[world_of(floor)]
+    return S(391 if i % 2 == 0 else 581, FLOOR_TOP + FLOOR_H * (i // 2))
+
+
+def _is(img, L, spot, dx, dy, want):
+    """Is the flat colour (dx, dy) reference px from `spot` like `want` (B, G, R)?"""
+    x, y = L.pt(spot[0] + dx, spot[1] + dy)
+    p = img[y - 1:y + 2, x - 1:x + 2].reshape(-1, 3).astype(int)
+    return bool(len(p)) and int(np.abs(np.median(p, 0) - want).max()) <= 40
+
+
+RED, GREEN = (41, 28, 165), (66, 178, 16)      # the game's button colours
+
+
+def floor_state(img, L, floor):
+    """'here' (green), 'other' (red) or None (not a floor button: locked, or not the floor list)."""
+    s = floor_spot(floor)
+    return "here" if _is(img, L, s, -22, 0, GREEN) else "other" if _is(img, L, s, -22, 0, RED) else None
+
+
+def current_floor(img, L, world):
+    """The floor the mine is on, if it's on the page showing; else None."""
+    f = [n for n in range(FIRST[world], LAST[world] + 1) if floor_state(img, L, n) == "here"]
+    return f[0] if len(f) == 1 else None
+
+
+STAR_TILES = os.path.join(HERE, "readers_stars.npz")     # each star's symbol, 10 x 10 (tools_glyphs.py)
+
+
+def star_tile(img, L, floor):
+    """The little square beside a floor's button, 10 x 10 colours; a star's symbol if one is there."""
+    odd = (floor - FIRST[world_of(floor)]) % 2 == 0
+    y = FLOOR_TOP + FLOOR_H * ((floor - FIRST[world_of(floor)]) // 2)
+    x = 336 if odd else 637.5
+    x0, y0, x1, y1 = L.box(_box(x - 14, y - 11, x + 14, y + 11))
+    return cv2.resize(img[y0:y1, x0:x1], (10, 10), interpolation=cv2.INTER_AREA)
+
+
+_stars = [None]
+
+
+def star_floors(img, L, world):
+    """{star name: the floor it's on right now}, for the world page showing."""
+    if _stars[0] is None:
+        with np.load(STAR_TILES) as z:
+            _stars[0] = (list(z.files), np.array([z[k] for k in z.files], np.int16))
+    names, T = _stars[0]
+    out = {}
+    for f in range(FIRST[world], LAST[world] + 1):
+        e = np.abs(T - star_tile(img, L, f).astype(np.int16)).mean((1, 2, 3))
+        if e.min() < 14:
+            out[names[int(e.argmin())]] = f
+    return out
+
+
+# ---------------------------------------------------------------- switches
+def _greens(img, L, spots):
+    return sum(_is(img, L, S(x, y), 0, 0, GREEN) or _is(img, L, S(x, y), 0, 0, (66, 181, 24)) for x, y in spots)
+
+
+def autobomb_on(img, L):
+    """The autobomb's button is green (it says "Stop")."""
+    return _greens(img, L, [(257.6, 600), (257.6, 607), (282.4, 600), (282.4, 607)]) >= 3
+
+
+def cherry_saved(img, L):
+    """The small pause button beside it is green: Cherry Bomb charges are not spent on autobombing."""
+    return _greens(img, L, [(299.9, 601.4), (299.9, 609), (312.9, 601.4), (312.9, 609.8)]) >= 3
+
+
+def auto_complete(img, L):
+    """Contracts' Auto Complete box: True (ticked), False (empty) or None (not showing)."""
+    if not _is(img, L, S(939, 163.7), 0, 0, (33, 154, 239)) and not _is(img, L, S(929.5, 172), 0, 0, (33, 154, 239)):
+        return None
+    x0, y0, x1, y1 = L.box(_box(933, 166, 945, 179))
+    p = img[y0:y1, x0:x1].min(-1)
+    return bool((p > 190).mean() > .15)

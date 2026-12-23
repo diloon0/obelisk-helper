@@ -1,0 +1,54 @@
+"""Checks the menu fingerprints and number readers on saved pictures (hits/menu_pictures, this computer only).
+Taps nothing and writes nothing.   python tests/test_menus.py [picture folder]"""
+import glob, os, sys, time
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PICS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "hits", "menu_pictures")
+sys.argv = [sys.argv[0], "--no-lock"]
+sys.path.insert(0, HERE)
+import cv2      # noqa: E402
+import event_collector as ec, menus, readers, tools_glyphs      # noqa: E402
+
+ims, bad = {}, []
+
+
+def pic(name):
+    if name not in ims:
+        im = cv2.imread(os.path.join(PICS, name + ".png"))
+        ims[name] = im, ec.Layout(ec._find_mauve(im) or (369, 45, 2.041994750656168))
+    return ims[name]
+
+
+def check(what, got, want):
+    if got != want:
+        bad.append(f"{what}: got {got}, expected {want}")
+
+
+names = [os.path.basename(f)[:-4] for f in glob.glob(os.path.join(PICS, "*.png"))]
+if not names:
+    sys.exit("no pictures in " + PICS)
+beside = [k for k in menus.SCREENS if k not in ("mine", "home")]
+for n in names:
+    s = n.split("@")[0]
+    if s != "mine":
+        check(n, menus.showing(*pic(n), beside), None if s == "home" else s)
+        check(n + " home", menus.SCREENS["home"].ok(*pic(n)) and menus.SCREENS["mine"].ok(*pic(n)), s == "home")
+wrong = 0
+for p, box, t in tools_glyphs.fields():
+    check(f"{p} number", readers.text(*pic(p), box), t)
+check("floor", readers.current_floor(*pic("floors"), 2), 46)
+check("floor, other world", readers.current_floor(*pic("floors_w1"), 1), None)
+check("stars", readers.star_floors(*pic("floors_w1"), 1),
+      {"Libra": 4, "Sagittarius": 7, "Leo": 13, "Scorpio": 21, "Aries": 26, "Taurus": 36, "Virgo": 41})
+check("autobomb", (readers.autobomb_on(*pic("home")), readers.cherry_saved(*pic("home"))), (True, True))
+check("auto complete", (readers.auto_complete(*pic("contracts")), readers.auto_complete(*pic("craft"))), (False, None))
+for t, v in (("17.44m", 17440000), ("98.46b", 98460000000), ("336", 336), ("1.571t", 1571000000000), ("17..4m", None), ("", None)):
+    check("number " + t, readers.number(t), v)
+im, L = pic("home")
+t0 = time.perf_counter()
+for _ in range(200):
+    menus.SCREENS["home"].ok(im, L)
+us = (time.perf_counter() - t0) * 5000
+if us > 500:
+    bad.append(f"a screen check takes {us:.0f} microseconds: too slow")
+print("\n".join(bad) or f"all right: {len(names)} pictures, {len(tools_glyphs.fields())} numbers, a screen check takes {us:.0f} microseconds")
+sys.exit(bool(bad))

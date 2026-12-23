@@ -168,6 +168,23 @@ def _keep_mta():
     ready.wait(5)
 
 
+class View:
+    """A frame still in the graphics card's hands, indexed like a capture (img[ys, xs] or
+    img[y0:y1, x0:x1]) but copying only the pixels asked for. Only valid inside `read`."""
+
+    def __init__(self, src, ox, oy, shape):
+        self.src, self.ox, self.oy, self.shape = src, ox, oy, shape
+
+    def __getitem__(self, k):
+        y, x = k
+        if isinstance(y, slice):
+            cut = lambda s, o, n: slice(max(0, (s.start or 0) - o), max(0, (n if s.stop is None else s.stop) - o))
+            return self.src[cut(y, self.oy, self.shape[0]), cut(x, self.ox, self.shape[1]), :3].copy()
+        y = np.clip(np.asarray(y) - self.oy, 0, self.src.shape[0] - 1)
+        x = np.clip(np.asarray(x) - self.ox, 0, self.src.shape[1] - 1)
+        return self.src[y, x, :3]
+
+
 class Grabber:
     """One window's capture session."""
 
@@ -237,8 +254,10 @@ class Grabber:
         _call(f, 8, (VP,), ctypes.byref(sz))
         return f, t.value / 1e7, sz
 
-    def _pixels(self, frame, out, ox, oy):
-        """Copy a frame into `out` (BGR) with its corner at (ox, oy)."""
+    def _pixels(self, frame, out, ox, oy, read=None, boxes=None):
+        """Copy a frame into `out` (BGR) with its corner at (ox, oy). With `read`, nothing is copied:
+        read(View) picks out the few pixels it needs instead (copying all 8 million at 4K takes ~29 ms).
+        `boxes` [(x0, y0, x1, y1), ...] in capture px: the graphics card only hands over those areas."""
         surf, acc, tex = VP(), None, VP()
         _ok(_call(frame, 6, (VP,), ctypes.byref(surf)), "Surface")
         try:
@@ -255,13 +274,25 @@ class Grabber:
                     "CreateTexture2D")
                 self.stage_size = (d.w, d.h)
             vt = ctypes.cast(self.ctx, ctypes.POINTER(ctypes.POINTER(VP)))[0]
-            ctypes.WINFUNCTYPE(None, VP, VP, VP)(vt[47])(self.ctx, self.staging, tex)
+            if boxes:
+                part = ctypes.WINFUNCTYPE(None, VP, VP, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+                                          VP, ctypes.c_uint, VP)(vt[46])          # CopySubresourceRegion
+                for x0, y0, x1, y1 in boxes:
+                    x0, y0 = max(0, int(x0) - ox), max(0, int(y0) - oy)
+                    x1, y1 = min(d.w, int(x1) - ox), min(d.h, int(y1) - oy)
+                    if x1 > x0 and y1 > y0:
+                        b = (ctypes.c_uint * 6)(x0, y0, 0, x1, y1, 1)
+                        part(self.ctx, self.staging, 0, x0, y0, 0, tex, 0, ctypes.byref(b))
+            else:
+                ctypes.WINFUNCTYPE(None, VP, VP, VP)(vt[47])(self.ctx, self.staging, tex)
             m = MAPPED()
             _ok(_call(self.ctx, 14, (VP, ctypes.c_uint, ctypes.c_int, ctypes.c_uint, VP),
                       self.staging, 0, 1, 0, ctypes.byref(m)), "Map")
             try:
                 buf = (ctypes.c_ubyte * (m.row * d.h)).from_address(m.data)
                 src = np.frombuffer(buf, np.uint8).reshape(d.h, m.row // 4, 4)
+                if read is not None:
+                    return read(View(src[:d.h, :d.w], ox, oy, out))
                 w = min(d.w, out.shape[1] - ox)
                 h = min(d.h, out.shape[0] - oy)
                 out[oy:oy + h, ox:ox + w] = cv2.cvtColor(src[:h, :w], cv2.COLOR_BGRA2BGR)
@@ -271,7 +302,7 @@ class Grabber:
             for o in (tex, acc, surf):
                 _release(o)
 
-    def grab(self, wait=WAIT):
+    def grab(self, wait=WAIT, read=None, boxes=None):
         """A picture no older than FRESH s, or None if none came within `wait` s (self.why says why)."""
         cr = wt.RECT()                                   # the window as the caller sees it
         _u32.GetWindowRect(wt.HWND(self.hwnd), ctypes.byref(cr))
@@ -312,9 +343,14 @@ class Grabber:
             if ox < 0 or oy < 0 or ox >= W or oy >= H:
                 self.why = f"window frame {e.left},{e.top} outside its rect {r.left},{r.top} {W}x{H}"
                 return None
+            cw, ch = cr.right - cr.left, cr.bottom - cr.top
+            if read is not None:
+                if (cw, ch) != (W, H):                   # scaled coordinates: only the full picture will do
+                    self.why = "scaled"
+                    return None
+                return (self._pixels(best[0], (H, W, 3), ox, oy, read, boxes),)
             out = np.zeros((H, W, 3), np.uint8)
             self._pixels(best[0], out, ox, oy)
-            cw, ch = cr.right - cr.left, cr.bottom - cr.top
             if (cw, ch) != (W, H) and cw > 0 and ch > 0:
                 # the caller works in scaled coordinates: hand it the picture at that size (as PrintWindow does)
                 out = cv2.resize(out, (cw, ch), interpolation=cv2.INTER_AREA)
@@ -406,3 +442,18 @@ def grab(hwnd):
                 pass
             _grabber = None
             return None
+
+
+def look(hwnd, read, boxes=None):
+    """read(View) on the newest frame -> (its answer,), or None if there's no fresh frame or no running
+    capture (grab() sets that up and repairs it; use it then). Costs ~1/10 of grab() at 4K."""
+    with _lock:
+        if _grabber is None or _grabber.hwnd != hwnd or time.time() < _bad_until or _look(hwnd) != _grabber.look:
+            return None
+        try:
+            got = _grabber.grab(SHORT_WAIT, read, boxes)
+        except Error:
+            return None
+        if got is not None:
+            _last_good[0] = time.time()
+        return got
