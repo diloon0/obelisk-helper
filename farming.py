@@ -113,7 +113,7 @@ class Farm:
         self.fresh()
         self.load()
 
-    waiting = 0            # s you must have been away before it acts, while you aren't yet
+    waiting = False        # you're in the game: it acts again once you leave it
 
     def fresh(self):
         """Forget what was confirmed: set up and check again, soon."""
@@ -435,7 +435,7 @@ class Farm:
         if self.finished:
             return "List finished - keeping the last task going"
         if self.waiting and not self.ready:
-            return f"Task {self.at + 1} of {len(self.tasks)}: waits until you've left the game alone for {self.waiting} s"
+            return f"Task {self.at + 1} of {len(self.tasks)}: waits until you leave the game"
         if self.fails:
             return f"Task {self.at + 1} of {len(self.tasks)}: {self.why} - trying again"
         if self.value is None:

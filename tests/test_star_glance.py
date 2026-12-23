@@ -17,7 +17,7 @@ view, t0 = [mine], [0.0]
 
 
 def engine():
-    e = app.Engine({"stars_on": True, "star_shot": False, "super_stars_on": False, "lootbug_on": True, "idle_return_s": 0})
+    e = app.Engine({"stars_on": True, "star_shot": False, "super_stars_on": False, "lootbug_on": True})
     e.taps = []
     e.ptr.tap = lambda x, y, hold=0.05: e.taps.append((x, y))
     e.ptr.release = lambda: None
@@ -80,7 +80,7 @@ for k in ("purple", "d20"):
 assert order.count("fire") == 4 and "star" in order and "STAR while asking" not in order, order
 
 # the lootbug search runs beside the rest
-e = engine(); e.idle_for = lambda now: 100.0; slow = chores.lootbug
+e = engine(); slow = chores.lootbug
 chores.lootbug = lambda img, L: time.sleep(1.0) or slow(img, L)
 longest = 0
 for _ in range(30):

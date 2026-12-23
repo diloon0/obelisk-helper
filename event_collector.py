@@ -274,90 +274,52 @@ class Pointer:
         self.release()
 
 
-CLICK_PAUSE = 5.0         # seconds to back off after you click (or hold a button) on the game
+LEFT_ALONE = 300.0       # s without any mouse or keyboard input after which a game left in front is no longer "in use"
 
 
 class ClickWatch(threading.Thread):
-    """Watches the real mouse buttons ~60x/s. A press counts as 'using the game' when the
-    window under the cursor belongs to the game. Merely moving over the game doesn't count.
-    (The helper's own clicks are posted messages, so they never show up here.)
-    The back-off ends at once when you click anywhere outside the game (the helper, the taskbar,
-    another window) or another window comes to the front (Alt+Tab) - you've left the game.
+    """Are you using the game? (Dylan's rule, Dec 23) Yes while its window is the one in front, however it got
+    there (a click on it, the taskbar, Alt+Tab). No from the moment anything else is: the taskbar, the helper,
+    another app. Where the mouse is or moves doesn't matter. The helper's own taps are posted messages, which
+    never bring the game to the front.
 
-    For the idle waits ("you haven't used the game for N s", idle_s()) any real input counts, not
-    just clicks: the mouse moving or the wheel turning over the game, or a key pressed while the game
-    is the window in front (that's how Parsec / remote input arrives too). Windows' own "last input"
-    clock (GetLastInputInfo) says when there was input; the helper's own clicks are posted messages,
-    which never move it. The clock starts when the helper starts, so it never thinks you've been away
-    for years (Dec 21: "You hadn't clicked the game for 1797897401 s" just after starting)."""
+    One exception, for a computer left running on its own: a game that was left in front while nobody has
+    touched the mouse or keyboard for LEFT_ALONE s (Parsec closed, say) isn't in use either.
+
+    touching() looks at that very moment. The thread only notes when the game was last in use (last_used)."""
 
     def __init__(self):
         super().__init__(daemon=True)
         self.top = None
-        self.last = 0.0              # back-off clock (ended early when you leave the game)
-        self.last_click = 0.0        # when you really last clicked the game (for the idle waits)
-        self.last_used = time.time() # when you last used the game in any way (starts at helper start)
-        self._input_tick = None
-        self.fg_at_click = None
-        self.left_at = 0.0           # when the back-off was last ended early (for the log)
+        self.last_used = 0.0
 
     def run(self):
-        u.WindowFromPoint.restype = wt.HWND
-        u.WindowFromPoint.argtypes = [wt.POINT]
-        u.GetAncestor.restype = wt.HWND
-        u.GetForegroundWindow.restype = wt.HWND
-        for vk in (0x01, 0x02, 0x04):
-            u.GetAsyncKeyState(vk)       # clear any stale "pressed since last check" from before we started
-        li = _LastInput(ctypes.sizeof(_LastInput), 0)
         while True:
             time.sleep(0.016)
-            top = self.top
-            if not top:
-                continue
-            # any real input since the last look, while you're on the game -> you're using it
-            if u.GetLastInputInfo(ctypes.byref(li)):
-                if self._input_tick is not None and li.dwTime != self._input_tick and self._on_game(top):
-                    self.last_used = time.time()
-                self._input_tick = li.dwTime
-            backing_off = self.touching()
-            # high bit = held now, low bit = pressed since the last check (catches quick taps)
-            down = any(u.GetAsyncKeyState(vk) & 0x8001 for vk in (0x01, 0x02, 0x04))
-            if down:
-                p = wt.POINT(); u.GetCursorPos(ctypes.byref(p))
-                under = u.WindowFromPoint(p)
-                if under and u.GetAncestor(under, 2) == top:      # GA_ROOT
-                    self.last = self.last_click = time.time()
-                    self.fg_at_click = None
-                    continue
-                if backing_off:                                    # clicked somewhere else: you've left
-                    self.last, self.left_at = 0.0, time.time()
-                continue
-            # another window came to the front since your click on the game (Alt+Tab...). The window
-            # in front is noted 0.5 s after the click (the game may get focus a moment after the press)
-            if backing_off:
-                fg = u.GetForegroundWindow()
-                if time.time() - self.last < 0.5:
-                    self.fg_at_click = fg
-                elif self.fg_at_click and fg and fg != self.fg_at_click:
-                    self.last, self.left_at = 0.0, time.time()
+            if self.touching():
+                self.last_used = time.time()
 
     def touching(self):
-        return time.time() - self.last < CLICK_PAUSE
+        return bool(self.top) and self._front() == self.top and self._input_age() < LEFT_ALONE
+
+    def left_in_front(self):
+        """The game is in front, but nobody has been at the computer for a while."""
+        return bool(self.top) and self._front() == self.top and self._input_age() >= LEFT_ALONE
 
     @staticmethod
-    def _on_game(top):
-        """The game is the window in front, or the mouse is over the game."""
-        if u.GetForegroundWindow() == top:
-            return True
-        p = wt.POINT(); u.GetCursorPos(ctypes.byref(p))
-        under = u.WindowFromPoint(p)
-        return bool(under) and u.GetAncestor(under, 2) == top      # GA_ROOT
+    def _front():
+        u.GetForegroundWindow.restype = wt.HWND
+        u.GetAncestor.restype = wt.HWND
+        h = u.GetForegroundWindow()
+        return u.GetAncestor(h, 2) if h else None                 # GA_ROOT
 
-    def idle_s(self, now=None):
-        """Seconds since you last used the game (clicked it, moved the mouse over it, typed into it),
-        counted from when the helper started at most."""
-        now = time.time() if now is None else now
-        return max(0.0, now - max(self.last_click, self.last_used))
+    @staticmethod
+    def _input_age():
+        """Seconds since the last mouse or keyboard input anywhere on this computer."""
+        li = _LastInput(ctypes.sizeof(_LastInput), 0)
+        if not u.GetLastInputInfo(ctypes.byref(li)):
+            return 0.0
+        return ((ctypes.windll.kernel32.GetTickCount() - li.dwTime) & 0xFFFFFFFF) / 1000.0
 
 
 class _LastInput(ctypes.Structure):
