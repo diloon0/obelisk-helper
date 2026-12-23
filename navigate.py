@@ -22,6 +22,7 @@ class Stop(Exception):
 class Nav:
     def __init__(self, ptr, top, L, stop=lambda: False, procedure=""):
         self.ptr, self.top, self.L, self.stop, self.procedure = ptr, top, L, stop, procedure
+        self.lost = False                  # a screen stayed unclear: this errand won't wait for one again
 
     def see(self, prints):
         """Scores of several fingerprints on one and the same new frame. -> list (0 when unseen)."""
@@ -40,7 +41,10 @@ class Nav:
         while True:
             looks += 1
             w = self.where_now()
-            if w or time.perf_counter() - t0 > patience:
+            if w or time.perf_counter() - t0 > (0.1 if self.lost else patience):
+                if not w and not self.lost:
+                    self.lost = True
+                    steps.picture(self.top, "unclear")
                 if looks > 1:
                     steps.record(self.procedure, "unclear screen", bool(w), looks, 0, 1e3 * (time.perf_counter() - t0), looks, w or "")
                 return w
@@ -140,6 +144,7 @@ class Nav:
             if v is not None and v == last:
                 return v
             last = v
+        steps.picture(self.top, "unreadable")
         return None
 
     TABS = {"bag": ("res_bag", "resources"), "w1": ("res_w1", "resources_w1"), "w2": ("res_w2", "resources_w2"),

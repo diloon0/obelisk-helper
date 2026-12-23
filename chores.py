@@ -51,22 +51,24 @@ def _variants(name):
     return out
 
 
-def find(img, L, name, area=None, px=None):
+def find(img, L, name, area=None, px=None, coarse=None):
     """-> (score, (x, y) top-left in capture px) of the best match of template `name` (or any of
-    its variants). `area` is in reference px; `px` instead gives the box in capture px."""
+    its variants). `area` is in reference px; `px` instead gives the box in capture px. With `coarse`, the area is
+    first searched in a copy shrunk to that scale, and only its best spots at full size (same scores, far quicker)."""
     x0, y0, x1, y1 = px if px else L.box(area) if area else (0, 0, img.shape[1], img.shape[0])
     x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
     x0, y0 = max(0, x0), max(0, y0)
     reg = img[y0:y1, x0:x1]
     best = (0.0, None)
     _which.name = name
+    small = cv2.resize(reg, None, fx=coarse / L.s, fy=coarse / L.s, interpolation=cv2.INTER_AREA) if coarse and reg.size else None
     for v in _variants(name):
         t = tpl(v, L.s)
         if t is None or reg.shape[0] < t.shape[0] or reg.shape[1] < t.shape[1]:
             continue
         m = tpl(v + "_mask", L.s)                 # optional: only the mask's white pixels count
-        if L.s > FAST_S and reg.shape[0] * reg.shape[1] > 400000:
-            sc, loc = _find_fast(reg, t, m, L.s)
+        if coarse or L.s > FAST_S and reg.shape[0] * reg.shape[1] > 400000:
+            sc, loc = _find_fast(reg, t, m, L.s, 3, 0.5, coarse / L.s, small) if coarse else _find_fast(reg, t, m, L.s)
             if sc > best[0]:
                 best = (sc, (loc[0] + x0, loc[1] + y0))
                 _which.name = v
@@ -102,16 +104,16 @@ def _match(reg, t, m):
     return cv2.matchTemplate(reg, t, cv2.TM_CCOEFF_NORMED)
 
 
-def _find_fast(reg, t, m, s, peaks=4, floor=0.4):
-    f = 0.5
-    sreg = cv2.resize(reg, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+def _find_fast(reg, t, m, s, peaks=4, floor=0.4, f=0.5, sreg=None):
+    if sreg is None:
+        sreg = cv2.resize(reg, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
     st = cv2.resize(t, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
     sm = cv2.resize(m, (st.shape[1], st.shape[0]), interpolation=cv2.INTER_NEAREST) if m is not None else None
     if sreg.shape[0] < st.shape[0] or sreg.shape[1] < st.shape[1]:
         return 0.0, None
     r = _match(sreg, st, sm)
     best = (0.0, None)
-    pad = 6
+    pad = max(6, int(np.ceil(1 / f)) + 3)
     th, tw = t.shape[:2]
     for k in range(peaks):
         _, mx, _, (cx, cy) = cv2.minMaxLoc(r)
@@ -132,8 +134,8 @@ def _find_fast(reg, t, m, s, peaks=4, floor=0.4):
     return best
 
 
-def _centre(img, L, name, area, thresh):
-    sc, loc = find(img, L, name, area)
+def _centre(img, L, name, area, thresh, coarse=None):
+    sc, loc = find(img, L, name, area, coarse=coarse)
     if sc < thresh:
         return None
     t = tpl(_which.name, L.s)      # centre of the variant that matched (they differ in size)
@@ -256,6 +258,9 @@ def freebie_row_y(img, L):
     return (loc[1] - L.y0) / L.s + 63 if sc >= 0.93 else None
 
 
+BUG_COARSE = 0.4          # scale of the first, rough look for lootbugs (a bug is ~11 x 29 px there)
+
+
 def lootbug(img, L):
     """Centre of a lootbug in the mine, or None. Only the bug's solid middle (shell, face and the
     present it carries) is matched: the wings are see-through and floors behind them change.
@@ -265,7 +270,7 @@ def lootbug(img, L):
     popups stack up right under where bugs sit and hide their lower half, so overnight bugs piled up
     unseen - the full template scored ~0.6 there, this one 0.89-0.96; on ~11,600 saved frames it
     matched nothing the full template didn't, except one such half-hidden bug)."""
-    return _centre(img, L, "lootbug", MINE_AREA, 0.85)
+    return _centre(img, L, "lootbug", MINE_AREA, 0.85, BUG_COARSE)
 
 
 def lootbug_still(img, L, at):

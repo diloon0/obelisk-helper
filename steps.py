@@ -24,6 +24,24 @@ def record(procedure, step, ok, tries, ready_ms, seen_ms, looks, note=""):
         _thread.start()
 
 
+_pictured = {}
+
+
+def picture(top, why, every=600.0):
+    """hits/<why>_*.png: the screen as it is when something can't be made out (at most one per `every` s and kind)."""
+    if time.time() - _pictured.get(why, 0) < every:
+        return
+    _pictured[why] = time.time()
+
+    def save():
+        import cv2
+        import event_collector as ec
+        img = ec.capture(top)
+        if img is not None:
+            cv2.imwrite(os.path.join(os.path.dirname(FILE), f"{why}_{time.strftime('%Y%m%d_%H%M%S')}.png"), img)
+    threading.Thread(target=save, daemon=True).start()
+
+
 def _write():
     while True:
         rows = [_q.get()]

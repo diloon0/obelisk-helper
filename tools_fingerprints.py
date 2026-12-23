@@ -1,6 +1,6 @@
 """Makes menus_fp.json from saved pictures of the menus (hits/menu_catalog_*). Developer tool.
 
-    python tools_fingerprints.py <picture folder>
+    python tools_fingerprints.py <picture folder> [screen ...]      (only these screens anew; else everything)
 
 Pictures are named <screen>.png or <screen>@<anything>.png: several pictures of a screen make sure only
 pixels that stay the same are used. A pixel is a candidate when a small patch around it is one flat
@@ -17,12 +17,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 N, FLAT, STEP = 24, 2, 3            # pixels per screen; patch half size and grid step in capture px
 S = lambda x, y: (164 + (x / .42 - 369) / 2.042, 63 + (y / .42 - 45) / 2.042)      # noqa: E731  (42 % picture -> reference)
 HEAD, FOOT = (*S(748, 105), *S(1460, 133)), (*S(748, 764), *S(1460, 818))
-CFIX, MAIN, WIN = (*S(860, 136), *S(1348, 266)), (*S(780, 118), *S(1160, 740)), (*S(224, 104), *S(676, 134))
+# Contracts without anything that changes from contract to contract: its number, the points, the tick, the reward,
+# the bar's picture and the progress bar (Dec 23: an almost empty bar made the menu unrecognisable)
+CFIX = [(*S(*a), *S(*b)) for a, b in (((748, 105), (1040, 133)), ((1166, 105), (1184, 133)), ((1292, 105), (1460, 133)),
+                                      ((862, 156), (915, 262)), ((962, 150), (1025, 188)), ((1290, 150), (1346, 190)))]
+MAIN, WIN = (*S(780, 118), *S(1160, 740)), (*S(224, 104), *S(676, 134))
 RES, RX, FX = (*S(250, 120), *S(650, 154)), (*S(422, 768), *S(478, 810)), (*S(424, 736), *S(476, 772))
 SKILL = (*S(1364, 146), *S(1460, 235))
 MINE = (*S(706, 392), *S(740, 502))
 ZONES = {"home": [MAIN], "mine": [MINE], "store": [HEAD, (*S(1300, 200), *S(1458, 800))], "workshop": [HEAD, (*S(752, 768), *S(830, 814))], "skilltree": [SKILL],
-         "challenges": [HEAD], "contracts": [HEAD, CFIX], "floors": [WIN, FX], "floors_w1": [WIN, FX],
+         "challenges": [HEAD], "contracts": CFIX, "floors": [WIN, FX], "floors_w1": [WIN, FX],
          "craft": [HEAD, FOOT], "upgrades": [HEAD, FOOT], "sell": [HEAD, FOOT]}
 B = 21                              # half size of a button's fingerprint area, reference px
 
@@ -30,6 +34,8 @@ B = 21                              # half size of a button's fingerprint area, 
 def pictures(folder):
     out = {}
     for f in sorted(glob.glob(os.path.join(folder, "*.png"))):
+        if "@parsec" in f:                 # another size: only for testing
+            continue
         im = cv2.imread(f)
         cv = ec._find_mauve(im) or (369, 45, 2.041994750656168)
         out.setdefault(os.path.basename(f)[:-4].split("@")[0], []).append((im, ec.Layout(cv)))
@@ -83,7 +89,8 @@ def pick(pics, zones, rivals, n=N):
 def main():
     P = pictures(ARGS[0])
     d, bad = {"screens": {}, "buttons": {}}, []
-    for n in P:
+    only = ARGS[1:]
+    for n in only or P:
         rivals = [im for m in P if m not in (n, "mine") for im, _ in P[m]]
         if n in ("home", "mine"):          # the windows over the mine leave the Main menu showing beside them
             rivals = [im for m in P if m.startswith(("floors", "resources")) == (n == "mine") and m not in ("home", "mine") for im, _ in P[m]]
@@ -94,9 +101,13 @@ def main():
         if fp:
             d["screens"][n] = fp
             print(f"{n:24} closest other screen matches {near:.0%}")
+    if only:
+        with open(os.path.join(HERE, "menus_fp.json"), encoding="utf-8") as f:
+            old = json.load(f)
+        d = {"screens": {**old["screens"], **d["screens"]}, "buttons": old["buttons"]}
+        return save(d, bad, P)
     im, L = P["home"][0]
     any_other = [i for m in P if m != "home" and not m.startswith(("floors", "resources")) for i, _ in P[m]]
-    ALL = [i for v in P.values() for i, _ in v]
 
     def but(name, pics, x, y, half=B, n=12, rivals=None):
         cx, cy = S(x, y)
@@ -118,9 +129,13 @@ def main():
     but("world2", P["floors_w1"], 563, 118, 9, 8, rivals=[i for i, _ in P["floors"]])
     for n, x, src in (("res_bag", 366, "resources_w1"), ("res_w1", 412, "resources"), ("res_w2", 457, "resources"), ("res_star", 593, "resources")):
         but(n, P[src], x, 136, 13, 10, rivals=[i for i, _ in P[{"res_bag": "resources", "res_w1": "resources_w1", "res_w2": "resources_w2", "res_star": "resources_star"}[n]]])
+    save(d, bad, P)
+
+
+def save(d, bad, P):
     with open(os.path.join(HERE, "menus_fp.json"), "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(d).replace(']], "', ']],\n"').replace(']]}, "', ']]},\n"') + "\n")
-    print("screens", len(d["screens"]), "buttons", len(d["buttons"]), "TOO WEAK:" if bad else "all distinct", bad or "", len(ALL), "pictures")
+    print("screens", len(d["screens"]), "buttons", len(d["buttons"]), "TOO WEAK:" if bad else "all distinct", bad or "", sum(map(len, P.values())), "pictures")
 
 
 if __name__ == "__main__":

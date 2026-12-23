@@ -57,6 +57,12 @@ check("auto complete", tuple(readers.auto_complete(*pic(p)) for p in ("contracts
       (False, True) + (None,) * 8)
 check("stars spilling over", [readers.star_floors(*pic(p), w) for p, w in (("floors_w1@stars1628", 1), ("floors@stars1628", 2))],
       [{"Taurus": 6, "Aries": 8, "Libra": 13, "Sagittarius": 17, "Virgo": 23, "Gemini": 40}, {"Leo": 58, "Scorpio": 59}])
+im, L = pic("contracts")                    # another contract: every changing part of the menu looks different
+q = im.copy()
+for a in ((1041, 105, 1165, 133), (1185, 105, 1291, 133), (915, 156, 962, 186), (1026, 150, 1290, 188), (916, 190, 1346, 262), (748, 268, 1460, 770)):
+    x0, y0, x1, y1 = L.box(readers._box(*a))
+    q[y0:y1, x0:x1] = np.random.default_rng(1).integers(0, 255, (y1 - y0, x1 - x0, 3), np.uint8)
+check("any other contract", (menus.showing(q, L, beside), menus.SCREENS["contracts"].score(q, L)), ("contracts", 1.0))
 for p, want in (("contracts@parsec1", (640, 401, 17, (138700000, 283300000), True)), ("contracts@parsec2", (638, 375, 13, (84240000, 199900000), False))):
     im = cv2.imread(os.path.join(PICS, p + ".png"))      # as taken over Parsec; never learned from
     L = ec.Layout(ec._find_mauve(im))
