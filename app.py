@@ -204,7 +204,7 @@ class Engine(threading.Thread):
         self.touching = False
         self.last_wave_ok = 0.0
         self.last_pets = 0.0
-        self.off_fight_since = None      # when the event's Fight view was last lost
+        self.off_mine_since = None       # when the plain mining screen was last lost
         self.next_return_try = 0.0
         self.last_bug_check, self.bug_seen = 0.0, None
         self.next_freebie = time.time() + 120     # first Store check 2 minutes after starting
@@ -433,13 +433,15 @@ class Engine(threading.Thread):
         self.tick_stage = "close seasonal"
         if self.maybe_close_seasonal(now, top, img, L):
             return
-        self.tick_stage = "back to fight"
-        if visible or corrupt:
-            self.off_fight_since = None
-        else:
-            self.off_fight_since = self.off_fight_since or now
-            if self.maybe_return_to_fight(now, top, img, L):
-                return
+        self.tick_stage = "back to the mine"
+        if self.s.get("idle_return_on", True) and now - getattr(self, "home_look_t", 0) > 2:
+            self.home_look_t = now
+            if self.at_mine(img, L):
+                self.off_mine_since, self.said_cant_return = None, False
+            else:
+                self.off_mine_since = self.off_mine_since or now
+                if self.maybe_return_to_mine(now, top, img, L):
+                    return
 
         self.tick_stage = "reads"
         hud_read = None                                    # (wave read, boss shown, enemy name) this tick
@@ -738,8 +740,8 @@ class Engine(threading.Thread):
         return img, L, None
 
     def star_travel(self, top, L, name):
-        """X button -> Stargazing -> (Stars page) -> the chosen star's red up-arrow -> back to the
-        event's Fight view. Every tap is on something recognised by picture; on the Stargazing
+        """(X button ->) Stargazing -> (Stars page) -> the chosen star's red up-arrow -> back to the
+        mine. Every tap is on something recognised by picture; on the Stargazing
         menu only the Stars page tab and the card's own arrow are ever tapped (never the buy or
         upgrade buttons), and the list is only scrolled by dragging on empty sky beside the cards."""
         self.star_travel_next = time.time() + 120                  # if anything fails: not again for 2 min
@@ -751,7 +753,7 @@ class Engine(threading.Thread):
         if not chores.stargazing_button(img, L) and not chores.star_tab(img, L):
             x = chores.menu_x(img, L)
             if not x:
-                self.log(f"{who}: can't see the X (main menu) button below the event - didn't travel.")
+                self.log(f"{who}: can't see the main menu or a menu's X button - didn't travel.")
                 return
             self.ptr.tap(*x)
             img, L, p = self._wait_for(top, L, chores.stargazing_button)
@@ -841,20 +843,10 @@ class Engine(threading.Thread):
             self.log(f"{who}: tapped {name}'s arrow, but the telescope badge isn't showing - will try again in 2 min.")
 
     def star_leave(self, top, L):
-        """Out of the main menu / Stargazing and back to the event's Fight view."""
-        for _ in range(3):
-            img, L = self._frame_keep(top, L)
-            if img is None or self.took_over():
-                return
-            if not (chores.star_tab(img, L) or chores.stargazing_button(img, L)):
-                break
-            x = chores.menu_x(img, L)
-            if not x:
-                break
-            self.ptr.tap(*x)
-            time.sleep(0.8)
-        if not self.back_to_fight(top):
-            self.log("Star farming: couldn't get back to the event's Fight view.")
+        """Out of Stargazing and back to the plain mining screen."""
+        if not self.back_to_mine(top, L) and not self.clicks.touching():
+            self.log("Star farming: couldn't get back to the mining screen.")
+            self.emit("needs_you", self.STUCK)
 
     STAR_SCAN = 0.15      # s between star scans (~16 ms of CPU each)
     STAR_TAPS = 3         # taps on one star before giving up on it
@@ -1002,21 +994,6 @@ class Engine(threading.Thread):
             self.last_floor = now
             self.floor_check(img, L)
 
-    def go_fight(self, top):
-        """Tap the event's Fight tab until the Fight view shows. Only taps while the Fight tab
-        button is actually seen there (on another screen, e.g. the Store, that spot is something else)."""
-        for _ in range(6):
-            if self.clicks.touching():          # you started using the game: leave it to you
-                return False
-            img, L, vis = self._frame(top)
-            if img is None or vis:
-                return vis
-            if not snowtab.fight_button_seen(img, L):
-                return False
-            self.ptr.tap(*L.pt(*snowtab.FIGHT_TAB))
-            time.sleep(1.0)
-        return False
-
     def idle_for(self, now):
         """Seconds since you last used the game (a click, the mouse moving over it, a key pressed
         while it's in front), counted from when the helper started at most."""
@@ -1055,28 +1032,42 @@ class Engine(threading.Thread):
                 self.log(note)
         self.running = on
 
-    def back_to_fight(self, top):
-        """From anywhere in the game: the Event button (if the event panel isn't showing), then the
-        Fight tab. -> True if the Fight view is showing afterwards. Every tap is on a button that
-        was recognised first; on an unknown screen (a popup, a menu) nothing is tapped."""
-        img, L, vis = self._frame(top)
-        if img is None or vis:
-            return vis
-        if not snowtab.fight_button_seen(img, L):
-            eb = chores.event_button(img, L)
-            if not eb:
+    def at_mine(self, img, L):
+        """Home, the plain mining screen: the mine is in view with no menu open beside it (the right
+        side then shows the main menu, which is the only panel without a red X under it)."""
+        return bool(self.mine_showing(img, L) and not chores.menu_x(img, L) and chores.stargazing_button(img, L))
+
+    def back_to_mine(self, top, L=None):
+        """Close whatever menu is open beside the mine (the Store, Contracts, Stargazing, ...) with the
+        red X under it, until the plain mining screen shows. -> True if it does. The X is only tapped
+        where its picture is recognised; on an unknown screen (a popup) nothing is tapped."""
+        for _ in range(4):
+            if self.clicks.touching():              # you started using the game: leave it to you
                 return False
-            self.ptr.tap(*eb)
-            for _ in range(8):                  # the panel fades in: look for ~4 s, not just once
-                time.sleep(0.5)
-                if self.clicks.touching():      # you started using the game: leave it to you
+            img, L = self._frame_keep(top, L)
+            if img is None or L is None:
+                return False
+            if self.at_mine(img, L):
+                return True
+            x = chores.menu_x(img, L)
+            if not x:                               # maybe still sliding shut: one more look
+                time.sleep(0.8)
+                img, L = self._frame_keep(top, L)
+                if img is None:
                     return False
-                img, L, vis = self._frame(top)
-                if img is None or vis:
-                    return vis
-                if snowtab.fight_button_seen(img, L):
-                    break
-        return self.go_fight(top)
+                x = chores.menu_x(img, L)
+                if not x:
+                    return self.at_mine(img, L)
+            self.ptr.release()
+            self.ptr.tap(*x)
+            for _ in range(8):                      # the menu closes within ~1 s: look for up to 2.4 s
+                time.sleep(0.3)
+                img, L = self._frame_keep(top, L)
+                if img is None:
+                    return False
+                if self.at_mine(img, L):
+                    return True
+        return False
 
     def maybe_close_seasonal(self, now, top, img, L):
         """The "Seasonal (Christmas)" menu is open (it covers the playfield, so nothing can be
@@ -1100,39 +1091,36 @@ class Engine(threading.Thread):
         self.log("Tapped the Seasonal (Christmas) menu's button to close it, but it's still open - will try again.")
         return True
 
-    def maybe_return_to_fight(self, now, top, img, L):
-        """Game left off the event's Fight view (another event tab, the Store, the base game's own
-        menus) and you haven't clicked it for the time set on the Controls tab: open the Event
-        panel and its Fight tab so waves get recorded and collecting goes on.
-        Only taps the Event and Fight buttons, and only when they are recognised on screen; a
-        closed or minimized game is never touched (tick() stops before this)."""
+    def maybe_return_to_mine(self, now, top, img, L):
+        """A menu was left open (or something covers the mine) and you haven't used the game for the
+        time set on the Controls tab: close it, so the game is back on the plain mining screen.
+        Only the red X under the menu is ever tapped, and only when it's recognised."""
         wait = float(self.s.get("idle_return_s", 90))
-        if (not self.s.get("idle_return_on", True) or now - self.off_fight_since < 5
+        if (not self.s.get("idle_return_on", True) or now - self.off_mine_since < 5
                 or self.idle_for(now) < wait or now < self.next_return_try
                 or self.dry_run or "--no-lock" in sys.argv):
             return False
         self.next_return_try = now + max(60.0, wait)       # don't keep trying on a screen we can't handle
         idle = int(self.idle_for(now))
-        if not (snowtab.fight_button_seen(img, L) or chores.event_button(img, L)):
+        if not chores.menu_x(img, L):
             if not getattr(self, "said_cant_return", False):
-                self.log("The game is off the event's Fight view, but I can't see the Event or Fight button "
-                         "(a popup or menu is open), so I'm leaving it alone.")
-                self.emit("needs_you", "The game is stuck off the event's Fight view (a popup or menu I can't handle) - "
-                                         "please take a look.")
+                self.log("The game isn't on the plain mining screen, but I can't see a menu's X button "
+                         "(a popup is open?), so I'm leaving it alone.")
+                self.emit("needs_you", self.STUCK)
                 self.said_cant_return = True
             return False
         self.said_cant_return = False
         self.ptr.release()
-        self.target = None
-        if self.back_to_fight(top):
-            self.off_fight_since = None
-            self.log(f"You hadn't used the game for {idle} s - switched it back to "
-                     "the event's Fight view" + ("." if self.running else " (collector is paused - press Start to collect)."))
+        if self.back_to_mine(top, L):
+            self.off_mine_since = None
+            self.log(f"You hadn't used the game for {idle} s - closed the open menu, back to the mine.")
         elif self.clicks.touching():
-            self.log("Was switching the game back to the event's Fight view, but you started using it - stopped.")
+            self.log("Was closing the open menu, but you started using the game - stopped.")
         else:
-            self.log("Couldn't switch the game back to the event's Fight view - will try again later.")
+            self.log("Couldn't close the open menu to get back to the mine - will try again later.")
         return True
+
+    STUCK = "The game is stuck off the mining screen (a popup or menu I can't handle) - please take a look."
 
     # ---------------------------------------------------------- chores: lootbugs, the Store's Freebie
     def wheel(self, top, L, notches, at=(1260, 500)):
@@ -1516,7 +1504,7 @@ class Engine(threading.Thread):
 
     def farm_contracts(self, top):
         """After bombing a floor: tap the Contracts menu shortcut, its up-arrow button once, then
-        Event and Fight to get back. Each tap is on a button recognised by picture."""
+        the X to close the menu again. Each tap is on a button recognised by picture."""
         if self.took_over():
             return
         img, L, _ = self._frame(top)
@@ -1549,9 +1537,9 @@ class Engine(threading.Thread):
             self.log("Farm Contracts: opened Contracts, but its up-arrow button didn't show - going back.")
         if self.took_over():
             return
-        if not self.back_to_fight(top):
-            self.log("Farm Contracts: couldn't get back to the event's Fight view.")
-            self.emit("needs_you", "Farm Contracts: I couldn't get back to the event's Fight view - please switch back.")
+        if not self.back_to_mine(top, L) and not self.clicks.touching():
+            self.log("Farm Contracts: couldn't close the Contracts menu.")
+            self.emit("needs_you", self.STUCK)
 
     def open_bomb_menu(self, top, who, why):
         """Open the mine's bomb menu (tapping the bomb-pot button only while it shows as closed).
@@ -1937,10 +1925,9 @@ class Engine(threading.Thread):
                 self.log("Tapped the Freebie's Claim button, but couldn't confirm it was claimed.")
         if not self.took_over():
             time.sleep(0.5)
-            if not self.back_to_fight(top):
-                self.log("Couldn't get back to the event's Fight view after the Store - please switch back.")
-                self.emit("needs_you", "The game is stuck off the event's Fight view (a popup or menu I can't handle) - "
-                                         "please take a look.")
+            if not self.back_to_mine(top, L) and not self.clicks.touching():
+                self.log("Couldn't close the Store again - please take a look.")
+                self.emit("needs_you", self.STUCK)
 
     def save_shot(self, img, kind):
         try:
@@ -3125,7 +3112,7 @@ class App:
         tk.Label(fr, text="stars spawn", bg=CARD, fg=FG).pack(side="left")
         tk.Label(stf, text="Every 10 s (and just after each :00 and :30) it looks for the telescope badge at the "
                            "mining screen's left edge. If it's gone or shows another star, it travels there once "
-                           "you're away: X button, Stargazing, Stars page, the star's red up-arrow, back to Fight. "
+                           "you're away: Stargazing, Stars page, the star's red up-arrow, then the X to close it. "
                            "While star farming is on, it overrules Farm Contracts and the floor bomber's up/down "
                            "step: those are skipped (the bomber still bombs). Turn star farming off and they carry on "
                            "as before.",
@@ -3198,7 +3185,7 @@ class App:
         ttk.Label(sf, text="(taps the mine's up/down arrow once)", style="Muted.TLabel").pack(side="left", padx=6)
         self.v_contracts = tk.BooleanVar(value=self.s.get("farm_contracts", False))
         ttk.Checkbutton(rbf, text="Farm Contracts after bombing: tap the Contracts shortcut, its up-arrow once, "
-                                  "then Event and Fight", variable=self.v_contracts,
+                                  "then the X to close it", variable=self.v_contracts,
                         command=self.bomber_changed).grid(row=5, column=0, columnspan=4, sticky="w", pady=(6, 0))
         tk.Label(rbf, text="Needs the floor ping on. Opens the bomb menu if it's closed, selects each bomb "
                            "(checked by its yellow frame) and presses Fire once (single fire, the rabbit). "
@@ -3225,7 +3212,7 @@ class App:
         sp.grid(row=0, column=2, sticky="w", padx=6)
         sp.bind("<FocusOut>", lambda e: self.chores_changed())
         tk.Label(ch, text="seconds", bg=CARD, fg=FG).grid(row=0, column=3, sticky="w")
-        ttk.Checkbutton(ch, text="Switch the game back to the event's Fight view (Event button, then Fight)",
+        ttk.Checkbutton(ch, text="Close a menu left open, back to the plain mining screen (the red X under it)",
                         variable=self.v_ret, command=self.chores_changed).grid(row=1, column=0, columnspan=4,
                                                                                sticky="w", pady=(6, 0))
         self.v_bugbuy = tk.BooleanVar(value=self.s.get("lootbug_buy", True))

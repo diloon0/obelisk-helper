@@ -180,20 +180,19 @@ def store_has_freebies(img, L):
     return bool(g.size) and int((g.mean(axis=1) > 0.3).sum()) >= 2
 
 
+STORE_PURPLE = (74, 24, 49)             # the Store panel's flat background (B, G, R): the same on every picture
+STORE_STRIP = (1560, 200, 1680, 960)    # its empty right-hand edge
+
+
 def store_open(img, L):
-    """True while the Store is showing: its deep purple panel fills the right half, where the event's
-    Fight view normally is (about half of STORE_PANEL is purple in the Store, under 1% otherwise)."""
-    x0, y0, x1, y1 = L.box(STORE_PANEL)
+    """True while the Store is showing: its flat deep purple fills the empty strip right of the rows.
+    (Until Dec 23 any purple counted, and a dimmed moment of the event's purple view passed for the
+    Store: that was the "Store closed while I was looking" puzzle.)"""
+    x0, y0, x1, y1 = L.box(STORE_STRIP)
     box = img[max(0, y0):y1, max(0, x0):x1]
     if box.size == 0:
         return False
-    hsv = cv2.cvtColor(box, cv2.COLOR_BGR2HSV)
-    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    if float(((h >= 125) & (h <= 150) & (s > 90) & (v > 40)).mean()) <= 0.2:
-        return False
-    # corruption mode's Fight view is purple too: that is not the Store
-    import event_collector as ec
-    return not ec.corrupt_visible(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), L)
+    return float((np.abs(box.astype(np.int16) - STORE_PURPLE).max(axis=2) <= 6).mean()) > 0.8
 
 
 def freebie(img, L):
