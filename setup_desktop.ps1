@@ -53,9 +53,14 @@ if ($Elevated) {
 
     Head "Windows Update: don't restart by itself while you're signed in"
     $au = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU"
-    if (-not (Test-Path $au)) { New-Item -Path $au | Out-Null }
-    New-ItemProperty -Path $au -Name NoAutoRebootWithLoggedOnUsers -Value 1 -PropertyType DWord -Force | Out-Null
-    Say "done (Windows Home may ignore this; automatic sign-in + the helper starting the game cover a restart anyway)"
+    try {
+        if (-not (Test-Path $au)) { New-Item -Path $au -Force | Out-Null }
+        New-ItemProperty -Path $au -Name NoAutoRebootWithLoggedOnUsers -Value 1 -PropertyType DWord -Force | Out-Null
+        Say "done (Windows Home may ignore this; automatic sign-in + the helper starting the game cover a restart anyway)"
+    } catch {
+        # optional: some PCs refuse this key even for administrators; active hours + automatic sign-in cover it
+        Write-Host "  skipped - Windows refused the setting ($($_.Exception.Message)). Set active hours by hand instead." -ForegroundColor Yellow
+    }
 
     Head "Work-hours lock: no Parsec on weekdays from 8:00 to 16:00"
     $lockDir = "C:\ProgramData\ObeliskLock"
