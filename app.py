@@ -745,8 +745,10 @@ class Engine(threading.Thread):
         """Shooting stars on the base mining screen: find them (stars.find_stars), follow each one
         (stars.StarTracker) and tap it once it's clearly a drifting star, aimed a little ahead of
         where it's going. Never inside the game's own buttons and panels (stars.NO_TAP). A star
-        that vanishes after a tap counts as caught; one still there gets up to STAR_TAPS taps."""
-        if now - self.last_star_scan < self.STAR_SCAN or self.clicks.touching():
+        that vanishes after a tap counts as caught; one still there gets up to STAR_TAPS taps.
+        The one thing the helper also does while you're in the game (Dylan, Dec 23) - but then only while
+        nothing covers the mine and you aren't holding a mouse button, so it can't end up in your own work."""
+        if now - self.last_star_scan < self.STAR_SCAN:
             return
         self.last_star_scan = now
         T = self.star_tracker
@@ -775,6 +777,8 @@ class Engine(threading.Thread):
         if any(T.ready(tr, L) and now - tr["seen"] < 0.5 for tr in tracks):
             self.star_live_t = now                       # chores hold off while a star drifts by
         if self.star_hold or now < self.star_quiet_until:  # follow them, but don't tap this moment
+            return
+        if self.clicks.touching() and (self.clicks.button_down() or not menus.SCREENS["mine"].ok(img, L)):
             return
         for tr in tracks:
             taps = tr.get("taps", 0)
@@ -2147,7 +2151,7 @@ class App:
                            "as before.",
                  bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
                  ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        tk.Label(stf, text="Works while the helper runs and you aren't in the game: one quick tap per "
+        tk.Label(stf, text="Works while the helper runs, even while you're in the game: one quick tap per "
                            "star, aimed a little ahead of it, never on the game's buttons or panels. A star is only "
                            "tapped once it has drifted steadily for a moment. A picture of each one goes in hits/.",
                  bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
@@ -2233,7 +2237,7 @@ class App:
         self.v_bug = tk.BooleanVar(value=self.s.get("lootbug_on", True))
         self.v_free = tk.BooleanVar(value=self.s.get("freebie_on", True))
         self.v_every = tk.StringVar(value=str(self.s.get("freebie_every_min", 50)))
-        tk.Label(ch, text=f"The helper waits while the game is the window in front, and carries on as soon as you click "
+        tk.Label(ch, text=f"The helper waits while the game is the window in front (only stars still get tapped), and carries on as soon as you click "
                           f"anything else (or nobody has touched the computer for {ec.LEFT_ALONE / 60:.0f} minutes).",
                  bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
                  ).grid(row=7, column=0, columnspan=4, sticky="w", pady=(6, 0))

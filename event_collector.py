@@ -307,6 +307,11 @@ class ClickWatch(threading.Thread):
         return bool(self.top) and self._front() == self.top and self._input_age() >= LEFT_ALONE
 
     @staticmethod
+    def button_down():
+        """You're holding a mouse button right now."""
+        return any(u.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02, 0x04))
+
+    @staticmethod
     def _front():
         u.GetForegroundWindow.restype = wt.HWND
         u.GetAncestor.restype = wt.HWND

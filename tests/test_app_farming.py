@@ -88,14 +88,23 @@ w = e.clicks                                                   # the rule itself
 for front[0], age[0], want, left in ((GAME, 0, True, False), (OTHER, 0, False, False), (None, 0, False, False), (GAME, 299, True, False),
                                      (GAME, 301, False, True), (OTHER, 301, False, False), (GAME, 0, True, False)):
     assert (w.touching(), w.left_in_front()) == (want, left), (front, age)
-seen = []
-e.star_tracker.update = lambda *a: seen.append(1) or []
+taps, mine, held = [], [True], [False]                         # stars: the one thing that goes on in the game
+e.ptr.tap = lambda *a: taps.append(a)
+e.s["star_shot"] = False
+app.HITS = tempfile.mkdtemp()
 app.stars.find_stars = app.stars.find_super_stars = lambda img, L: []
-e.star_step(5000.0, None, ec.Layout((369, 45, 2.042)))
-assert not seen                                                # in the game: no star taps either
-front[0] = OTHER
-e.star_step(5000.0, None, ec.Layout((369, 45, 2.042)))
-assert seen
+e.star_tracker.update = lambda now, found, L: setattr(e.star_tracker, "tracks", [dict(id=1, seen=now, pts=[(now, 500, 500)])]) or e.star_tracker.tracks
+e.star_tracker.ready, e.star_tracker.tap_point = lambda tr, L: True, lambda tr, t, L: (500, 500)
+e.star_tracker.velocity = lambda tr: (1, 1)
+app.menus.SCREENS = {"mine": type("Mine", (), {"ok": lambda self, img, L: mine[0]})()}
+w.button_down = lambda: held[0]
+sys.argv.remove("--no-lock")
+for i, (front[0], mine[0], held[0], want) in enumerate(((GAME, True, False, 1), (GAME, False, False, 0), (GAME, True, True, 0),
+                                                       (OTHER, True, True, 1), (OTHER, True, False, 1))):
+    taps.clear()
+    e.star_step(5000.0 + 10 * i, None, ec.Layout((369, 45, 2.042)))
+    assert len(taps) == want, (i, taps)
+sys.argv.append("--no-lock")
 w.top = None
 assert not w.touching()
 e.inbox, e.log = Box(), lambda text: None

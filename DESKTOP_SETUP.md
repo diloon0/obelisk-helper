@@ -88,7 +88,7 @@ What it does:
   Manually and set the widest range (18 hours).
 - **Don't minimise the game.** Covering it with other windows is fine. Keep the game open un-minimises it
   anyway.
-- **You and the helper:** the helper waits while the game is the window in front, and carries on as soon as you
+- **You and the helper:** the helper waits while the game is the window in front (only stars still get tapped), and carries on as soon as you
   click anything else (or nobody has touched the mouse or keyboard for 5 minutes).
 
 ## 6. Tests before you leave it
