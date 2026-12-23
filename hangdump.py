@@ -4,10 +4,15 @@ Python's own stacks stop at the last Python line: a window frozen inside Tk or a
 just shows "mainloop". This walks each thread's real stack with Windows' built-in dbghelp and
 names each frame by module!nearest-export+offset (no symbol download needed) - enough to see
 which Windows / Tcl call a thread is stuck in. Watch-only: it pauses each thread for a moment.
+
+It always runs as a separate small program. Done from inside (until Dec 23 2026), pausing a thread that
+held Python's lock locked up the whole helper for good: a short pause of the window became a freeze.
 """
 import ctypes
 import ctypes.wintypes as wt
 import os
+import subprocess
+import sys
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 dbg = ctypes.WinDLL("dbghelp", use_last_error=True)
@@ -50,7 +55,9 @@ class SYMBOL_INFOW(ctypes.Structure):
 k32.OpenThread.restype = wt.HANDLE
 k32.GetCurrentProcess.restype = wt.HANDLE
 k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
-k32.GetModuleFileNameW.argtypes = [wt.HMODULE, wt.LPWSTR, wt.DWORD]
+k32.K32GetModuleFileNameExW.argtypes = [wt.HANDLE, wt.HMODULE, wt.LPWSTR, wt.DWORD]
+k32.OpenProcess.restype = wt.HANDLE
+k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
 dbg.SymFunctionTableAccess64.restype = ctypes.c_void_p
 dbg.SymGetModuleBase64.restype = ctypes.c_uint64
 dbg.SymFromAddrW.argtypes = [wt.HANDLE, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64),
@@ -90,7 +97,7 @@ def _name(proc, addr):
     mod = "?"
     if base:
         b = ctypes.create_unicode_buffer(260)
-        k32.GetModuleFileNameW(wt.HMODULE(base), b, 260)
+        k32.K32GetModuleFileNameExW(proc, wt.HMODULE(base), b, 260)
         mod = os.path.splitext(os.path.basename(b.value))[0] or hex(base)
     si = SYMBOL_INFOW(); si.SizeOfStruct = 88; si.MaxNameLen = 255           # sizeof(SYMBOL_INFOW) without the name
     disp = ctypes.c_uint64()
@@ -125,17 +132,29 @@ def _walk(proc, th, depth=40):
 
 
 def native_stacks(names=None):
-    """-> text: every thread of this process (except the caller) with its native frames."""
-    names = names or {}
-    proc = k32.GetCurrentProcess()
-    pid, me = k32.GetCurrentProcessId(), k32.GetCurrentThreadId()
+    """-> text: every thread of this process with its native frames, taken by a separate program."""
+    r = subprocess.run([sys.executable, os.path.abspath(__file__), str(os.getpid())], capture_output=True, text=True,
+                       timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+    out = r.stdout or f"(no native stacks: {r.stderr[-300:]})"
+    for tid, name in (names or {}).items():
+        out = out.replace(f"--- native thread {tid} ", f"--- native thread {tid} {name}")
+    return out
+
+
+def stacks_of(pid):
+    """The same for another process."""
+    if pid == os.getpid():
+        raise ValueError("never from inside: see the top of this file")
+    proc = k32.OpenProcess(0x0400 | 0x0010, False, pid)            # query, read memory
+    if not proc:
+        return "(couldn't open the process)"
     _init(proc)
     snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
     te = THREADENTRY32(); te.dwSize = ctypes.sizeof(te)
     tids = []
     ok = k32.Thread32First(snap, ctypes.byref(te))
     while ok:
-        if te.th32OwnerProcessID == pid and te.th32ThreadID != me:
+        if te.th32OwnerProcessID == pid:
             tids.append(te.th32ThreadID)
         ok = k32.Thread32Next(snap, ctypes.byref(te))
     k32.CloseHandle(snap)
@@ -153,12 +172,9 @@ def native_stacks(names=None):
                 k32.ResumeThread(th)
         finally:
             k32.CloseHandle(th)
-        parts.append(f"--- native thread {tid} {names.get(tid, '')}\n" + "\n".join("  " + f for f in frames))
+        parts.append(f"--- native thread {tid} \n" + "\n".join("  " + f for f in frames))
     return "\n".join(parts)
 
 
 if __name__ == "__main__":
-    import threading, time
-    threading.Thread(target=lambda: time.sleep(5), daemon=True, name="sleeper").start()
-    time.sleep(0.2)
-    print(native_stacks({t.native_id: t.name for t in threading.enumerate()}))
+    print(stacks_of(int(sys.argv[1])))

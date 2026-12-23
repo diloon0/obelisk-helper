@@ -294,6 +294,23 @@ class Nav:
                                          and readers.bomb_at(im, L, readers.BOMB_SHOWN) == bomb),
                           lambda im, L: readers.autobomb_on(im, L) is True)
 
+    DRONE_BOX = (*readers.S(335, 588), *readers.S(495, 616))
+
+    def set_drones(self, mode):
+        """What the drones pause on (readers.DRONES). The button steps through the four settings in a fixed
+        order: one confirmed step at a time until it's right. -> True if it's as asked."""
+        if not self.home():
+            return False
+        for _ in range(len(readers.DRONES)):
+            now = self.read(readers.drone_mode, [self.DRONE_BOX])
+            if now is None or now == mode:
+                return now == mode
+            new = readers.DRONES[(readers.DRONES.index(now) + 1) % len(readers.DRONES)]
+            if not self.press("drone setting", readers.DRONE_SPOT, [self.DRONE_BOX],
+                              lambda im, L: readers.drone_mode(im, L) == now, lambda im, L: readers.drone_mode(im, L) == new):
+                return False
+        return self.read(readers.drone_mode, [self.DRONE_BOX]) == mode
+
     TICK_BOX = (*readers.S(920, 150), *readers.S(960, 192))
 
     def set_auto_complete(self, want):

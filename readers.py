@@ -202,9 +202,36 @@ def star_floors(img, L, world):
     out = {}
     for f in range(FIRST[world], LAST[world] + 1):
         e = np.abs(T - star_tile(img, L, f).astype(np.int16)).mean((1, 2, 3))
-        if e.min() < 14:
+        a, b = np.sort(e)[:2]
+        if a < 24 and b > 1.5 * a:             # clearly this star's symbol (some spill onto the scenery a little)
             out[names[int(e.argmin())]] = f
     return out
+
+
+# ---------------------------------------------------------------- which floors have what
+ZONES = [("Stone Veins", 1, 5), ("Magma Veins", 9, 6), ("Virtual Veins", 19, 4), ("Space Veins", 25, 4), ("Cloud Veins", 31, 4),
+         ("Atomic Veins", 37, 4), ("Deepsea Veins", 43, 4), ("Beach Veins", 49, 4), ("Valley Veins", 55, 4), ("", 61, 2)]
+
+
+def _floors():
+    """{ore or vein: its floors}. Each pair of floors in a zone has two ores: the zone's 1st + 2nd, 2nd + 3rd, ...
+    (The Magma zone begins with the Stone zone's last ore.)"""
+    names, out, i = ORES[1] + ORES[2], {}, 0
+    for vein, first, n in ZONES:
+        if vein == "Magma Veins":
+            i -= 1
+        ores = names[i:i + n]
+        i += n
+        for row in range(n - 1):
+            for f in (first + 2 * row, first + 2 * row + 1):
+                for o in ores[row:row + 2]:
+                    out.setdefault(o, []).append(f)
+                if vein:
+                    out.setdefault(vein, []).append(f)
+    return out
+
+
+FLOORS = _floors()
 
 
 # ---------------------------------------------------------------- bombs
@@ -274,6 +301,34 @@ def autobomb_on(img, L):
 def cherry_saved(img, L):
     """The small button beside it: True (green, pause sign: Cherry Bomb charges are kept) or False (red)."""
     return {"green": True, "red": False}.get(_face(img, L, CHERRY_FACE))
+
+
+DRONE_FILE = os.path.join(HERE, "readers_drones.npz")
+DRONE_BTN, DRONE_LABEL = (516, 733, 552, 754), _box(339, 602, 445, 615)
+DRONE_SPOT = (534, 743.5)
+DRONES = ["off", "golden", "rainbow", "g_rainbow"]          # the order the button steps through
+_drones = [None]
+
+
+def drone_label(img, L):
+    x0, y0, x1, y1 = L.box(DRONE_LABEL)
+    return cv2.resize(img[y0:y1, x0:x1].min(-1), (64, 10), interpolation=cv2.INTER_AREA)
+
+
+def drone_mode(img, L):
+    """What the drones pause on: 'off' (red button), 'golden', 'rainbow' or 'g_rainbow' (green, with a label
+    saying which), or None if that isn't clear."""
+    face = _face(img, L, DRONE_BTN)
+    if face == "red":
+        return "off"
+    if face != "green":
+        return None
+    if _drones[0] is None:
+        with np.load(DRONE_FILE) as z:
+            _drones[0] = {k: z[k].astype(np.int16) for k in z.files}
+    p = drone_label(img, L).astype(np.int16)
+    e = sorted((float(np.abs(p - t).mean()), k) for k, t in _drones[0].items())
+    return e[0][1] if e[0][0] < 25 and e[1][0] > 1.6 * e[0][0] else None
 
 
 def auto_complete(img, L):

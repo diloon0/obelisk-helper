@@ -4,9 +4,11 @@ from tkinter import ttk
 import farming, readers
 
 NO_BOMBS, RAINBOW, AUTO = "No bombing", "Bomb rainbow floors", "Autobomb: "
+NUMBERS = "Numbers can be written like 200m or 1.5b."
 BOMB_CHOICES = [NO_BOMBS, RAINBOW] + [AUTO + n for n in readers.BOMB_NAMES.values()]
 MARK = {"done": "✓", "skipped": "–", "stuck": "!", "": " "}
-COUNTS = {"contracts": [("done", "contracts completed"), ("points", "contract points in total")],
+COUNTS = {"contracts": [("done", "more contracts completed"), ("number", "contract number reached"),
+                        ("points", "contract points in total")],
           "level": [("total", "reached")]}
 COUNTS_ELSE = [("total", "in total"), ("more", "more than now")]
 HELP = {"star": "Finds the star's floor by itself and follows it when the stars move.",
@@ -62,6 +64,7 @@ class FarmTab:
         field(2, 0, "Floor", "floor", 16)
         field(2, 2, "Bombs", "bombs", 24, BOMB_CHOICES)
         self.w["kind"].bind("<<ComboboxSelected>>", lambda e: self.kind_changed())
+        self.w["item"].bind("<<ComboboxSelected>>", lambda e: self.kind_changed())
         bt = ttk.Frame(form, style="Card.TFrame")
         bt.grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
         ttk.Button(bt, text="Add to the list", command=self.add).pack(side="left")
@@ -96,7 +99,13 @@ class FarmTab:
         self.w["floor"].configure(state="disabled" if own else "normal")
         if own:
             self.v["floor"].set("")
-        self.help.configure(text=HELP.get(k, "Leave Floor empty to farm wherever the mine is. Numbers can be written like 200m or 1.5b."))
+        self.help.configure(text=HELP.get(k, "Leave Floor empty to farm wherever the mine is. " + NUMBERS
+                                              if k in farming.CHEAP else self.floors_help()))
+
+    def floors_help(self):
+        fl = readers.FLOORS.get(self.v["item"].get())
+        return (f"Found on floors {fl[0]} to {fl[-1]}. Leave Floor empty and it goes to one of them by itself. " if fl
+                else "Leave Floor empty to farm wherever the mine is. ") + NUMBERS
 
     def from_form(self):
         """-> a task, or None (the reason is shown)."""

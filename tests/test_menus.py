@@ -55,6 +55,10 @@ check("stars", readers.star_floors(*pic("floors_w1"), 1),
 check("autobomb", (readers.autobomb_on(*pic("home")), readers.cherry_saved(*pic("home"))), (True, True))
 check("auto complete", tuple(readers.auto_complete(*pic(p)) for p in ("contracts", "contracts@ticked", "craft", "home", "sell", "store", "upgrades", "cloud", "floors", "resources")),
       (False, True) + (None,) * 8)
+check("stars spilling over", [readers.star_floors(*pic(p), w) for p, w in (("floors_w1@stars1628", 1), ("floors@stars1628", 2))],
+      [{"Taurus": 6, "Aries": 8, "Libra": 13, "Sagittarius": 17, "Virgo": 23, "Gemini": 40}, {"Leo": 58, "Scorpio": 59}])
+check("drones", [readers.drone_mode(*pic("home@drones_" + k)) for k in readers.DRONES], readers.DRONES)
+check("drones elsewhere", [readers.drone_mode(*pic(k)) for k in ("home", "floors", "resources")], ["off", None, None])
 for t, v in (("17.44m", 17440000), ("98.46b", 98460000000), ("336", 336), ("1.571t", 1571000000000), ("17..4m", None), ("", None)):
     check("number " + t, readers.number(t), v)
 # a contract's bar fills up behind its number: dark, half and fully green (painted from the bar's own green)

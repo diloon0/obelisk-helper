@@ -3,12 +3,17 @@
 A task is a small dict:
   kind     level | gold | ore | bar | vein | star | contracts
   item     the ore, bar, vein or star (not for level, gold and contracts)
-  floor    where to farm; None = stay where the mine is (stars and contracts find their own floor)
+  floor    where to farm; None = it finds the floor itself: an ore, bar or vein's own floors (it stays put if
+           the mine is already on one, else goes to the deepest), a star's, a contract's. Level and gold: stays
   bombing  none | auto | rainbow       (one choice: autobombing and rainbow bombing never run together)
   bomb     which bomb to autobomb with (a key of readers.BOMB_NAMES)
   goal     the number to reach
   count    total = have this many in all; more = this many more than when the task started
-           (contracts: done = contracts completed since the start; points = contract points in all)
+           (contracts: done = this many more contracts completed; number = reaching this contract's number;
+           points = contract points in all)
+
+While a task bombs rainbow floors, the drones are set to pause on G.Rainbow floors; in every other task
+they never pause (nothing would bomb the floor they'd be waiting on).
 
 This file only decides. Looking and tapping is done by a `game` object (navigate.Nav, or the pretend
 game in tests/test_farming.py). A look that can't be read is None = unknown, never "goal reached".
@@ -80,14 +85,15 @@ def title(t):
     """One line describing a task."""
     k, g = t["kind"], short(t["goal"])
     if k == "contracts":
-        s = f"Contracts: complete {g}" if t.get("count") == "done" else f"Contracts: reach {g} points"
+        s = {"done": f"Contracts: complete {g} more", "number": f"Contracts: reach contract {g}"}.get(
+            t.get("count"), f"Contracts: reach {g} points")
     elif k in CHEAP:
         s = f"{KINDS[k]}: " + (f"{g} more" if t.get("count") == "more" else f"reach {g}")
     else:
         s = f"{t['item']} {KINDS[k].lower() + 's' if k != 'vein' else ''}".rstrip() + ": " + (
             f"{g} more" if t.get("count") == "more" else f"reach {g}")
     if k not in ("star", "contracts"):
-        s += f", floor {t['floor']}" if t.get("floor") else ", current floor"
+        s += f", floor {t['floor']}" if t.get("floor") else "" if t.get("item") in readers.FLOORS else ", current floor"
     b = t.get("bombing", "none")
     return s + ("" if b == "none" else ", rainbow bombing" if b == "rainbow" else f", autobomb {readers.BOMB_NAMES[t['bomb']]}")
 
@@ -261,7 +267,7 @@ class Farm:
             c = game.contract()
             if c is None:
                 return self.again(now, "couldn't read the Contracts menu")
-            if self.begin(t, c["number"] if t.get("count") == "done" else c["points"], now):
+            if self.begin(t, c["number" if t.get("count") in ("done", "number") else "points"], now):
                 return True                                          # already there: never tick the box
             if not c["auto"]:
                 self.owe_untick = True                               # noted first, so a crash can't leave it ticked
@@ -280,12 +286,23 @@ class Farm:
                 self.where, go = 0, None
         else:
             go = None if t["kind"] == "contracts" else t.get("floor")
+            has_it = readers.FLOORS.get(t.get("item"))
+            if go is None and has_it:
+                now_on = game.floor()
+                if now_on is None:
+                    return self.again(now, "couldn't read the floor list")
+                go = now_on if now_on in has_it else has_it[-1]
         if go and game.floor(go) != go:
             return self.again(now, f"couldn't get to floor {go}")
         want = t["bomb"] if t.get("bombing") == "auto" else None
+        pause = "g_rainbow" if t.get("bombing") == "rainbow" else "off"
+        if pause == "off" and not game.set_drones(pause):            # before autobombing starts, after it stops
+            return self.again(now, "couldn't set the drones to never pause")
         if not game.set_autobomb(want):
             return self.again(now, f"couldn't autobomb with the {readers.BOMB_NAMES[want]} and cherries saved" if want
                               else "couldn't stop the autobomb")
+        if pause != "off" and not game.set_drones(pause):
+            return self.again(now, "couldn't set the drones to pause on G.Rainbow floors")
         if go and go != self.where:
             self.log(f"Farming: \"{title(t)}\" on floor {go}.")
         self.where = go or self.where
@@ -314,7 +331,7 @@ class Farm:
             return game.top_bar(k), None
         if k == "contracts":
             c = game.contract()
-            return (None if c is None else c["number"] if t.get("count") == "done" else c["points"]), c
+            return (None if c is None else c["number" if t.get("count") in ("done", "number") else "points"]), c
         if k in ("vein", "star"):
             return game.resource("bag" if k == "vein" else "star", t["item"]), None
         return game.resource("w1" if t["item"] in readers.ORES[1] else "w2", t["item"], k), None

@@ -80,6 +80,11 @@ if __name__ == "__main__":
     print(f"closest two different characters: {a[i]} and {a[j]}, {d.min():.3f} apart")
     if d.min() < 0.08:
         sys.exit("A known value in tests/readings.json must be wrong - nothing saved.")
+    modes = {}
+    for k in readers.DRONES[1:]:
+        im = cv2.imread(os.path.join(ARGS[0], f"home@drones_{k}.png"))
+        modes[k] = readers.drone_label(im, ec.Layout(ec._find_mauve(im)))
+    np.savez_compressed(readers.DRONE_FILE, **modes)
     S, bad = samples(ARGS[0])
     a, c = atlas(S)
     np.savez_compressed(readers.ATLAS, chars=a, cells=c)

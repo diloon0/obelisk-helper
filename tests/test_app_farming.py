@@ -36,7 +36,7 @@ idle[0] = 100.0
 e.farm.skip()
 assert not e.bomber_active()                                   # rainbow task, but the autobomb isn't confirmed off yet
 e.farm_list(1010.0, 1, None)
-assert g.auto is None and g.fl == 50 and e.bomber_active()
+assert g.auto is None and g.fl == 50 and g.drones == "g_rainbow" and e.bomber_active()
 e.farm.skip()
 e.farm_list(1020.0, 1, None)
 assert not e.bomber_active()                                   # no bombing

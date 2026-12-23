@@ -25,6 +25,7 @@ class Pretend:
         self.stars = {"Gemini": 60}
         self.c = {"number": 635, "points": 336, "have": 0.0, "need": 60000.0, "floor": 30}
         self.blind, self.broken, self.takeover, self.menu = set(), set(), 0, False
+        self.drones = "off"
         self.travels = self.bomb_sets = self.ticks = self.uses = 0
 
     def pass_time(self, s):
@@ -78,6 +79,12 @@ class Pretend:
     def star_floor(self, name):
         return None if not self.use("floors") else self.stars.get(name, 0)
 
+    def set_drones(self, mode):
+        if not self.use("drones"):
+            return False
+        self.drones = mode
+        return True
+
     def set_autobomb(self, bomb):
         if not self.use("bombs"):
             return False
@@ -112,6 +119,8 @@ def run(f, g, secs, until=lambda: False, tick=5.0):
         assert not g.menu, "left a menu open"
         if g.auto:
             assert g.cherry
+        if f.on and f.ready:
+            assert g.drones == ("g_rainbow" if f.bombing() == "rainbow" else "off"), "drones pause on the wrong thing"
         if f.contracting() is False and not f.owe_untick:
             assert not g.ticked, "Auto Complete left ticked"
         if f.on and f.bombing() == "rainbow" and f.ready:
@@ -321,6 +330,37 @@ def changing_the_list_while_farming():
     assert not f.finished and f.at == 2 and g.fl == 43   # added after the end: farmed
     f.order("set_tasks", []); f.do_orders(); run(f, g, 60)
     assert not f.on and f.status() == "Off"
+
+
+@test
+def finds_the_floor_by_itself():
+    g = Pretend()                                        # Dylan's list, Dec 23: "Beach Veins" with no floor stayed on 8
+    g.fl = 8
+    f = farm([T("vein", 9e9, "Beach Veins", None, "auto", "veinmorpher")])
+    run(f, g, 60); assert g.fl == 54 and f.ready
+    g.fl = 50; f.back_off(); run(f, g, 60); assert g.fl == 50        # also a beach floor: fine as it is
+    for item, want in (("Singularity", 30), ("Runite", 10), ("Tin", 2), ("Cocore", 62), ("Quartz", 46)):
+        g.fl = 60; f = farm([T("ore", 9e9, item)]); g.v[item] = 1; g.rate[item] = 0
+        run(f, g, 30); assert g.fl == want, (item, g.fl)
+    g.fl = 12; f = farm([T("gold", 9e12)]); run(f, g, 60); assert g.fl == 12
+    g.fl = 12; f = farm([T("vein", 9e9, "Drone Points")]); g.v["Drone Points"] = 5; run(f, g, 60); assert g.fl == 12
+
+
+@test
+def contract_number():
+    g = Pretend()
+    f = farm([T("contracts", 640, count="number", bombing="rainbow")])
+    run(f, g, 60); assert g.drones == "g_rainbow" and g.auto is None
+    run(f, g, 9000, lambda: f.finished); run(f, g, 60); assert 640 <= g.c["number"] <= 641 and not g.ticked
+    f = farm([T("contracts", 640, count="number")]); n = g.ticks; run(f, g, 60); assert f.finished and g.ticks == n
+
+
+@test
+def drone_button_wont_change():
+    g = Pretend(); g.broken.add("drones")
+    f = farm([T("gold", 9e12, bombing="rainbow"), T("gold", 9e12)])
+    run(f, g, 80); assert f.at == 0 and not f.ready
+    g.broken.clear(); run(f, g, 60); assert f.ready and g.drones == "g_rainbow"
 
 
 @test
