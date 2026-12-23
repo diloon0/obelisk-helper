@@ -18,7 +18,7 @@ they never pause (nothing would bomb the floor they'd be waiting on).
 This file only decides. Looking and tapping is done by a `game` object (navigate.Nav, or the pretend
 game in tests/test_farming.py). A look that can't be read is None = unknown, never "goal reached".
 """
-import json, os, queue
+import json, os, queue, time
 import readers, tracker
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +35,8 @@ GAP_ELSE = (15.0, 60.0)              # the same for goals read in Resources (ope
 RETRY, TRIES = 20.0, 6               # a step that didn't work or couldn't be read: again after 20 s, 6 times
 IDLE_LIMIT = {"star": 6 * 3600.0, "contracts": 12 * 3600.0}    # no change at all for this long = stuck (never for level and gold)
 IDLE_ELSE = 3 * 3600.0
+PACE, PACE_SLOW = 600.0, 3600.0      # the time left is worked out from the last 10 min; 1 h for what comes one at a time
+PACE_MIN = 120.0                     # s of counting before there's a first estimate
 
 
 def items(kind):
@@ -61,6 +63,23 @@ def short(v):
         if v >= k:
             return f"{v / k:.4g}{u}"
     return f"{int(v):,}"
+
+
+def span(s):
+    """17000 -> '4 h 43 min'."""
+    m = int(round(s / 60))
+    if m < 1:
+        return "under a minute"
+    d, h, m = m // 1440, m // 60 % 24, m % 60
+    return f"{d} d {h} h" if d else f"{h} h {m} min" if h else f"{m} min"
+
+
+def pace(rate):
+    """A rate per second as words: per minute or hour if it's slow."""
+    for per, k in (("second", 1), ("minute", 60), ("hour", 3600)):
+        if rate * k >= 1 or per == "hour":
+            v = rate * k
+            return f"{short(v) if v >= 100 else f'{v:.1f}'} per {per}"
 
 
 def problem(t):
@@ -119,6 +138,7 @@ class Farm:
         """Forget what was confirmed: set up and check again, soon."""
         self.ready, self.next, self.fails, self.why, self.value = False, 0.0, 0, "", None
         self.moved_t = self.rate_from = self.setup_t = self.seen = None
+        self.counts, self.rate, self.told_eta = [], None, False      # (when, value) of the last checks, for the time left
         self.where = self.contract = None            # contract: (number, floor) of the one being farmed
         self.armed = False                           # rainbow bombing may go: autobomb off, drones pause on G.Rainbow
 
@@ -380,6 +400,7 @@ class Farm:
             self.leave("stuck")
             return True
         self.value = value
+        self.keep_count(t, value, now)
         self.next = now + self.wait(t, value, now)
         # Dylan's rule: with Auto Complete ticked, the same number means this contract isn't finished yet - stay
         if c and (not c["auto"] or self.contract is None or c["number"] != self.contract[0]):
@@ -389,6 +410,35 @@ class Farm:
         elif t["kind"] == "star":
             self.next = min(self.next, self.rotation(now))
         return True
+
+    def keep_count(self, t, value, now):
+        """The pace over the last 10 minutes: the newest count minus the oldest, divided by the time between.
+        One small sum per check (every 15 to 60 s); there's nothing to add up."""
+        c = self.counts
+        if c and value < c[-1][1]:                                   # some was spent: count anew
+            c.clear()
+        c.append((now, value))
+        while len(c) > 2 and c[1][0] <= now - (PACE_SLOW if t["kind"] in ("star", "contracts", "level") else PACE):
+            c.pop(0)
+        took, got = now - c[0][0], value - c[0][1]
+        self.rate = got / took if took >= PACE_MIN and got > 0 else None
+        if self.rate and took >= PACE and not self.told_eta:         # one line in the log, once it's settled
+            self.told_eta = True
+            self.log(f"Farming: {self.estimate(now)}.")
+
+    def estimate(self, now=None):
+        """The time left and when that is, in one line; "" when there's nothing to estimate."""
+        t, v, rate, c = self.task(), self.value, self.rate, self.counts
+        if not self.on or not t or self.finished or v is None or not c:
+            return ""
+        if not rate:
+            return "Time left: still measuring the pace"
+        end = c[-1][0] + max(0, self.left(t, v)) / rate
+        left = end - (time.time() if now is None else now)
+        if left > 366 * 86400:
+            return f"{pace(rate)}: more than a year to go"
+        when = time.strftime("%a %b %d, %I:%M %p", time.localtime(end)).replace(" 0", " ").replace(", 0", ", ")
+        return f"{pace(rate)}: about {span(left)} left, done around {when}" if left > 0 else f"{pace(rate)}: done any moment now"
 
     def wait(self, t, value, now):
         """How long until the next look: half the time that's left at the rate seen so far."""

@@ -33,6 +33,8 @@ class FarmTab:
                         command=lambda: self.farm.order("set_repeat", self.v_rep.get())).pack(side="left", padx=(18, 0))
         self.state = ttk.Label(top, text="", style="Muted.TLabel")
         self.state.pack(side="right")
+        self.eta = ttk.Label(f, text="", style="Muted.TLabel", padding=(10, 0, 10, 6), anchor="e")      # time left, when it's done
+        self.eta.pack(fill="x")
 
         mid = ttk.Frame(f, style="Card.TFrame", padding=(10, 4))
         mid.pack(fill="x", pady=(8, 0))
@@ -203,4 +205,5 @@ class FarmTab:
             self.shown = now
             self.draw()
         self.state.configure(text=fm.status())
+        self.eta.configure(text=fm.estimate())
         self.f.after(500, self.refresh)

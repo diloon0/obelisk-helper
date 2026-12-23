@@ -387,6 +387,41 @@ def small_vein_goal_is_noticed_soon():
 
 
 @test
+def time_left():
+    import time
+    f = farm([T("vein", 10_000, "Beach Veins", None), T("gold", 9e12)])
+    assert f.estimate() == ""
+    t0 = time.mktime((2026, 12, 23, 18, 0, 0, 0, 0, -1))
+    task = f.task()
+
+    def count(s, v):
+        f.value = v
+        f.keep_count(task, v, t0 + s)
+        return f.estimate(t0 + s)
+    assert "measuring" in count(0, 1000) and "measuring" in count(60, 1300)
+    assert count(300, 2500) == "5.0 per second: about 25 min left, done around Wed Dec 23, 6:30 PM", f.estimate(t0 + 300)
+    for s in range(330, 1501, 30):                            # it slows down to 1 a second: only the last 10 min count
+        said = count(s, 2500 + s - 300)
+    assert abs(f.rate - 1) < .01 and len(f.counts) <= 22, (f.rate, len(f.counts))
+    assert said == "1.0 per second: about 1 h 45 min left, done around Wed Dec 23, 8:10 PM", said
+    assert sum("done around" in x for x in f.said) == 1       # one line in the log, not one per check
+    assert "about 1 h 35 min left, done around Wed Dec 23, 8:10 PM" in f.estimate(t0 + 2100)      # it counts down by itself
+    assert "any moment" in f.estimate(t0 + 9e4)
+    assert "measuring" in count(1530, 50) and len(f.counts) == 1                                  # spent some
+    for s in range(1560, 2400, 30):
+        count(s, 50)
+    assert "measuring" in f.estimate(t0 + 2400)               # nothing coming in: no made-up time
+    assert "about 2 d 11 h left, done around Sat Dec 26, 5:44 AM" in count(2460, 78), f.estimate(t0 + 2460)
+    f.skip(); assert f.estimate() == "" and not f.counts      # the next task starts afresh
+    star = T("star", 3, "Aries", count="more"); f.start = 0
+    for s in range(0, 3000, 60):                              # stars come one at a time: an hour's worth counts
+        f.value = s // 1500; f.keep_count(star, s // 1500, t0 + s)
+    assert f.rate and farming.pace(f.rate) == "1.2 per hour", farming.pace(f.rate)
+    assert [farming.pace(x) for x in (7090, 3.25, .5, .001)] == ["7,090 per second", "3.2 per second", "30.0 per minute", "3.6 per hour"]
+    assert [farming.span(x) for x in (20, 300, 17000, 200000)] == ["under a minute", "5 min", "4 h 43 min", "2 d 7 h"]
+
+
+@test
 def contract_number():
     g = Pretend()
     f = farm([T("contracts", 640, count="number", bombing="rainbow")])
