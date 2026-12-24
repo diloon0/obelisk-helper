@@ -6,6 +6,7 @@ nearest neighbour against labelled examples stored in templates/hud/.
 import os
 import numpy as np
 import cv2
+import readers
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TDIR = os.path.join(HERE, "templates", "hud")
@@ -154,6 +155,11 @@ def _pieces(img, L, box):
 
 def read_gems(img, L, D):
     """Your gem count from the game's top bar -> int or None."""
+    # The farming tasks' reader knows every digit at every window size (Dec 23: over Parsec, any count with an
+    # 8 or a 9 in it went unread by the one below). The box ends before the gem icon, which would look like a dot.
+    t = readers.text(img, L, (*GEM_BOX[:2], GEM_BOX[2] - 2.5, GEM_BOX[3]))
+    if t and t.isdigit():
+        return int(t)
     r = _pieces(img, L, GEM_BOX)
     if not r:
         return None
