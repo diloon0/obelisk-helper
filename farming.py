@@ -13,7 +13,8 @@ A task is a small dict:
            points = contract points in all)
 
 While a task bombs rainbow floors, the drones are set to pause on G.Rainbow floors; in every other task
-they never pause (nothing would bomb the floor they'd be waiting on).
+they never pause (nothing would bomb the floor they'd be waiting on). Drones and chain bombs can also be paused
+altogether: that's for the veins in SPECIAL only, and every other task sets both going again.
 
 This file only decides. Looking and tapping is done by a `game` object (navigate.Nav, or the pretend
 game in tests/test_farming.py). A look that can't be read is None = unknown, never "goal reached".
@@ -23,6 +24,7 @@ import readers, tracker
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(HERE, "data", "farm_tasks.json")
+SPECIAL = {"Valley Veins": {"floor": 56, "paused": True}}      # Dylan, Dec 24: this floor, drones and chain bombs paused
 KINDS = {"level": "Player Level", "gold": "Gold", "ore": "Ore", "bar": "Bar", "vein": "Vein", "star": "Star",
          "contracts": "Contracts"}
 BOMBING = {"none": "No bombing", "auto": "Autobomb", "rainbow": "Rainbow floors"}
@@ -299,7 +301,13 @@ class Farm:
     def set_up(self, now, game):
         """Auto Complete, floor and bombing as this task wants them - each only touched if it isn't already."""
         t = self.task()
+        pause = SPECIAL.get(t.get("item"), {}).get("paused", False)
+        for what in () if pause else readers.PAUSES:
+            if not game.set_paused(what, False):
+                return self.again(now, f"couldn't set the {what} going")
         if t.get("bombing") == "rainbow" and not self.armed:         # first, so nothing else can hold the bombing up
+            if pause and not game.set_paused("drones", False):       # its label would cover the other drone button's
+                return self.again(now, "couldn't set the drones going")
             if not game.set_autobomb(None):
                 return self.again(now, "couldn't stop the autobomb")
             if not game.set_drones("g_rainbow"):
@@ -333,7 +341,7 @@ class Farm:
                     self.log(f"Farming: {t['item']} isn't on any floor right now - waiting for the stars to move.")
                 self.where, go = 0, None
         else:
-            go = None if t["kind"] == "contracts" else t.get("floor")
+            go = None if t["kind"] == "contracts" else t.get("floor") or SPECIAL.get(t.get("item"), {}).get("floor")
             has_it = readers.FLOORS.get(t.get("item"))
             if go is None and has_it:
                 now_on = game.floor()
@@ -348,6 +356,10 @@ class Farm:
             want = t["bomb"] if t.get("bombing") == "auto" else None
             if not game.set_drones("off"):                           # before autobombing starts, after it stops
                 return self.again(now, "couldn't set the drones to never pause")
+        for what in readers.PAUSES if pause else ():                 # before any autobombing starts
+            if not game.set_paused(what, True):
+                return self.again(now, f"couldn't pause the {what}")
+        if t.get("bombing") != "rainbow":
             if not game.set_autobomb(want):
                 return self.again(now, f"couldn't autobomb with the {readers.BOMB_NAMES[want]} and cherries saved" if want
                                   else "couldn't stop the autobomb")

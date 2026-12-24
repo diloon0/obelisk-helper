@@ -199,6 +199,13 @@ def current_floor(img, L, world):
     return f[0] if len(f) == 1 else None
 
 
+def floor_on_page(img, L, world):
+    """Like current_floor, but 0 when the page clearly shows floors and the mine is on none of them."""
+    st = [floor_state(img, L, n) for n in range(FIRST[world], LAST[world] + 1)]
+    n = st.count("here")
+    return FIRST[world] + st.index("here") if n == 1 else 0 if n == 0 and st.count("other") >= 5 else None
+
+
 STAR_TILES = os.path.join(HERE, "readers_stars.npz")     # each star's symbol, 10 x 10 (tools_glyphs.py)
 
 
@@ -329,6 +336,15 @@ DRONE_BTN, DRONE_LABEL = (516, 733, 552, 754), _box(339, 602, 445, 615)
 DRONE_SPOT = (534, 743.5)
 DRONES = ["off", "golden", "rainbow", "g_rainbow"]          # the order the button steps through
 _drones = [None]
+
+
+# Two more switches of the mine: green with a pause sign = paused, red = going. {name: (where to tap, its face)}
+PAUSES = {"drones": ((655, 743.5), (638, 733, 672, 754)), "chain bombs": ((556, 908), (537, 899, 575, 918))}
+
+
+def paused(img, L, what):
+    """Are the drones / the chain bombs paused altogether? True, False or None (covered)."""
+    return {"green": True, "red": False}.get(_face(img, L, PAUSES[what][1]))
 
 
 def drone_label(img, L):

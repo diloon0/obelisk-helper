@@ -25,7 +25,7 @@ class Pretend:
         self.stars = {"Gemini": 60}
         self.c = {"number": 635, "points": 336, "have": 0.0, "need": 60000.0, "floor": 30}
         self.blind, self.broken, self.takeover, self.menu = set(), set(), 0, False
-        self.drones = "off"
+        self.drones, self.paused = "off", {"drones": False, "chain bombs": False}
         self.travels = self.bomb_sets = self.ticks = self.uses = 0
 
     def pass_time(self, s):
@@ -82,7 +82,14 @@ class Pretend:
     def star_floor(self, name):
         return None if not self.use("floors") else self.stars.get(name, 0)
 
+    def set_paused(self, what, want):
+        if not self.use("pauses"):
+            return False
+        self.paused[what] = want
+        return True
+
     def set_drones(self, mode):
+        assert mode == "off" or not self.paused["drones"], "the paused label covers this button's"
         if not self.use("drones"):
             return False
         self.drones = mode
@@ -123,6 +130,7 @@ def run(f, g, secs, until=lambda: False, tick=5.0):
         if g.auto:
             assert g.cherry
         if f.on and f.ready:
+            assert set(g.paused.values()) == {f.task().get("item") == "Valley Veins"}, "drones / chain bombs"
             assert g.drones == ("g_rainbow" if f.bombing() == "rainbow" else "off"), "drones pause on the wrong thing"
         if f.contracting() is False and not f.owe_untick:
             assert not g.ticked, "Auto Complete left ticked"
@@ -431,6 +439,22 @@ def contract_number():
 
 
 @test
+def valley_veins_are_special():
+    g = Pretend(); g.fl, g.v["Valley Veins"], g.rate["Valley Veins"], g.needs_floor["Valley Veins"] = 60, 78000.0, 10.0, 56
+    f = farm([T("vein", 80000, "Valley Veins", bombing="auto", bomb="veinmorpher"), T("vein", 2000, "Beach Veins", bombing="auto", bomb="veinmorpher"),
+              T("vein", 1e6, "Valley Veins", 58, "rainbow"), T("gold", 9e12, bombing="rainbow")])
+    run(f, g, 100, lambda: f.ready)                            # on another Valley floor, yet it goes to 56
+    assert (g.fl, g.auto) == (56, "veinmorpher") and all(g.paused.values()) and "on floor 56" in f.said[-1]
+    g.fl, g.paused = 57, {"drones": False, "chain bombs": False}; f.back_off()       # you changed things: put right again
+    run(f, g, 5, lambda: f.ready); assert g.fl == 56 and all(g.paused.values())
+    run(f, g, 5000, lambda: f.at == 1 and f.ready); assert g.fl == 54 and not any(g.paused.values())
+    f.skip(); run(f, g, 60); assert g.fl == 58 and all(g.paused.values()) and g.drones == "g_rainbow"       # your own floor counts
+    f.back_off(); run(f, g, 60); assert f.ready
+    f.skip(); run(f, g, 60); assert f.ready and not any(g.paused.values()) and g.drones == "g_rainbow"
+    g.broken.add("pauses"); f.back_off(); run(f, g, 60); assert not f.ready and "going" in f.why
+
+
+@test
 def drone_button_wont_change():
     g = Pretend(); g.broken.add("drones")
     f = farm([T("gold", 9e12, bombing="rainbow"), T("gold", 9e12)])
@@ -440,14 +464,14 @@ def drone_button_wont_change():
 
 @test
 def an_unknown_screen_costs_no_task():
-    g = Pretend(); g.broken.update(("floors", "resources", "bombs", "drones")); g.unknown = True; g.needs_floor["Beach Veins"] = 54
+    g = Pretend(); g.broken.update(("floors", "resources", "bombs", "drones", "pauses")); g.unknown = True; g.needs_floor["Beach Veins"] = 54
     f = farm([T("vein", 1500, "Beach Veins", bombing="auto", bomb="veinmorpher"), T("star", 20000, "Gemini", count="more")])
     run(f, g, 5400)
     assert f.at == 0 and f.marks == ["", ""] and not f.finished and len(f.told) == 1, (f.at, f.marks, f.told)
     g.broken.clear(); g.unknown = False
     run(f, g, 90); assert f.ready and f.at == 0
     run(f, g, 1200); assert f.at == 1 and f.marks[0] == "done"
-    g.broken.update(("floors", "resources", "bombs", "drones")); g.unknown = True; f.back_off()
+    g.broken.update(("floors", "resources", "bombs", "drones", "pauses")); g.unknown = True; f.back_off()
     run(f, g, 600); assert f.at == 1 and len(f.told) == 2 and f.start is not None, f.told     # told again about a new one
 
 

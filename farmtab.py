@@ -105,7 +105,10 @@ class FarmTab:
                                               if k in farming.CHEAP else self.floors_help()))
 
     def floors_help(self):
-        fl = readers.FLOORS.get(self.v["item"].get())
+        fl, own = readers.FLOORS.get(self.v["item"].get()), farming.SPECIAL.get(self.v["item"].get())
+        if own:
+            return (f"Leave Floor empty and it goes to floor {own['floor']}. Drones and chain bombs are paused during this task "
+                    "and set going again after it. ") + NUMBERS
         return (f"Found on floors {fl[0]} to {fl[-1]}. Leave Floor empty and it goes to one of them by itself. " if fl
                 else "Leave Floor empty to farm wherever the mine is. ") + NUMBERS
 

@@ -1,4 +1,4 @@
-"""A star's floor is read only once the floor list has finished drawing (Dec 24: right after a page opens the
+"""A star's floor, and the mine's, is read only once the floor list has finished drawing (Dec 24: right after a page opens the
 stars are missing for a moment, or still the other page's). Pretend game, nothing tapped or written."""
 import os, sys, time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -38,6 +38,26 @@ for start in (1, 2):
         t = time.perf_counter()
         assert n.star_floor(name) == want, (start, name)
         assert time.perf_counter() - t < 1.0
+# the same for the floor the mine is on: a page just opened has no green button yet, or shows the other page's
+mine = [36]
+
+
+def state(im, L, f):
+    ms, w = (time.perf_counter() - t0[0]) * 1000, page[0]
+    if ms < 35:
+        return "here" if f - readers.FIRST[readers.world_of(f)] == mine[0] - readers.FIRST[3 - w] else "other"
+    return None if ms < 50 else "here" if ms > 70 and f == mine[0] else "other"
+
+
+readers.floor_state = state
+for start in (1, 2):
+    for mine[0] in (1, 19, 36, 42, 43, 56, 61, 62):
+        n = navigate.Nav(None, 1, ec.Layout((0, 0, 1.0)), lambda: False, "test")
+        n.go_to = lambda s: turn(start)
+        n.tap = lambda b, e, step=None: turn(int(b[-1]))
+        t = time.perf_counter()
+        assert n.floor() == mine[0], (start, mine)
+        assert n.floor(mine[0]) == mine[0] and time.perf_counter() - t < 1.5
 n = navigate.Nav(None, 1, ec.Layout((0, 0, 1.0)), lambda: True, "test")
 n.go_to = lambda s: turn(1)
 try:

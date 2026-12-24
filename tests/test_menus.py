@@ -68,6 +68,9 @@ for p, want in (("contracts@parsec1", (640, 401, 17, (138700000, 283300000), Tru
     L = ec.Layout(ec._find_mauve(im))
     check(p, (*(readers.field(im, L, k) for k in ("contract", "points", "contract_floor")), readers.progress(im, L), readers.auto_complete(im, L)), want)
 check("drones", [readers.drone_mode(*pic("home@drones_" + k)) for k in readers.DRONES], readers.DRONES)
+check("paused", [readers.paused(*pic(k), w) for k in ("home@valley_paused", "home") for w in readers.PAUSES], [True, True, False, False])
+check("paused elsewhere", [readers.paused(*pic(k), w) for k in ("floors", "resources") for w in readers.PAUSES], [None] * 4)
+check("floor on a page", [readers.floor_on_page(*pic(k), w) for k, w in (("floors", 2), ("floors_w1", 1), ("home", 1), ("home", 2))], [46, 0, None, None])
 check("drones elsewhere", [readers.drone_mode(*pic(k)) for k in ("home", "floors", "resources")], ["off", None, None])
 for t, v in (("17.44m", 17440000), ("98.46b", 98460000000), ("336", 336), ("1.571t", 1571000000000), ("17..4m", None), ("", None)):
     check("number " + t, readers.number(t), v)

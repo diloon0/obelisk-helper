@@ -80,4 +80,4 @@ The three-line button at the top left of most menus wasn't opened, so its purpos
 "Complete" button appears under the progress bar and does the same (described by Dylan, not pictured yet).
 The progress figure is simply the bars you own: 17.44m Singularity bars in both Contracts and Resources.
 
-**Drone-pause button** (right of the autobomb box): each tap steps through off (red), Golden Floors, Rainbow Floors, G.Rainbow Floors (green, with a label saying which).
+**Drone-pause button** (right of the autobomb box): each tap steps through off (red), Golden Floors, Rainbow Floors, G.Rainbow Floors (green, with a label saying which). To its right, a second button pauses the drones altogether (green, "Drones Paused"). The button right of the selected bomb's name pauses the chain bombs (green with a pause sign).

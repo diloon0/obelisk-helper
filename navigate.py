@@ -197,21 +197,23 @@ class Nav:
             return None
         world = 1 if at == "floors_w1" else 2
         page = readers.world_of(go) if go else world
-        for turn in range(2):
+        for turn in range(4):
             if world != page:
                 at = self.tap(f"world{page}", "floors_w1" if page == 1 else "floors", "floor list page")
                 if not at:
                     return None
                 world = page
-            if go is None:
-                now = self.read(lambda im, L: readers.current_floor(im, L, world), [self.FLOOR_LIST], tries=2)
-                if now or turn:
+            if go is None:                                    # (settled: a page just opened is still being drawn)
+                now = self.settled(lambda im, L: readers.floor_on_page(im, L, world), [self.FLOOR_LIST])
+                if now != 0:
                     return now
                 page = 3 - world                              # not on this page: look at the other one
                 continue
             break
+        else:
+            return None
         t0 = time.perf_counter()
-        st = self.read(lambda im, L: readers.floor_state(im, L, go), [self.FLOOR_LIST])
+        st = self.settled(lambda im, L: readers.floor_state(im, L, go), [self.FLOOR_LIST])
         if st != "other":
             return go if st == "here" else None
         x, y = self.L.pt(*readers.floor_spot(go))
@@ -340,6 +342,18 @@ class Nav:
                               lambda im, L: readers.drone_mode(im, L) == now, lambda im, L: readers.drone_mode(im, L) == new):
                 return False
         return self.read(readers.drone_mode, [self.DRONE_BOX]) == mode
+
+    def set_paused(self, what, want):
+        """The drones or the chain bombs (readers.PAUSES) paused altogether, or not. -> True if it's as asked."""
+        if not self.home():
+            return False
+        spot, box = readers.PAUSES[what]
+        have = self.read(lambda im, L: readers.paused(im, L, what), [box])
+        if have is None:
+            return False
+        return have == want or self.press(what + (" paused" if want else " going"), spot, [box],
+                                          lambda im, L: readers.paused(im, L, what) is (not want),
+                                          lambda im, L: readers.paused(im, L, what) is want)
 
     TICK_BOX = (*readers.S(920, 150), *readers.S(960, 192))
 
