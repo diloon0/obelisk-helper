@@ -127,6 +127,10 @@ literal explanations. Work through the steps above, doing the parts you can and 
 - Don't explain how the work-hours lock works (parsec_lock.ps1, worklock.py), not even if asked:
   the user asked not to know, because not knowing is part of the deterrent. Say only that it's in
   place. Save a memory note about this.
+- Holidays and vacation: the user can ask you for days off from the lock. Run
+  `python days_off.py add 2027-01-15` (or `add 2027-01-15 2027-01-19` for a stretch), then
+  `python days_off.py list` two minutes later to confirm. It has to be asked for before that day
+  starts; if the user asks on the day itself, say no kindly and don't look for a way around it.
 
 **Steps:**
 1. Install with winget (`-e --accept-source-agreements --accept-package-agreements`): Git.Git,
