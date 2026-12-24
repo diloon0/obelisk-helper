@@ -15,6 +15,14 @@ FIRST_TAB = {"drones": "drones_", "pets": "pets_", "construct": "construct_", "s
              "archaeology": "archaeology_"}       # menus that open on the tab they were last left on
 
 
+def alike(a, b):
+    """Two looks at a Resources tab: the same rows, and most of the numbers (nearly) the same?"""
+    if not a or list(a) != list(b):
+        return False
+    pairs = [(readers.number(x), readers.number(y)) for n in a for x, y in zip(a[n], b[n])]
+    return sum(x == y or (None not in (x, y) and abs(x - y) <= .05 * max(x, y)) for x, y in pairs) >= .8 * len(pairs)
+
+
 class Stop(Exception):
     """You started using the game: leave everything as it is."""
 
@@ -189,6 +197,33 @@ class Nav:
         row = (readers.STARS if tab == "star" else readers.VEINS if tab == "bag" else readers.ORES[int(tab[1])]).index(name)
         box = readers.row_box(row, "bag" if tab == "bag" else "ore" if tab == "star" else kind)
         return self.read(lambda im, L: readers.number(readers.text(im, L, box)), [box])
+
+    def table(self, tab, patience=3.0):
+        """All of a Resources tab (left open: close with home()) -> {name: ["17.44m", ...]} or None. A text that stays
+        unclear is None. Counts go up while you look, so two looks SETTLE s apart must only nearly agree - but the
+        other tab's rows, still drawn for a moment, never do."""
+        button, screen = self.TABS[tab]
+        at = self.go_to("resources")
+        if at and at != screen:
+            at = self.tap(button, screen, "resources tab")
+        if at != screen:
+            return None
+        n, kinds = len(readers.row_names(tab)), readers.row_kinds(tab)
+        a, b = readers.row_box(0, kinds[0]), readers.row_box(n - 1, kinds[-1])
+        box = self.L.box((a[0], a[1], b[2], b[3]))
+        t0, last, since = time.perf_counter(), None, 0.0
+        while (now := time.perf_counter()) - t0 < patience:
+            if self.stop():
+                raise Stop
+            v = ec.look(self.top, lambda im: readers.rows(im, self.L, tab), [box])
+            if not v or not alike(last, v):
+                last, since = v, now
+            elif now - since >= self.SETTLE:
+                last = v
+                if not any(None in r for r in v.values()):
+                    return v
+        steps.picture(self.top, "unreadable")
+        return last if last and now - since >= self.SETTLE else None
 
     FLOOR_LIST = (*readers.S(224, 104), *readers.S(660, 726))
 

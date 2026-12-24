@@ -418,6 +418,9 @@ class Engine(threading.Thread):
         self.tick_stage = "farm contracts"
         if self.farm_contracts(now, top, L):
             return
+        self.tick_stage = "resources"
+        if self.phone.res_ask and self.phone_resources(now, top, img, L):
+            return
         self.tick_stage = "floor step"
         if self.step_pending and now >= self.step_pending and not self.touching:
             waited = now - self.step_pending
@@ -698,6 +701,37 @@ class Engine(threading.Thread):
             self.log("Farming: you're using the game - stopped what I was doing.")
             self.farm.back_off()
             return True
+
+    def phone_resources(self, now, top, img, L):
+        """You asked for all your resources on the phone: read the Resources window's four tabs, once (~2 s).
+        Also while paused, like the buttons on the Controls tab, but then a menu you left open is left alone.
+        -> True if it used the game."""
+        ph = self.phone
+        if self.dry_run or TESTING or ph.locked(now):
+            ph.res_done(None, "The helper can't do that right now.")
+            return False
+        if self.touching:
+            ph.res_done(None, "The game is in use right now. Try again when it isn't.")
+            return False
+        if self.farm.stay or self.fc_open or (now - getattr(self, "star_live_t", 0) < 0.6 and now - ph.res_ask < 20):
+            return False                                 # Contracts is open for the bars, or a star is there to be tapped
+        if not self.running and not self.at_mine(img, L):
+            ph.res_done(None, "The helper is paused and a menu is open in the game, so it left that alone.")
+            return False
+        self.ptr.release()
+        nav, tabs, error, t0 = navigate.Nav(self.ptr, top, L, self.clicks.touching, "phone"), {}, "", time.perf_counter()
+        try:
+            for tab in ("star", "bag", "w1", "w2"):
+                tabs[tab] = nav.table(tab)
+                if not tabs[tab]:
+                    error = "Couldn't read the Resources window. Please try again."
+                    break
+            nav.home()
+        except navigate.Stop:
+            error = "The game was opened while I was reading. Try again later."
+        ph.res_done(None if error else tabs, error)
+        self.log(f"Phone: {error}" if error else f"Phone: read all the resources ({time.perf_counter() - t0:.1f} s).")
+        return True
 
     bombs_off = False                              # did the last fire_bombs() fire anything?
     fc_until, fc_open, fc_number = 0.0, False, None      # "Farm Contracts": look until then; is the menu open; the contract it's on

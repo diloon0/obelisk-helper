@@ -47,13 +47,15 @@ def row_box(row, col):
     return _box(x0, y - 8.2, x1, y + 8.2)
 
 
-_atlas = [None]
+_atlas, _where = [None], {}       # _where: character -> its patterns
 
 
 def atlas():
     if _atlas[0] is None:
         with np.load(ATLAS) as z:
-            _atlas[0] = (z["chars"], z["cells"].astype(np.int16).reshape(len(z["chars"]), -1))
+            chars = z["chars"]
+            _atlas[0] = (chars, z["cells"].astype(np.int16).reshape(len(chars), -1))
+            _where.update({str(k): np.flatnonzero(chars == k) for k in set(chars)})
     return _atlas[0]
 
 
@@ -102,8 +104,20 @@ def cells(img, L, box):
     return out
 
 
+_known = {}                      # cells seen before: the same pixels are the same character
+
+
 def character(c):
     """-> (the character this cell shows, how sure: CLEAR or more counts). 0 = like nothing known."""
+    k = c.tobytes()
+    if k not in _known:
+        if len(_known) > 5000:
+            _known.clear()
+        _known[k] = _character(c)
+    return _known[k]
+
+
+def _character(c):
     chars, A = atlas()
     D = np.abs(A - c.reshape(-1).astype(np.int16))
     e = D.mean(1) / 255
@@ -111,8 +125,9 @@ def character(c):
     if e[i] > CLOSE:
         return str(chars[i]), 0.0
     sure = 9.0
-    for k in set(chars) - {chars[i]}:
-        same = np.flatnonzero(chars == k)
+    for k, same in _where.items():
+        if k == chars[i]:
+            continue
         j = same[np.argmin(e[same])]
         if e[j] < 1.1 * e[i]:
             return str(chars[i]), 0.0
@@ -181,6 +196,34 @@ def resource(img, L, tab, name, kind="ore"):
     if tab == "bag":
         return number(text(img, L, row_box(VEINS.index(name), "bag")))
     return number(text(img, L, row_box(ORES[int(tab[1])].index(name), kind)))
+
+
+def row_names(tab):
+    return STARS if tab == "star" else VEINS if tab == "bag" else ORES[int(tab[1])]
+
+
+def row_kinds(tab):
+    return ("ore",) if tab == "star" else ("bag",) if tab == "bag" else ("ore", "bar")
+
+
+def rows(img, L, tab):
+    """Everything on the open Resources tab, as the game writes it: {name: ["17.44m", ...]} (ores: ore and bar).
+    None = there's something, but it's unclear. Rows the game leaves empty (not discovered yet) are left out."""
+    out = {}
+    for i, name in enumerate(row_names(tab)):
+        got = []
+        for kind in row_kinds(tab):
+            box = row_box(i, kind)
+            s = text(img, L, box)
+            if s is None:
+                x0, y0, x1, y1 = L.box(box)
+                p = img[y0 + 2:y1 - 2, x0:x1]
+                if p.size and int(p.max()) < 100:            # nothing written there at all
+                    continue
+            got.append(s if number(s) is not None else None)
+        if got:
+            out[name] = got
+    return out
 
 
 # ---------------------------------------------------------------- the floor list

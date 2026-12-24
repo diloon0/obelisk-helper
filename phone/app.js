@@ -6,6 +6,7 @@ const EVERY = 4000, LATE = 8000;
 const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 let timer = 0, round = 0, failed = 0, key = null, synced = false, busy = false, note = '';
 let list = null, drawn = '', open = -1, sending = false, choices = null, editing = -1, saidT = 0, page = null;
+let resAt = 0, resBusy = false;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -17,6 +18,7 @@ function el(tag, cls, text) {
 function cover(title, text) {
   $('main').hidden = true;
   if ($('form').open) $('form').close();
+  $('res').replaceChildren(); $('res-at').textContent = ''; resAt = 0;
   list = null; drawn = ''; open = -1; say('');
   for (const id of ['mode', 'age', 'cur-title', 'cur-count', 'cur-eta', 'list-note', 'gems', 'gems-today']) $(id).textContent = '';
   for (const id of ['tasks', 'events', 'warnings']) $(id).replaceChildren();
@@ -83,9 +85,60 @@ function show(s) {
     return li;
   }) : [el('li', '', 'Nothing yet.')]));
 
+  resources(s);
   $('cover').hidden = true;
   $('main').hidden = false;
 }
+
+// ---------------------------------------------------------------- the resources
+const TABS = [['star', 'Stars'], ['bag', 'Chests, points and veins'], ['w1', 'World 1 ores and bars'], ['w2', 'World 2 ores and bars']];
+const shown = new Set();                                // the groups you've opened
+
+function full(t) { return t === null ? 'unclear' : /^\d+$/.test(t) ? Number(t).toLocaleString() : t; }
+
+function table(rows, two) {
+  const t = el('table');
+  if (two) { const h = t.createTHead().insertRow(); for (const n of ['', 'Ore', 'Bar']) h.append(el('th', '', n)); }
+  const b = t.createTBody();
+  for (const [name, values] of Object.entries(rows)) {
+    const r = b.insertRow(), th = el('th', '', name);
+    th.scope = 'row';
+    r.append(th, ...values.map(v => el('td', '', full(v))));
+  }
+  return t;
+}
+
+async function resources(s) {
+  const r = s.res;
+  $('res-read').disabled = r.asked;
+  $('res-read').textContent = r.asked ? 'Reading…' : r.at ? 'Read them again' : 'Read them now';
+  $('res-at').textContent = r.asked ? 'The helper reads them as soon as it has a moment.' : r.error ? r.error :
+    r.at ? 'Read ' + ago(s.now - r.at) + ' (' + when(r.at, s.now) + ')' : 'The helper opens the game’s Resources window for about 2 seconds to read them.';
+  $('res-at').className = r.error && !r.asked ? 'bad' : 'muted';
+  if (!r.at || r.at === resAt || resBusy) return;
+  resBusy = true;
+  const d = await ask('/resources').catch(() => ({}));
+  resBusy = false;
+  if (!d.tabs || document.hidden || $('main').hidden) return;
+  resAt = d.at;
+  const top = el('p', 'big');
+  const sup = (d.tabs.star || {})['Super Stars'];
+  if (sup) top.append(el('span', '', 'Super Stars'), el('span', '', full(sup[0])));
+  $('res').replaceChildren(top, ...TABS.filter(([k]) => d.tabs[k]).map(([k, name]) => {
+    const g = el('details');
+    g.open = shown.has(k);
+    g.ontoggle = () => { if (g.isConnected) g.open ? shown.add(k) : shown.delete(k); };
+    g.append(el('summary', '', name), table(d.tabs[k], k[0] === 'w'));
+    return g;
+  }));
+}
+
+$('res-read').onclick = async e => {
+  e.target.disabled = true;
+  e.target.textContent = 'Reading…';
+  try { await ask('/resources', {}); } catch { $('res-at').textContent = 'Couldn’t reach the helper. Please try again.'; $('res-at').className = 'bad'; }
+  setTimeout(load, 1200);
+};
 
 async function load() {
   clearTimeout(timer);
@@ -104,7 +157,7 @@ async function load() {
     else if (page && s.page !== page && !$('form').open) { location.reload(); return; }      // a new version was installed
     else { page = page || s.page; show(s); pushes(); }
   }
-  timer = setTimeout(load, EVERY);
+  timer = setTimeout(load, s && s.res && s.res.asked ? 1000 : EVERY);
 }
 
 // ---------------------------------------------------------------- the farming list

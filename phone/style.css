@@ -57,6 +57,16 @@ dialog select, dialog label input { display: block; width: 100%; min-height: 46p
 #tasks .now .m { color: var(--accent); }
 #events li { grid-template-columns: 4.9em 1fr; font-size: 15px; }
 #events time { color: var(--muted); font-variant-numeric: tabular-nums; }
+summary { min-height: 44px; display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; list-style: none;
+  border-top: 1px solid var(--line); }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "›"; color: var(--muted); width: 1em; text-align: center; }
+details[open] summary::before { content: "⌄"; }
+table { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+th, td { padding: 5px 0 5px 8px; text-align: right; font-weight: 400; }
+th:first-child { text-align: left; padding-left: 0; }
+thead th { color: var(--muted); font-size: 14px; }
+.big { display: flex; justify-content: space-between; align-items: baseline; padding: 8px 0 10px; font-size: 20px; font-weight: 650; }
 button { font: inherit; font-weight: 600; width: 100%; min-height: 46px; margin-top: 10px; border: 0; border-radius: 10px;
   background: var(--accent); color: #10222f; }
 button.quiet, #tasks .acts button { background: var(--line); color: var(--fg); }

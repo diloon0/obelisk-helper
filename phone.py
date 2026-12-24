@@ -19,6 +19,7 @@ PAGE = os.path.join(HERE, "phone")
 PORT = 47821
 TAILSCALE = r"C:\Program Files\Tailscale\tailscale.exe"
 EVERY = 1.0                       # s between copies of the status
+RES_PATIENCE = 60.0               # s for the helper to get round to reading the resources
 PATIENCE = 20.0                   # s to wait for the helper to finish what it's doing before a change of the list is dropped
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8"), "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
@@ -61,6 +62,14 @@ class Phone:
                                     **({"send": send} if send else {}))
         self.watch = phone_push.Watch(self.push)
         self.farm, self.page = None, page_version()
+        self.res_ask, self.res_error, self.res = 0.0, "", {"at": 0, "tabs": {}}       # the Resources window, read when asked
+        self.res_file = os.path.join(folder, "phone_resources.json")
+        try:
+            with open(self.res_file, encoding="utf-8") as f:
+                d = json.load(f)
+            self.res = {"at": float(d["at"]), "tabs": dict(d["tabs"])}
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
         self.copy, self.next, self.errors, self.stopping = None, 0.0, None, False
         self.warnings, self.events, self.who, self.server = [], collections.deque(maxlen=40), None, None
         self.gem_now = self.gem_first = self.gem_day = None
@@ -104,6 +113,19 @@ class Phone:
             except OSError:
                 pass
 
+    def res_done(self, tabs, error="", now=None):
+        """The helper has read the Resources window (or couldn't: then the last numbers stay)."""
+        if tabs:
+            self.res = {"at": time.time() if now is None else now, "tabs": tabs}
+            if self.write:
+                try:
+                    with open(self.res_file + ".tmp", "w", encoding="utf-8") as f:
+                        json.dump(self.res, f)
+                    os.replace(self.res_file + ".tmp", self.res_file)
+                except OSError:
+                    pass
+        self.res_ask, self.res_error = 0.0, error
+
     def error(self, now):
         """The helper's round failed. Lasting: again and again, never 30 s without one."""
         first, last = self.errors or (now, now)
@@ -114,6 +136,8 @@ class Phone:
         if now < self.next and now > self.next - 5:
             return
         self.next = now + EVERY
+        if self.res_ask and now - self.res_ask > RES_PATIENCE:
+            self.res_done(None, "The helper didn't get round to it. Please try again.")
         held = eng.savecheck.held
         mode = ("stopped" if held else "paused" if not eng.running else "lost" if stage in LOST else
                 "ingame" if eng.touching else "running")
@@ -157,7 +181,7 @@ class Phone:
         if not c:
             return {"starting": True}
         change = self.gem_now - self.gem_first if None not in (self.gem_now, self.gem_first) else None
-        return {**c, "now": now, "page": self.page, "frozen": now - c["beat"] > phone_push.NO_BEAT,
+        return {**c, "now": now, "page": self.page, "res": {"at": self.res["at"], "asked": bool(self.res_ask), "error": self.res_error}, "frozen": now - c["beat"] > phone_push.NO_BEAT,
                 "gems": {"now": self.gem_now, "today": change}, "warnings": list(self.warnings),
                 "events": [{"t": t, "text": x} for t, x in reversed(list(self.events))]}
 
@@ -172,6 +196,10 @@ class Phone:
             return 200, {"lockdown": True}
         if path == "/list":
             return 200, self.change(d)
+        if path == "/resources":
+            if not self.res_ask:
+                self.res_ask, self.res_error = now, ""
+            return 200, {"ok": True}
         if path == "/subscribe":
             return (200, {"ok": True}) if self.push.add(d) else (400, {"error": "not an iPhone's address"})
         if path == "/unsubscribe":
@@ -295,6 +323,8 @@ class Request(http.server.BaseHTTPRequestHandler):
                 return self.answer(200, f.read(), kind)
         if path == "/status":
             return self.answer(200, ph.status(time.time()))
+        if path == "/resources":
+            return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else ph.res)
         if path == "/choices":
             return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else phone_list.choices())
         if path == "/key":

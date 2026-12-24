@@ -116,7 +116,8 @@ the laptop.
 ## The phone app
 A private page that shows how the helper is getting on, on an iPhone. `phone.py` serves it on this PC only
 (127.0.0.1:47821); Tailscale brings it to the phone. It's never on the public internet: use `tailscale serve`,
-never `tailscale funnel`. It shows things, sends notifications, and can change the farming list; nothing else.
+never `tailscale funnel`. It shows things, sends notifications, can change the farming list, and can have the
+resources read; nothing else.
 
 Once, on the desktop (it stays on after a restart; `tailscale serve reset` takes it away again):
 
@@ -133,9 +134,11 @@ On the iPhone:
 - **Farming list:** tap a task for its buttons (skip, move, change, remove). `phone_list.py` does it on the helper's own
   thread. A change meant for a list that has moved on is refused, and tasks pass the same checks as Augury's. A skipped or
   finished task that's moved below the current one gets farmed again. Behind a goal that's never reached it never gets its turn.
+- **Resources:** only when asked in the app, the helper opens the Resources window, reads all four tabs (`Nav.table`, `readers.rows`;
+  about 2 s) and closes it. Numbers are shown as the game writes them. A row the game leaves empty isn't discovered yet.
 - **Work-lock hours:** the app shows nothing, changes are refused and nothing is sent. Afterwards one notification tells what was completed.
-- **Saved** in `data/phone.json` (keys, the phone's address) and `data/phone_events.json`. Neither goes into git.
-- Tests: `python tests/test_phone.py`, `python tests/test_phone_list.py`.
+- **Saved** in `data/phone.json` (keys, the phone's address) and `data/phone_events.json`, `data/phone_resources.json`. None goes into git.
+- Tests: `python tests/test_phone.py`, `python tests/test_phone_list.py`, `python tests/test_resources.py`.
 
 ## For Claude on the desktop
 
