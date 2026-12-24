@@ -72,10 +72,16 @@ assert s.farm.at == 2 and not s.farm.finished
 s = Setup(GOLD).send([VEIN])
 real, looked = inbox.glob.glob, []
 inbox.glob.glob = lambda p: looked.append(p) or real(p)
+worklock.DAYS_OFF = os.path.join(tempfile.mkdtemp(), "days_off.txt")       # this test's own list, not the real one
 week = datetime.datetime(2026, 12, 21).timestamp()
 locked = [week + h * 1800 for h in range(7 * 48) if worklock.in_hours(week + h * 1800)]
 free = [week + h * 1800 for h in range(7 * 48) if not worklock.in_hours(week + h * 1800)]
 assert len(locked) == 5 * 2 * (worklock.END_H - worklock.START_H) and len(free) == 7 * 48 - len(locked)
+with open(worklock.DAYS_OFF, "w", encoding="ascii") as f:                   # a day off is like a weekend, only that day
+    f.write("2026-12-24\n")
+off = {datetime.datetime.fromtimestamp(t).day for t in locked if not worklock.in_hours(t)}
+assert off == {24} and not any(worklock.in_hours(t) for t in free), off
+os.remove(worklock.DAYS_OFF)
 for t in locked + [locked[0], locked[-1] + 1799]:
     s.box.next = 0
     s.box.check(t)
