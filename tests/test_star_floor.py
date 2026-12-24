@@ -1,0 +1,48 @@
+"""A star's floor is read only once the floor list has finished drawing (Dec 24: right after a page opens the
+stars are missing for a moment, or still the other page's). Pretend game, nothing tapped or written."""
+import os, sys, time
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.argv = ["x", "--no-lock"]
+sys.path.insert(0, HERE)
+import event_collector as ec, navigate, readers, steps      # noqa: E402
+
+W1, W2 = {"Libra": 4, "Aries": 26}, {"Gemini": 60}
+steps.picture = steps.record = lambda *a, **k: None
+page, t0 = [1], [0.0]
+
+
+def turn(w):
+    page[0], t0[0] = w, time.perf_counter()
+    return "floors_w1" if w == 1 else "floors"
+
+
+def showing():
+    ms = (time.perf_counter() - t0[0]) * 1000
+    if page[0] == 1:
+        return {} if ms < 50 else W1                              # not drawn yet
+    return {"Libra": 46} if ms < 35 else {} if ms < 50 else W2    # the other page's, then none
+
+
+def look(h, read, boxes=None):
+    time.sleep(0.008)
+    return read(None)
+
+
+ec.look = look
+readers.star_floors = lambda im, L, w: showing()
+for start in (1, 2):
+    for name, want in (("Aries", 26), ("Libra", 4), ("Gemini", 60), ("Virgo", 0)):
+        n = navigate.Nav(None, 1, ec.Layout((0, 0, 1.0)), lambda: False, "test")
+        n.go_to = lambda s: turn(start)
+        n.tap = lambda b, e, step=None: turn(int(b[-1]))
+        t = time.perf_counter()
+        assert n.star_floor(name) == want, (start, name)
+        assert time.perf_counter() - t < 1.0
+n = navigate.Nav(None, 1, ec.Layout((0, 0, 1.0)), lambda: True, "test")
+n.go_to = lambda s: turn(1)
+try:
+    n.star_floor("Aries")
+    raise AssertionError("carried on while you're in the game")
+except navigate.Stop:
+    pass
+print("a star's floor: all right")

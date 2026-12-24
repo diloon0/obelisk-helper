@@ -153,6 +153,25 @@ class Nav:
         steps.picture(self.top, "unreadable")
         return None
 
+    SETTLE = 0.15          # s
+
+    def settled(self, fn, boxes, patience=2.0):
+        """Like read(), for a page that's still being drawn: the answer once it has stayed the same for SETTLE s.
+        (Dec 24: for up to 0.05 s after a floor list page opens, its stars are missing, or still the other page's.)"""
+        px = [self.L.box(b) for b in boxes]
+        t0 = since = time.perf_counter()
+        last = None
+        while (now := time.perf_counter()) - t0 < patience:
+            if self.stop():
+                raise Stop
+            v = ec.look(self.top, lambda im: fn(im, self.L), px)
+            if v is None or v != last:
+                last, since = v, now
+            elif now - since >= self.SETTLE:
+                return v
+        steps.picture(self.top, "unreadable")
+        return None
+
     TABS = {"bag": ("res_bag", "resources"), "w1": ("res_w1", "resources_w1"), "w2": ("res_w2", "resources_w2"),
             "star": ("res_star", "resources_star")}
 
@@ -357,7 +376,7 @@ class Nav:
             return None
         world = 1 if at == "floors_w1" else 2
         for turn in range(2):
-            got = self.read(lambda im, L: readers.star_floors(im, L, world), [self.FLOOR_LIST])
+            got = self.settled(lambda im, L: readers.star_floors(im, L, world), [self.FLOOR_LIST])
             if got is None:
                 return None
             if name in got:
