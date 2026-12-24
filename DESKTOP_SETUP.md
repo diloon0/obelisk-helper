@@ -168,6 +168,9 @@ literal explanations. Work through the steps above, doing the parts you can and 
      `python -c "import obsws; print(obsws.save_replay())"`): a "Replay ….mp4" should appear in
      Videos\Obelisk replays.
 
+## Paused (F8, since December 24, 2026)
+Two things go on while the helper is paused: bombing rainbow floors (farming list off, drone-pause button green) and tapping shooting stars. Lootbugs, the freebie, "Fire all bombs", closing a menu left open, the farming list and the gift boxes wait for Start; "Claim now" and "Fire now" still work.
+
 ## The Farming tab (added December 23, 2026)
 - A list of tasks: farm, check, then keep going or start the next one. `farming.py` decides, `navigate.py` taps, `menus.py` and `readers.py` recognise and read, `farmtab.py` is the tab. The list is kept in `data/farm_tasks.json`.
 - While the list is on, it alone moves the mine: "Star farming", "Farm Contracts after bombing" and the floor step are held back. The floor bomber only works during a task set to "Bomb rainbow floors".

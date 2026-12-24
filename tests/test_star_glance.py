@@ -49,10 +49,15 @@ x, y = e.taps[0]; assert abs(y - L0.pt(0, 300)[1]) < 10
 e = engine(); e.star_hold = True; chore(e, 1.0); assert not e.taps
 e.star_hold = False; chore(e, 0.4); assert e.taps, "followed while held back, so tapped at once afterwards"
 e = engine(); e.star_quiet_until = time.time() + 60; chore(e, 1.0); assert not e.taps, "a lootbug popup may be opening"
-e = engine(); e.running = False; chore(e, 1.0); assert not e.taps, "paused"
+e = engine(); e.running = False; chore(e, 1.0); assert e.taps, "stars are tapped while paused, too"
+e = engine(); e.savecheck.held = True; chore(e, 1.0); assert not e.taps, "tapped on the wrong save"
 view[0] = cv2.convertScaleAbs(mine, alpha=0.3)                     # a popup dims the mine
 assert not menus.SCREENS["mine"].ok(view[0], L0)
 e = engine(); chore(e, 1.0); assert not e.taps, "tapped with a popup open"
+e = engine(); e.running = False; end = time.time() + 1.0
+while time.time() < end:
+    time.sleep(0.08); e.star_step(time.time(), view[0], L0)
+assert not e.taps, "tapped with a popup open while paused"
 view[0] = mine
 
 # the "fire everything" chore: with a question open, no star tap may come between the press and the answer

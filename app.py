@@ -412,7 +412,9 @@ class Engine(threading.Thread):
         if self.gift_watch(now, top, img, L):
             return
         self.tick_stage = "back to the mine"
-        if self.s.get("idle_return_on", True) and now - getattr(self, "home_look_t", 0) > 2:
+        if not self.running:
+            self.off_mine_since = None                   # paused: a menu left open is yours
+        elif self.s.get("idle_return_on", True) and now - getattr(self, "home_look_t", 0) > 2:
             self.home_look_t = now
             if self.at_mine(img, L) or (self.gifts_wanted() and menus.SCREENS["event"].ok(img, L)):
                 self.off_mine_since, self.said_cant_return = None, False
@@ -437,9 +439,17 @@ class Engine(threading.Thread):
             self.tick_stage = "slow checks"
             self.gem_check(img, L)
 
+        # Paused (Dylan, Dec 24): only the floor bomber above and the shooting stars go on
         self.tick_stage = "paused"
         if not self.running:
-            self.ptr.release(); self.set_status("Paused"); return
+            self.ptr.release()
+            stars_on = self.s.get("stars_on", False)
+            if stars_on and not self.savecheck.blocking():        # (the gem count just now may have shown the wrong save)
+                self.note_star_look()
+                self.star_step(now, img, L)
+            on = [t for t, ok in (("shooting stars", stars_on), ("floor bombing", self.bomber_active())) if ok]
+            self.set_status("Paused" + (" (except " + " and ".join(on) + ")" if on else ""))
+            return
         self.tick_stage = "star farming"
         if self.star_farming() and self.star_farm_check(now, top, img, L):
             return
@@ -865,7 +875,8 @@ class Engine(threading.Thread):
         where it's going. Never inside the game's own buttons and panels (stars.NO_TAP). A star
         that vanishes after a tap counts as caught; one still there gets up to STAR_TAPS taps.
         The one thing the helper also does while you're in the game (Dylan, Dec 23) - but then only while
-        nothing covers the mine and you aren't holding a mouse button, so it can't end up in your own work."""
+        nothing covers the mine and you aren't holding a mouse button, so it can't end up in your own work.
+        It goes on while the helper is paused, too (Dec 24), also only while nothing covers the mine."""
         if now - self.last_star_scan < self.STAR_SCAN:
             return
         self.last_star_scan = now
@@ -896,7 +907,10 @@ class Engine(threading.Thread):
             self.star_live_t = now                       # chores hold off while a star drifts by
         if self.star_hold or now < self.star_quiet_until:  # follow them, but don't tap this moment
             return
-        if self.clicks.touching() and (self.clicks.button_down() or not menus.SCREENS["mine"].ok(img, L)):
+        away = not self.clicks.touching()
+        if not away and self.clicks.button_down():
+            return
+        if not (away and self.running) and not menus.SCREENS["mine"].ok(img, L):       # paused: nobody closes a popup
             return
         for tr in tracks:
             taps = tr.get("taps", 0)
@@ -963,7 +977,7 @@ class Engine(threading.Thread):
         """Stars are only on screen for a few seconds, so chores keep an eye on them: every picture a chore takes
         is also searched for stars, and one that's ready is tapped right then (~0.1 s), before the chore's next
         step. Only while nothing covers the mine."""
-        if not self.running or not self.s.get("stars_on", False) or not menus.SCREENS["mine"].ok(img, L):
+        if not self.s.get("stars_on", False) or self.savecheck.blocking() or not menus.SCREENS["mine"].ok(img, L):
             return
         stage = self.tick_stage
         self.note_star_look()
@@ -1108,9 +1122,12 @@ class Engine(threading.Thread):
         return False
 
     def do_chores(self, now, top, img, L):
-        """Lootbugs and the Store's Freebie, while you aren't in the game.
+        """Lootbugs, the Store's Freebie and "Fire all bombs", while you aren't in the game. Paused: only what you
+        asked for just now with its button on the Controls tab.
         -> True if it did something (the frame is stale then)."""
         if self.dry_run or "--no-lock" in sys.argv or self.touching:
+            return False
+        if not self.running and not (self.freebie_force or self.barrage_force):
             return False
         if now - getattr(self, "chore_done_t", 0) < 1.0:
             return False                                 # a look for stars between two chores
@@ -1126,7 +1143,7 @@ class Engine(threading.Thread):
         return False
 
     def _do_chores(self, now, top, img, L):
-        idle = not self.touching
+        idle = not self.touching and self.running
         force = self.freebie_force
         if self.s.get("lootbug_on", True) and idle and now - self.last_bug_check > 3:
             # Dec 21 (desktop): a popup that opened after loot_bug stopped waiting stayed open for good,
