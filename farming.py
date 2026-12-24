@@ -32,6 +32,7 @@ CHEAP = ("level", "gold")            # read from the mining screen, nothing to o
 FAST, SETUP_EVERY = 15.0, 900.0      # s between looks at level/gold; between checks that the setup still holds
 CONTRACT_EVERY = 30.0                # s between looks at the contract number
 GAP_ELSE = (15.0, 60.0)              # the same for goals read in Resources (open for about 0.3 s each time)
+RETRY_LOST = 60.0                    # the same while the game shows something unknown: for as long as it takes
 RETRY, TRIES = 20.0, 6               # a step that didn't work or couldn't be read: again after 20 s, 6 times
 IDLE_LIMIT = {"star": 6 * 3600.0, "contracts": 12 * 3600.0}    # no change at all for this long = stuck (never for level and gold)
 IDLE_ELSE = 3 * 3600.0
@@ -129,6 +130,7 @@ class Farm:
         self.start = None                # the value when this task began
         self.worked = False              # something was farmed since the top of the list
         self.nagged = False              # you've been told it can't do its part
+        self.game = None
         self.fresh()
         self.load()
 
@@ -248,6 +250,7 @@ class Farm:
         """Do what's due. -> True if the game was used."""
         if not self.busy(now):
             return False
+        self.game = game
         if self.owe_untick and not self.contracting():          # whatever ended the Contracts task
             if not self.untick(game):
                 self.again(now, "couldn't untick Contracts' Auto Complete box")
@@ -269,9 +272,18 @@ class Farm:
 
     def again(self, now, why):
         """Something didn't work or couldn't be read: try again shortly; after TRIES, give up on the task."""
-        self.fails, self.why = self.fails + 1, why
+        lost = getattr(self.game, "unknown", False)
+        if lost:                                                     # no task's fault, and the next one would fail too:
+            why = "the game shows a menu or popup I don't know"       # stay on this one until it's gone (Dec 23: a menu left
+        self.fails, self.why = self.fails + 1, why                   # open and scrolled down cost the whole list)
         self.next = now + RETRY
         if self.fails < TRIES:
+            return True
+        if lost:
+            self.next = now + RETRY_LOST
+            if not self.nagged:
+                self.nagged = True
+                self.notify(f"Farming is waiting: {why}. It carries on by itself once that's closed.")
             return True
         self.fails = 0
         if not self.on or self.finished or not self.task() or (self.owe_untick and not self.contracting()):
@@ -387,7 +399,7 @@ class Farm:
         value, c = self.measure(t, game)
         if value is None:
             return self.again(now, "couldn't read how much there is")
-        self.fails = 0
+        self.fails, self.nagged = 0, False
         if self.begin(t, value, now):
             return True
         self.worked = True

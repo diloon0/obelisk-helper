@@ -439,6 +439,19 @@ def drone_button_wont_change():
 
 
 @test
+def an_unknown_screen_costs_no_task():
+    g = Pretend(); g.broken.update(("floors", "resources", "bombs", "drones")); g.unknown = True; g.needs_floor["Beach Veins"] = 54
+    f = farm([T("vein", 1500, "Beach Veins", bombing="auto", bomb="veinmorpher"), T("star", 20000, "Gemini", count="more")])
+    run(f, g, 5400)
+    assert f.at == 0 and f.marks == ["", ""] and not f.finished and len(f.told) == 1, (f.at, f.marks, f.told)
+    g.broken.clear(); g.unknown = False
+    run(f, g, 90); assert f.ready and f.at == 0
+    run(f, g, 1200); assert f.at == 1 and f.marks[0] == "done"
+    g.broken.update(("floors", "resources", "bombs", "drones")); g.unknown = True; f.back_off()
+    run(f, g, 600); assert f.at == 1 and len(f.told) == 2 and f.start is not None, f.told     # told again about a new one
+
+
+@test
 def numbers_and_words():
     P = farming.parse
     assert [P(x) for x in ("200m", "1.5B", "1,500", "2 t", "", "abc", "-5", "0", "nan", "m")] == [200_000_000, 1_500_000_000, 1500, 2 * 10**12] + [None] * 6

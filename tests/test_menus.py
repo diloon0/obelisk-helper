@@ -36,7 +36,7 @@ beside = [k for k in menus.SCREENS if k not in ("mine", "home")]
 for n in names:
     s = n.split("@")[0]
     if s != "mine":
-        check(n, menus.showing(*pic(n), beside), None if s == "home" else s)
+        check(n, menus.showing(*pic(n), beside), None if s in ("home", "unknown") else s)
         check(n + " home", menus.SCREENS["home"].ok(*pic(n)) and menus.SCREENS["mine"].ok(*pic(n)), s == "home")
 wrong = 0
 for p, box, t in tools_glyphs.fields():

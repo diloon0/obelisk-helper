@@ -23,6 +23,7 @@ class Nav:
     def __init__(self, ptr, top, L, stop=lambda: False, procedure=""):
         self.ptr, self.top, self.L, self.stop, self.procedure = ptr, top, L, stop, procedure
         self.lost = False                  # a screen stayed unclear: this errand won't wait for one again
+        self.unknown = False               # the last look didn't tell where the game is
 
     def see(self, prints):
         """Scores of several fingerprints on one and the same new frame. -> list (0 when unseen)."""
@@ -45,6 +46,7 @@ class Nav:
                 if not w and not self.lost:
                     self.lost = True
                     steps.picture(self.top, "unclear")
+                self.unknown = not w
                 if looks > 1:
                     steps.record(self.procedure, "unclear screen", bool(w), looks, 0, 1e3 * (time.perf_counter() - t0), looks, w or "")
                 return w
@@ -112,7 +114,11 @@ class Nav:
             w = self.where()
             if w == "home":
                 return True
-            if w is None:                            # a popup or something unknown: nothing to tap
+            if w is None:                            # a popup or something unknown: nothing to tap, except the
+                if (self.see([menus.BUTTONS["menu_x"][1]])[0] >= menus.SURE      # X that closes every menu (one that's
+                        and self.tap("menu_x", "home", "close unknown menu")):   # scrolled down shows nothing else known)
+                    self.lost = self.unknown = False
+                    return True
                 continue
             x = "floors_x" if w.startswith("floors") else "resources_x" if w.startswith("resources") else "menu_x"
             if self.tap(x, "home", "close " + w.split("_")[0]):
