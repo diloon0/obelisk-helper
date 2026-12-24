@@ -1,16 +1,17 @@
 """The event's gift boxes: found only where one is, and what the helper taps to get there. Pretend game, nothing written.
 python tests/test_gifts.py [folder of menu pictures]"""
-import glob, os, sys, time
+import glob, os, sys, tempfile, time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PICS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "hits", "menu_pictures")
 sys.argv = ["x", "--no-lock"]
 sys.path.insert(0, HERE)
 import cv2      # noqa: E402
 import numpy as np      # noqa: E402
-import app, chores, gifts, menus, steps      # noqa: E402
+import app, chores, gifts, menus, steps, tracker      # noqa: E402
 import event_collector as ec      # noqa: E402
 
 app.TESTING = False
+tracker.WRITE, app.GIFTS_CSV = True, os.path.join(tempfile.mkdtemp(), "data", "gifts.csv")       # not the real one
 steps.record, steps.picture = lambda *a: done.append(a[1:3]), lambda *a, **k: None
 done = []
 
@@ -101,8 +102,10 @@ e = engine("home", "other"); assert ticks(e, 20) == ["event", "event_fight"] and
 e = engine("home", "enemy"); assert ticks(e, 20) == ["event", "event_panel"]
 e = engine("home", "flakes"); assert ticks(e, 20) == ["event", "event_panel_flakes"]
 e = engine("home", "gift"); assert ticks(e, 30) == ["event", "gift"] and state["view"] == "fight"
-assert e.logs == ["shot gift", "Collected a gift box from the event (1 since the helper started)."], e.logs
-e = engine("gift"); state["deaf"] = 1; assert ticks(e, 20) == ["gift", "gift"] and e.gifts_got == 1      # an ignored tap
+assert e.logs == ["shot gift", "Collected a gift box from the event (1 so far)."], e.logs
+rows = lambda: tracker.load(app.GIFTS_CSV)      # noqa: E731
+assert [(r["gifts"], r["collected_by"]) for r in rows()] == [("1", "helper")], rows()
+e = engine("gift"); state["deaf"] = 1; assert ticks(e, 20) == ["gift", "gift"] and len(rows()) == 2      # an ignored tap
 e = engine("gift"); state["deaf"] = 99; assert ticks(e, 40) == ["gift"] * 3 and "still there" in e.logs[-1]     # then a pause
 assert ticks(e, 5) == ["gift"] * 3
 e = engine("home"); state["deaf"] = 99; assert ticks(e, 40) == ["event"] * 3 and "Couldn't open" in e.logs[-1]
@@ -119,6 +122,43 @@ for why in ("front", "running", "gifts_on", "TESTING"):       # you're in the ga
     assert ticks(e, 10) == [], why
     app.TESTING = False
 e = engine("gift"); e.star_live_t = time.time() + 100; assert ticks(e, 5) == []      # a star is tapped first
+
+# --- the gift log: every box once, and the time spent looking
+def look(e, view, t, n=1, dt=0.2):
+    for k in range(n):
+        state["view"] = view
+        e.gift_watch(t + k * dt, 1, VIEWS[view], L)
+    return t + n * dt
+
+
+def fresh(view="fight"):
+    if os.path.exists(app.GIFTS_CSV):
+        os.remove(app.GIFTS_CSV)
+    return engine(view), time.time()
+
+
+e, t = fresh(); t = look(e, "fight", t, 3100)                       # 620 s of looking, no box: noted after 10 min
+assert [(r["gifts"], r["watched_min"]) for r in rows()] == [("0", "10.0")], rows()
+t = look(e, "gift", t); t = look(e, "fight", t, 20)
+assert [r["gifts"] for r in rows()] == ["0", "1"] and 0.2 < float(rows()[1]["watched_min"]) < 0.5, rows()
+assert "(1 so far, about one every 0.2 hours of watching)" in e.logs[-1], e.logs
+e.event_next = t + 1e6                                             # away from the event isn't looking
+e.gift_secs = 0; look(e, "home", t, 3000); look(e, "fight", t + 600); assert e.gift_secs < 1
+e, t = fresh(); t = look(e, "gift", t); e.event_next = t + 1e6      # a chore closes the event right after the tap
+t = look(e, "home", t, 20); assert not rows(); look(e, "fight", t, 20); assert [r["gifts"] for r in rows()] == ["1"]
+e, t = fresh(); t = look(e, "gift", t); t = look(e, "fight", t, 3); look(e, "gift", t); assert not rows()   # only dimmed
+e, t = fresh(); e.star_live_t = t + 100; t = look(e, "gift", t, 3); look(e, "fight", t, 20)        # the game took it itself
+assert not tap_log and [r["collected_by"] for r in rows()] == ["game or you"] and "without the helper's tap" in e.logs[-1]
+e, t = fresh(); real = tracker._append                              # the file is open in Excel: nothing lost
+
+
+def locked(*a):
+    raise PermissionError
+
+
+tracker._append = locked; t = look(e, "gift", t); look(e, "fight", t, 20); assert not rows() and "(1 so far" in e.logs[-1]
+tracker._append = real; e.gift_row(time.time(), 0); assert [r["gifts"] for r in rows()] == ["1", "0"] and not e.gift_rows
+assert gifts.total([]) == "0 so far"
 # the event is over: no button, nothing tapped, said once
 over = VIEWS["home"].copy(); x, y = L.pt(825.6, 741.3); over[y - 45:y + 45, x - 45:x + 45] = (160, 220, 250); VIEWS["over"] = over
 e = engine("over"); assert ticks(e, 400) == [] and sum("Event button" in t for t in e.logs) == 1

@@ -48,3 +48,17 @@ def tap_at(i):
 
 
 AREA = (COLUMNS[0] - 20, TOP - 30, COLUMNS[1] + 20, TOP + STEP * (ROWS - 1) + 25)
+
+FIELDS = ["time", "gifts", "watched_min", "collected_by"]          # data/gifts.csv
+
+
+def total(rows):
+    """'3 so far, about one every 1.5 hours of watching' from the rows of data/gifts.csv."""
+    n, h = sum(int(r["gifts"]) for r in rows), sum(float(r["watched_min"]) for r in rows) / 60
+    return f"{n} so far" + (f", about one every {h / n:.1f} hours of watching" if n and h >= 0.1 else "")
+
+
+if __name__ == "__main__":             # python gifts.py: the total up to now
+    import os
+    import tracker
+    print("Gift boxes:", total(tracker.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "gifts.csv"))))

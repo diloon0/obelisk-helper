@@ -43,6 +43,7 @@ tracker.WRITE = not TESTING
 SETTINGS = os.path.join(HERE, "settings.json")
 LOGFILE = os.path.join(HERE, "obelisk_helper.log")
 GEMS_CSV = os.path.join(HERE, "data", "gems.csv")             # your gem count about once a minute
+GIFTS_CSV = os.path.join(HERE, "data", "gifts.csv")           # the event's gift boxes, and how long it looked for them
 HITS = os.path.join(HERE, "hits")
 STAR_BADGES = os.path.join(HERE, "data", "star_badges")      # each star's badge symbol, learned on arrival
 u, k32 = ctypes.windll.user32, ctypes.windll.kernel32
@@ -453,6 +454,9 @@ class Engine(threading.Thread):
 
     # ---------------------------------------------------------- the event's gift boxes (Dylan, Dec 24)
     GIFT_AGAIN, GIFT_GONE = 300.0, 1.5     # s until another try when something doesn't work; s without the box = collected
+    GIFT_ROW = 600.0                       # s of watching without a box, then that's noted too
+    gift_there = gift_gone = gift_look = None       # the box in view ("seen"/"tapped"), since when it's gone, last look
+    gift_secs, gift_rows = 0.0, ()                  # watched since the last row; rows not in the file yet
 
     def gifts_wanted(self):
         return self.s.get("gifts_on", True) and self.running and not self.dry_run and not TESTING
@@ -463,14 +467,19 @@ class Engine(threading.Thread):
         its Fight tab, the arrow of an open drop-down (it hides items) and the box itself are ever tapped. Chores and
         the farming list close it first; the mine beside it stays in view. -> True if it used the game."""
         if not self.gifts_wanted() or self.touching:
-            self.gift_tapped = None
+            self.gift_gone = self.gift_look = None
             return False
         here, B = menus.SCREENS["event"].ok(img, L), menus.BUTTONS
         nav = navigate.Nav(self.ptr, top, L, self.clicks.touching, "gifts")
         try:
-            if not here:
-                self.gift_tapped = None
+            if not here:                                 # a box seen before is looked for again once it's back
+                self.gift_gone = self.gift_look = None
                 return self.open_event(now, nav, img, L)
+            if self.gift_look and 0 < now - self.gift_look < 5:
+                self.gift_secs += now - self.gift_look
+            self.gift_look = now
+            if self.gift_secs >= self.GIFT_ROW:
+                self.gift_row(now, 0)
             if now < getattr(self, "gift_next", 0):
                 return False
             for name in ("event_fight", "event_panel", "event_panel_miner", "event_panel_flakes"):
@@ -485,25 +494,48 @@ class Engine(threading.Thread):
                     return True
             at = gifts.spot(img, L)
             if at is None:
-                if getattr(self, "gift_tapped", None) and now - self.gift_tapped > self.GIFT_GONE:
-                    self.gift_tapped = None
-                    self.gifts_got = getattr(self, "gifts_got", 0) + 1
-                    self.log(f"Collected a gift box from the event ({self.gifts_got} since the helper started).")
+                if self.gift_there:                      # boxes are never replaced: gone means collected
+                    self.gift_gone = self.gift_gone or now
+                    if now - self.gift_gone > self.GIFT_GONE:
+                        how, self.gift_there, self.gift_gone = self.gift_there, None, None
+                        self.gift_row(now, 1, "helper" if how == "tapped" else "game or you")
+                        self.log(("Collected a gift box from the event" if how == "tapped" else "A gift box in the event "
+                                  "was collected without the helper's tap") + f" ({self.gift_total()}).")
                 return False
+            self.gift_gone, self.gift_there = None, self.gift_there or "seen"
             if now - getattr(self, "star_live_t", 0) < 0.6:
                 return False                             # a star first: the box stays
-            if not getattr(self, "gift_tapped", None):
+            if self.gift_there != "tapped":
                 self.save_shot(img, "gift")
             self.ptr.release()
             if nav.press("gift box", gifts.tap_at(at), [gifts.AREA], lambda im, L_: gifts.spot(im, L_) == at,
                          lambda im, L_: gifts.spot(im, L_) is None):
-                self.gift_tapped = time.time()
+                self.gift_there = "tapped"
             else:
                 self.gift_next = now + self.GIFT_AGAIN
                 self.log("Tapped a gift box in the event, but it's still there - trying again in 5 min.")
             return True
         except navigate.Stop:
             return True
+
+    def gift_row(self, now, n, how=""):
+        """Notes a box, or a stretch of watching without one, in data/gifts.csv. If the file can't be written (open in
+        Excel, say), the row waits for the next one."""
+        if n or self.gift_secs >= 1:
+            row = {"time": tracker._ts(now), "gifts": n, "watched_min": round(self.gift_secs / 60, 1), "collected_by": how}
+            self.gift_rows, self.gift_secs = [*self.gift_rows, row], 0.0
+        try:
+            while self.gift_rows:
+                tracker._append(GIFTS_CSV, gifts.FIELDS, self.gift_rows[0])
+                self.gift_rows = self.gift_rows[1:]
+        except OSError:
+            pass
+
+    def gift_total(self):
+        try:
+            return gifts.total([*tracker.load(GIFTS_CSV), *self.gift_rows])
+        except (OSError, ValueError, KeyError):
+            return "the gift log can't be read"
 
     def open_event(self, now, nav, img, L):
         """From the plain mining screen (nothing else open) to the event. -> True if it used the game."""
@@ -2756,6 +2788,7 @@ class App:
     def on_close(self):
         self.engine.stop_flag = True
         self.engine.ptr.release()
+        self.engine.gift_row(time.time(), 0)
         self.s["geometry"] = self.root.geometry()
         save_settings(self.s)
         self.root.after(200, self.root.destroy)

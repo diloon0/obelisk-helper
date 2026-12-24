@@ -11,6 +11,7 @@ The Christmas 2026 event's code (snowflakes, waves, runs, builds) was taken out.
 the tag `christmas-event-2026`, and your event records are still in data/.
 One exception, from December 24 until the event ends (about December 31): with nothing else to do, it waits on
 the event's fight screen and taps the gift boxes there, nothing else (gifts.py; a tick box on the Controls tab).
+Each box, and the time spent watching without one, goes into data/gifts.csv; `python gifts.py` prints the rate.
 
 ## 0. Or let Claude on the desktop do most of it
 
