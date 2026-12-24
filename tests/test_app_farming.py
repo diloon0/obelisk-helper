@@ -113,6 +113,29 @@ assert e.inbox.seen == [1040.0] and e.inbox.next == 1340.0     # trouble there n
 app.TESTING = True
 e.read_inbox(1041.0)
 assert e.inbox.seen == [1040.0]                                # a test copy leaves the instructions alone
+# "Farm Contracts after bombing", with the list off: a look after each bombing, the arrow only for a new contract number
+e.farm.switch(False); e.farm.owe_untick = e.touching = False
+e.s.update(farm_contracts=True, star_farm_on=False)
+app.TESTING, e.star_live_t, g.menu, g.ticked = False, 0, False, True
+g.fl, g.c["need"], g.c["have"], g.arrows = 1, 1000.0, 0.0, 0
+said = []; e.log = e.farm.tally.log = said.append
+
+
+def contracts_after_bomb(bars, t):
+    e.farm.tally.bombed(); e.fc_until = t + farming.CONTRACT_WATCH
+    for k in range(60):
+        if k == 5:
+            g.c["have"] += bars
+        e.farm_contracts(t + .2 * k, 1, None)
+    assert not g.menu and not e.fc_open
+
+
+contracts_after_bomb(0, 2000.0); assert g.arrows == 1 and g.fl == g.c["floor"]      # the first look: the mine may be anywhere
+contracts_after_bomb(400, 2100.0); assert g.arrows == 1
+contracts_after_bomb(700, 2200.0); assert g.arrows == 2 and g.fl == g.c["floor"] and any("took 2 rainbow floors" in s for s in said), said
+e.fc_until = 2310.0; e.farm_contracts(2300.0, 1, None); assert e.fc_open
+e.touching = True; e.farm_contracts(2300.2, 1, None); assert not e.fc_open and e.fc_number is None      # you're in the game
+e.touching = False; uses = g.uses; e.farm_contracts(2300.4, 1, None); assert g.uses == uses
 assert not os.path.exists(farming.FILE)
 app.TESTING = True
 print("the list inside the helper: all right")

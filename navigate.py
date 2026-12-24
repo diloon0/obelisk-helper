@@ -140,7 +140,7 @@ class Nav:
         return self.tap(screen, ns, "open " + screen)
 
     # ------------------------------------------------------------ errands
-    def read(self, fn, boxes, tries=4):
+    def read(self, fn, boxes, tries=4, keep=True):
         """fn(img, L) on the live screen, looking only at `boxes` (reference px), until two looks in a row
         agree on something other than None. -> that answer, or None (unreadable: never a guess)."""
         px = [self.L.box(b) for b in boxes]
@@ -150,7 +150,8 @@ class Nav:
             if v is not None and v == last:
                 return v
             last = v
-        steps.picture(self.top, "unreadable")
+        if keep:
+            steps.picture(self.top, "unreadable")
         return None
 
     SETTLE = 0.15          # s
@@ -242,7 +243,7 @@ class Nav:
         steps.record(self.procedure, "travel", False, tries, 0, 0, looks, f"floor {go}")
         return None
 
-    def press(self, step, spot, boxes, ready, done):
+    def press(self, step, spot, boxes, ready, done, most=TRIES):
         """Tap `spot` once ready(img, L) is true, then look at every new frame until done(img, L) is.
         Both look only at `boxes` (reference px). For switches, whose two looks are read rather than
         recognised as a screen. -> True if it worked. Repeats only while the button still shows as untouched."""
@@ -250,7 +251,7 @@ class Nav:
         px = [self.L.box(b) for b in boxes]
         x, y = self.L.pt(*spot)
         looks, first = 0, None
-        for tries in range(1, TRIES + 1):
+        for tries in range(1, most + 1):
             ok, end = False, time.perf_counter() + 1.5
             while not ok and time.perf_counter() < end:
                 if self.stop():
@@ -371,17 +372,59 @@ class Nav:
                                           lambda im, L: page.ok(im, L) and readers.auto_complete(im, L) is (not want),
                                           lambda im, L: readers.auto_complete(im, L) is want)
 
-    def contract(self):
-        """The open Contracts menu -> dict(number, auto, points, floor), or None if the number or the Auto Complete
-        box is unreadable. points and floor are None when only they are: not every look needs them."""
-        if self.go_to("contracts") != "contracts":
-            return None
+    def contract(self, was=None):
+        """The open Contracts menu -> dict(number, auto, points, floor, need, glance), or None if the number or the Auto
+        Complete box is unreadable. points, floor and need are None when only they are: not every look needs them.
+        With `was`, one glance is enough while the menu is open and still on that contract, its bar not full.
+
+        Auto Complete only takes the bars once the menu is open: for ~0.2 s it still shows the finished contract with
+        a full bar, then the next ones (Dec 24). So a full bar next to a ticked box is never the answer yet."""
+        page = menus.SCREENS["contracts"].at(self.L)
 
         def look(im, L):
             n, a = readers.field(im, L, "contract"), readers.auto_complete(im, L)
-            return None if n is None or a is None else (n, a, readers.field(im, L, "points"), readers.field(im, L, "contract_floor"))
-        got = self.read(look, [readers.FIELDS[k] for k in ("contract", "points", "contract_floor")] + [self.TICK_BOX])
-        return got and dict(zip(("number", "auto", "points", "floor"), got))
+            if n is None or a is None or not page.ok(im, L):
+                return None
+            return n, a, readers.field(im, L, "points"), readers.field(im, L, "contract_floor"), readers.contract_full(im, L)
+
+        def out(got, glance=False):
+            bar = None if glance else self.read(readers.progress, [readers.FIELDS["progress"]], 2, False)
+            return {**dict(zip(("number", "auto", "points", "floor"), got)), "need": bar and bar[1], "glance": glance}
+        boxes = [readers.FIELDS[k] for k in ("contract", "points", "contract_floor", "progress")] + [
+            self.TICK_BOX, readers.S(1190, 236) + readers.S(1210, 254)]
+        px = [self.L.box(b) for b in boxes] + [page.box]
+        if was is not None:
+            got = ec.look(self.top, lambda im: look(im, self.L), px)
+            if got and got[0] == was and got[4] is False:
+                return out(got, True)
+        if self.go_to("contracts") != "contracts":
+            return None
+        t0 = since = time.perf_counter()
+        last = None
+        while (now := time.perf_counter()) - t0 < 2.0:
+            if self.stop():
+                raise Stop
+            got = ec.look(self.top, lambda im: look(im, self.L), px)
+            if got is None or got != last:
+                last, since = got, now
+            elif now - since >= (self.SETTLE if got[4] is False else 1.2 if got[1] else 0.4):     # full, but nothing happens
+                return out(got)
+        steps.picture(self.top, "unreadable")
+        return None
+
+    def follow(self, number, floor):
+        """Contracts' red up-arrow: to the floor contract `number` needs. Only pressed while the menu shows that very
+        contract and floor; the sign with the floor's name over the mine confirms it. No sign (it was there already, or
+        the game ignored the tap): the floor list tells, and travels if need be. -> True once the mine is there."""
+        spot, fp = menus.BUTTONS["contract_up"]
+        page = menus.SCREENS["contracts"]
+        boxes = [readers.BANNER, readers.FIELDS["contract"], readers.FIELDS["contract_floor"]] + [
+            (*(p.xy.min(0) - 3), *(p.xy.max(0) + 3)) for p in (fp, page)]
+        return (self.press("contract up-arrow", spot, boxes,
+                           lambda im, L: (fp.ok(im, L) and page.ok(im, L) and readers.field(im, L, "contract") == number
+                                          and readers.field(im, L, "contract_floor") == floor),
+                           lambda im, L: readers.floor_banner(im, L) == floor, most=1)
+                or self.floor(floor) == floor)
 
     def star_floor(self, name):
         """The floor a star is on right now, 0 if it's on none of them, None if the list can't be read."""

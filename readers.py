@@ -152,6 +152,28 @@ def progress(img, L):
     return tuple(v) if len(v) == 2 and None not in v else None
 
 
+def contract_full(img, L):
+    """Is Contracts' progress bar full? Judged by the colour of its right end, clear of the numbers. None = no bar there."""
+    x0, y0, x1, y1 = L.box(_box(1201, 241, 1204, 250))
+    p = img[y0:y1, x0:x1]
+    if p.size == 0:
+        return None
+    c = np.median(p.reshape(-1, 3), 0)
+    return True if np.abs(c - (49, 138, 33)).max() <= 30 else False if np.abs(c - (66, 52, 49)).max() <= 25 else None
+
+
+BANNER = (462, 329, 552, 348)
+
+
+def floor_banner(img, L):
+    """The floor number in the sign ("Stone, Floor 5") that shows for ~1.4 s when the mine has moved to another floor,
+    or None. The letters of "Floor" aren't in the atlas, but always look like the same digits: that's the check."""
+    got = [character(c) for c in cells(img, L, BANNER)]
+    if not 6 <= len(got) <= 7 or "".join(c for c, _ in got[1:5]) != "1bbt" or min(s for _, s in got[5:]) < CLEAR:
+        return None
+    return number("".join(c for c, _ in got[5:]))
+
+
 def resource(img, L, tab, name, kind="ore"):
     """One line of the open Resources tab ('w1', 'w2', 'star', 'bag') -> number or None."""
     if tab == "star":

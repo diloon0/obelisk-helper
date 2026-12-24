@@ -12,7 +12,7 @@ COUNTS = {"contracts": [("done", "more contracts completed"), ("number", "contra
           "level": [("total", "reached")]}
 COUNTS_ELSE = [("total", "in total"), ("more", "more than now")]
 HELP = {"star": "Finds the star's floor by itself and follows it when the stars move.",
-        "contracts": "Goes to each contract's floor by itself. Ticks Auto Complete to begin with, and unticks it when "
+        "contracts": "Goes to each contract's floor by itself, and looks at Contracts after every rainbow bombing. Ticks Auto Complete to begin with, and unticks it when "
                      "the goal is reached. It never presses Complete."}
 
 

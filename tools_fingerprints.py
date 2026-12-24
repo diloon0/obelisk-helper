@@ -121,6 +121,7 @@ def main():
                     ("sell", 1017, 554), ("contracts", 1107, 554)):
         but(n, P["home"], x, y, rivals=any_other)
     but("menu_x", P["contracts"], 1157, 843, 17, rivals=[i for i, _ in P["home"]])
+    but("contract_up", P["contracts"], 945.5, 243.5, 9, 10, rivals=[i for m in P if m != "contracts" for i, _ in P[m]])
     but("floors_x", P["floors"], 449, 754, 19, rivals=[i for i, _ in P["home"]])
     but("resources_x", P["resources"], 449, 788, 17, rivals=[i for i, _ in P["home"]])
     but("floors", P["home"], 723, 406, 13, rivals=[i for i, _ in P["floors"]])

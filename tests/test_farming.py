@@ -4,7 +4,7 @@ import os, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.argv = [sys.argv[0], "--no-lock"]
 sys.path.insert(0, HERE)
-import farming, readers      # noqa: E402
+import contracts, farming, readers, tracker      # noqa: E402
 
 TMP = tempfile.mkdtemp()
 
@@ -35,13 +35,18 @@ class Pretend:
                 self.v[k] += r * s
         if self.fl == self.c["floor"]:
             self.c["have"] += 100.0 * s
+        if self.menu == "contracts":
+            self.complete()
+
+    def complete(self):
+        """Auto Complete only takes the bars while the Contracts menu is open (Dec 24)."""
         while self.ticked and self.c["have"] >= self.c["need"]:
             self.c.update(number=self.c["number"] + 1, points=self.c["points"] + 13, have=0.0,
                           floor=31 if self.c["floor"] == 30 else 30)
 
     def use(self, what):
         self.uses += 1
-        self.menu = True
+        self.menu = what
         if self.takeover and self.uses >= self.takeover:
             raise TookOver
         return what not in self.broken
@@ -58,11 +63,23 @@ class Pretend:
         assert tab == want, (tab, name)
         return None if not self.use("resources") or name in self.blind else float(int(self.v[name]))
 
-    def contract(self):
+    def contract(self, was=None):
+        glance = self.menu == "contracts" and was == self.c["number"] and self.c["have"] < self.c["need"]
         if not self.use("contracts") or "contracts" in self.blind:
             return None
-        return {k: None if "contract " + k in self.blind else v for k, v in
+        self.complete()
+        self.opened = getattr(self, "opened", 0) + (not glance)
+        return {"glance": glance, "need": self.c["need"]} | {k: None if "contract " + k in self.blind else v for k, v in
                 (("number", self.c["number"]), ("auto", self.ticked), ("points", self.c["points"]), ("floor", self.c["floor"]))}
+
+    def follow(self, number, floor):
+        assert self.menu == "contracts" and (number, floor) == (self.c["number"], self.c["floor"]), "not what the menu shows"
+        if not self.use("arrow"):
+            return False
+        self.arrows = getattr(self, "arrows", 0) + 1
+        self.travels += self.fl != floor
+        self.fl = floor
+        return True
 
     def set_auto_complete(self, want):
         if not self.use("tick"):
@@ -126,7 +143,7 @@ def run(f, g, secs, until=lambda: False, tick=5.0):
     end = g.t + secs
     while g.t < end and not until():
         f.step(g.t, g)
-        assert not g.menu, "left a menu open"
+        assert g.menu == ("contracts" if f.stay else False), "left a menu open"
         if g.auto:
             assert g.cherry
         if f.on and f.ready:
@@ -436,6 +453,53 @@ def contract_number():
     run(f, g, 60); assert g.drones == "g_rainbow" and g.auto is None
     run(f, g, 9000, lambda: f.finished); run(f, g, 60); assert 640 <= g.c["number"] <= 641 and not g.ticked
     f = farm([T("contracts", 640, count="number")]); n = g.ticks; run(f, g, 60); assert f.finished and g.ticks == n
+
+
+@test
+def contracts_are_looked_at_after_every_rainbow_bombing():
+    g = Pretend(); g.c["need"] = 1000.0
+    f = farm([T("contracts", 700, count="number", bombing="rainbow")])
+    f.tally.path = os.path.join(TMP, "bombs.csv")
+    f.bombed(g.t); run(f, g, 3, lambda: f.ready, .2)                  # not set up yet: nothing to look at
+    g.pass_time = lambda s: setattr(g, "t", g.t + s)                  # only bombs bring bars, 3 s after they went off
+    run(f, g, 2, tick=.2); assert g.fl == 30 and not f.stay
+
+    def bomb(bars):
+        f.bombed(g.t); n = g.opened; t = g.t
+        run(f, g, 3, tick=.2); assert f.stay and g.opened == n + 1, "opened once, then only watched"
+        g.c["have"] += bars
+        run(f, g, 30, lambda: not f.stay, .2); return g.t - t
+    n = f.tally.number; a = getattr(g, "arrows", 0)
+    assert 7.5 < bomb(400) < 9 and g.c["number"] == n and getattr(g, "arrows", 0) == a      # same number: no arrow
+    assert 7.5 < bomb(400) < 9 and g.fl == 30
+    assert bomb(400) < 4 and g.c["number"] == n + 1 and g.arrows == a + 1 and g.fl == 31 == g.c["floor"]
+    assert bomb(1000) < 4 and g.arrows == a + 2 and g.fl == 30
+    f.bombed(g.t); f.bombed(g.t, True); g.c["have"] += 1000; run(f, g, 2, tick=.2)
+    g.uses = 0; f.bombed(g.t); f.back_off(); assert not f.stay                    # you go into the game
+    run(f, g, 2, tick=.2); g.c["have"] += 1000; f.bombed(g.t); run(f, g, 2, tick=.2)
+    rows = [(int(r["contract"]) - n, r["rainbow_floors"], r["follow_up_bombs"], r["counted_from_start"])
+            for r in tracker.load(f.tally.path)]
+    assert rows == [(0, "3", "0", "no"), (1, "1", "0", "yes"), (2, "1", "1", "yes"), (3, "2", "0", "no")], rows
+    g.broken.add("arrow"); g.c["have"] += 1000; f.bombed(g.t); run(f, g, 5, lambda: f.ready and g.fl == g.c["floor"], .2)
+    assert g.fl == g.c["floor"] and f.ready                           # the arrow failed: the floor list did it
+    f.skip(); assert f.tally.number is None and not f.stay
+
+
+@test
+def contract_summary():
+    said = []
+    y = contracts.Tally(said.append, os.path.join(TMP, "tally.csv"))
+    y.bombed(); assert y.seen(600, 1000.0, 5, 93.49e6) == 0 and y.floors == 0     # the first look only says where it is
+    t, n = 1000.0, 600
+    for need in [1] * 12 + [2, 1, 2, 2, 2, 3, 2, 2]:
+        for _ in range(need):
+            y.bombed(); t += 9; assert y.seen(n, t) == 0
+        n += 1; assert y.seen(n, t + 1, 9) == 1
+    y.bombed(); assert y.seen(n + 4, t) == 4 and "3 more had their bars" in said[-1]
+    y.bombed(); assert y.seen(n + 500, t) == 0 and y.seen(5, t) == 0 and y.floors == 0    # a number read wrongly, or a reset
+    rows = tracker.load(y.path); assert len(rows) == 24 and rows[1]["seconds"] == "9", rows[1]
+    out = contracts.summary(rows); assert "Usually 2 or more rainbow floors from about contract 610." in out, out
+    assert "No contract" in contracts.summary([]) and "Usually" not in contracts.summary(rows[:10])
 
 
 @test

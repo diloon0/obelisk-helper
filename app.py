@@ -390,16 +390,23 @@ class Engine(threading.Thread):
                 self.bomb_last = time.time()
                 self.floor_bombed = True             # once it clears: maybe move up/down a floor
                 self.bd_spotted = now - waited           # for the bomb-timing diagnostics
+                self.bombs_off = False
                 self.fire_bombs(top, seq)
-                if (not getattr(self, "bomb_followups", 0) and self.s.get("farm_contracts", False)  # not follow-ups
-                        and not self.star_farming() and not self.farm.on):    # these overrule it
-                    self.farm_contracts(top)
+                if self.bombs_off:
+                    again = getattr(self, "bomb_followups", 0) > 0
+                    self.farm.bombed(time.time(), again)
+                    if self.s.get("farm_contracts", False) and not self.star_farming() and not self.farm.on:   # these overrule it
+                        self.farm.tally.bombed(again)
+                        self.fc_until = time.time() + farming.CONTRACT_WATCH
                 return
         self.tick_stage = "chores"
         if self.do_chores(now, top, img, L):
             return
         self.tick_stage = "farming list"
         if self.farm_list(now, top, L, img):
+            return
+        self.tick_stage = "farm contracts"
+        if self.farm_contracts(now, top, L):
             return
         self.tick_stage = "floor step"
         if self.step_pending and now >= self.step_pending and not self.touching:
@@ -416,7 +423,8 @@ class Engine(threading.Thread):
             self.off_mine_since = None                   # paused: a menu left open is yours
         elif self.s.get("idle_return_on", True) and now - getattr(self, "home_look_t", 0) > 2:
             self.home_look_t = now
-            if self.at_mine(img, L) or (self.gifts_wanted() and menus.SCREENS["event"].ok(img, L)):
+            if (self.at_mine(img, L) or (self.gifts_wanted() and menus.SCREENS["event"].ok(img, L))
+                    or self.farm.stay or self.fc_open):      # Contracts, open for the bars still coming in
                 self.off_mine_since, self.said_cant_return = None, False
             else:
                 self.off_mine_since = self.off_mine_since or now
@@ -568,9 +576,10 @@ class Engine(threading.Thread):
         return True
 
     def leave_event(self, top, L):
-        """Before a chore that opens menus: back to the plain mining screen if the event is open."""
-        page = menus.SCREENS["event"].at(L)
-        if ec.look(top, lambda im: page.ok(im, L), [page.box]):
+        """Before a chore that opens menus: back to the plain mining screen if the event is open, or Contracts (it stays
+        open a few seconds after a rainbow bombing)."""
+        pages = [menus.SCREENS[k].at(L) for k in ("event", "contracts")]
+        if ec.look(top, lambda im: any(p.ok(im, L) for p in pages), [p.box for p in pages]):
             try:
                 navigate.Nav(self.ptr, top, L, self.clicks.touching, "gifts").home()
             except navigate.Stop:
@@ -676,6 +685,9 @@ class Engine(threading.Thread):
             self.log("Farming: you're using the game - stopped what I was doing.")
             self.farm.back_off()
             return True
+
+    bombs_off = False                              # did the last fire_bombs() fire anything?
+    fc_until, fc_open, fc_number = 0.0, False, None      # "Farm Contracts": look until then; is the menu open; the contract it's on
 
     STAR_CHECK = 10.0     # s between looks at the telescope badge
 
@@ -1370,6 +1382,7 @@ class Engine(threading.Thread):
                     runs[-1][1] += 1
                 else:
                     runs.append([n, 1])
+            self.bombs_off = True
             self.log("Floor bomber fired: " + ", then ".join(n + (f" x{c}" if c > 1 else "") for n, c in runs) + ".")
         self.bomb_diag(t0)
         self.preselect(top)
@@ -1472,6 +1485,7 @@ class Engine(threading.Thread):
                 runs[-1][1] += 1
             else:
                 runs.append([n, 1])
+        self.bombs_off = True
         self.log("Floor bomber fired: " + ", then ".join(n + (f" x{k}" if k > 1 else "") for n, k in runs)
                  + (" (rapid)." if not missed else f" (rapid; {', '.join(bombs.BOMBS[k][0] for k in missed)} "
                     "didn't seem to go off - trying the careful way)."))
@@ -1501,44 +1515,40 @@ class Engine(threading.Thread):
         if p:
             self.ptr.tap(*p, hold=0.05)
 
-    def farm_contracts(self, top):
-        """After bombing a floor: tap the Contracts menu shortcut, its up-arrow button once, then
-        the X to close the menu again. Each tap is on a button recognised by picture."""
-        if self.took_over():
-            return
-        img, L = self._frame(top)
-        if img is None:
-            return
-        up = chores.contract_up(img, L)              # the Contracts menu may already be open
-        if not up:
-            btn = chores.contracts_button(img, L)
-            if not btn:
-                self.log("Farm Contracts: the Contracts button isn't in the menu shortcut bar - skipped.")
-                if time.time() >= getattr(self, "contracts_warned", 0):
-                    self.contracts_warned = time.time() + 3600
-                    self.emit("needs_you", "Farm Contracts: the Contracts button isn't in the three menu shortcut "
-                                           "slots at the bottom of the game - please put it there.")
-                return
-            self.ptr.tap(*btn)
-            for _ in range(8):                         # the menu slides in: look for ~4 s
-                time.sleep(0.5)
-                if self.took_over():
-                    return
-                img, L = self._frame(top)
-                up = chores.contract_up(img, L) if img is not None else None
-                if up:
-                    break
-        if up:
-            self.ptr.tap(*up)
-            time.sleep(0.6)
-            self.log("Farm Contracts: tapped the contract's up-arrow.")
-        else:
-            self.log("Farm Contracts: opened Contracts, but its up-arrow button didn't show - going back.")
-        if self.took_over():
-            return
-        if not self.back_to_mine(top, L) and not self.clicks.touching():
-            self.log("Farm Contracts: couldn't close the Contracts menu.")
-            self.emit("needs_you", self.STUCK)
+    def farm_contracts(self, now, top, L):
+        """"Farm Contracts after bombing", while the farming list is off: look at Contracts for a few seconds after each
+        rainbow bombing, and press its red up-arrow only when the contract number has gone up (or on the first look:
+        the mine may be anywhere). -> True if it used the game."""
+        if now >= self.fc_until and not self.fc_open:
+            return False
+        if self.touching or not self.running or self.star_farming() or self.farm.on:
+            self.fc_until, self.fc_open, self.fc_number = 0.0, False, None
+            self.farm.tally.doubt()
+            return False
+        if now - getattr(self, "star_live_t", 0) < 0.6:
+            return False
+        self.ptr.release()
+        nav = navigate.Nav(self.ptr, top, L, self.clicks.touching, "farm contracts")
+        try:
+            c = nav.contract(self.fc_number) if now < self.fc_until else None
+            if c and c["number"] == self.fc_number:
+                self.fc_open = True                      # bars are still coming in: look again next tick
+                return not c["glance"]
+            if c:
+                self.farm.tally.seen(c["number"], now, c["floor"], c["need"])
+                if c["floor"] and nav.follow(c["number"], c["floor"]):
+                    self.fc_number = c["number"]
+                    self.log(f"Farm Contracts: contract {c['number']}, went to floor {c['floor']}.")
+                else:
+                    self.log(f"Farm Contracts: couldn't get to the floor of contract {c['number']} - trying again after the next bombing.")
+            elif now < self.fc_until:
+                self.log("Farm Contracts: couldn't read the Contracts menu - trying again after the next bombing.")
+            self.fc_until, self.fc_open = 0.0, False
+            nav.home()
+        except navigate.Stop:
+            self.fc_until, self.fc_open, self.fc_number = 0.0, False, None
+            self.farm.tally.doubt()
+        return True
 
     def open_bomb_menu(self, top, who, why):
         """Open the mine's bomb menu (tapping the bomb-pot button only while it shows as closed).
@@ -2358,8 +2368,8 @@ class App:
         cb.bind("<<ComboboxSelected>>", lambda e: self.bomber_changed())
         ttk.Label(sf, text="(taps the mine's up/down arrow once)", style="Muted.TLabel").pack(side="left", padx=6)
         self.v_contracts = tk.BooleanVar(value=self.s.get("farm_contracts", False))
-        ttk.Checkbutton(rbf, text="Farm Contracts after bombing: tap the Contracts shortcut, its up-arrow once, "
-                                  "then the X to close it", variable=self.v_contracts,
+        ttk.Checkbutton(rbf, text="Farm Contracts after bombing: look at Contracts, and press its up-arrow when a new "
+                                  "contract has begun", variable=self.v_contracts,
                         command=self.bomber_changed).grid(row=5, column=0, columnspan=4, sticky="w", pady=(6, 0))
         tk.Label(rbf, text="Needs the floor ping on. Opens the bomb menu if it's closed, selects each bomb "
                            "(checked by its yellow frame) and presses Fire once (single fire, the rabbit). "
