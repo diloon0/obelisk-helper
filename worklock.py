@@ -16,6 +16,9 @@ Every 2 minutes it checks two things:
 If either fails, the lock has been got around, and the Store's freebies are paused until the end of the
 next work block (16:00 on the next weekday). The pause is kept in data/worklock.json, so restarting the
 helper doesn't lift it, and fixing the lock doesn't either - that's the point.
+
+Days off (holidays, vacation; days_off.py) are in days_off.txt, which only the lock itself writes. They
+count like a weekend here too.
 """
 import datetime, json, os, subprocess, threading, time
 
@@ -28,18 +31,34 @@ PARSEC_STRIKES = 3               # checks in a row with Parsec running in work h
 PARSEC_EXES = ("parsecd.exe", "pservice.exe")
 
 
+DAYS_OFF = os.path.join(LOCK_DIR, "days_off.txt")
+
+
+def days_off():
+    """The accepted days off, as a set of "2026-12-31" texts (empty if there's no list)."""
+    try:
+        with open(DAYS_OFF, encoding="ascii", errors="ignore") as f:
+            return {line.strip() for line in f if line.strip()}
+    except OSError:
+        return set()
+
+
+def workday(day):
+    return day.weekday() < 5 and day.isoformat() not in days_off()
+
+
 def in_hours(t):
     d = datetime.datetime.fromtimestamp(t)
-    return d.weekday() < 5 and START_H <= d.hour < END_H
+    return workday(d.date()) and START_H <= d.hour < END_H
 
 
 def penalty_end(t):
-    """16:00 on the first weekday whose 16:00 is still ahead of t."""
+    """16:00 on the first workday whose 16:00 is still ahead of t."""
     d = datetime.datetime.fromtimestamp(t)
     day = d.date()
     while True:
         end = datetime.datetime.combine(day, datetime.time(END_H))
-        if day.weekday() < 5 and end > d:
+        if workday(day) and end > d:
             return end.timestamp()
         day += datetime.timedelta(days=1)
 
@@ -71,7 +90,7 @@ def reopen_parsec(now, log=None):
     isn't running, start the app, so the laptop can connect again. Never during work hours, never
     later in the evening (if you close Parsec on purpose, it stays closed). -> True if started."""
     d = datetime.datetime.fromtimestamp(now)
-    if in_hours(now) or d.weekday() >= 5 or not (d.hour == END_H and d.minute < REOPEN_MIN):
+    if in_hours(now) or not workday(d.date()) or not (d.hour == END_H and d.minute < REOPEN_MIN):
         return False
     if not os.path.exists(PARSEC_APP) or '"parsecd.exe"' in tasks() or not service_running():
         return False
