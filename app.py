@@ -518,7 +518,9 @@ class Engine(threading.Thread):
             return False
         self.event_gone, self.said_event_gone = None, False
         self.ptr.release()
-        if not nav.tap("event", "event", "open event"):
+        if nav.tap("event", "event", "open event"):
+            self.event_next = time.time() + 1.0          # the next tick's picture may still be from before it opened
+        else:
             self.event_next = now + self.GIFT_AGAIN
             self.log("Couldn't open the event to look for gift boxes - trying again in 5 min.")
         return True

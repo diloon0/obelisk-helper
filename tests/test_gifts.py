@@ -93,6 +93,10 @@ def ticks(e, n, dt=0.2):
 
 
 e = engine("home"); assert ticks(e, 20) == ["event"] and state["view"] == "fight"
+e = engine("home"); now = time.time()              # the picture right after it opened is still the old one
+for k in range(3):
+    e.gift_watch(now + k * 0.2, 1, VIEWS["home"], L)
+assert [b for _, b in tap_log] == ["event"]
 e = engine("home", "other"); assert ticks(e, 20) == ["event", "event_fight"] and state["view"] == "fight"
 e = engine("home", "enemy"); assert ticks(e, 20) == ["event", "event_panel"]
 e = engine("home", "flakes"); assert ticks(e, 20) == ["event", "event_panel_flakes"]
