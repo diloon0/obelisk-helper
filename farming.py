@@ -127,6 +127,7 @@ class Farm:
 
     def __init__(self, log=print, notify=lambda text: None, path=None):
         self.log, self.notify, self.path = log, notify, path or FILE
+        self.on_done = lambda title, then: None      # a task was completed (for the phone)
         self.orders = queue.SimpleQueue()    # what you clicked in the window, done by the helper's own thread
         self.on, self.repeat, self.tasks, self.marks = False, False, [], []
         self.at, self.finished = 0, False
@@ -146,6 +147,7 @@ class Farm:
         self.ready, self.next, self.fails, self.why, self.value = False, 0.0, 0, "", None
         self.moved_t = self.rate_from = self.setup_t = self.seen = None
         self.counts, self.rate, self.told_eta = [], None, False      # (when, value) of the last checks, for the time left
+        self.blocked = None                          # (why, waits for a menu to go): the list can't go on
         self.where = self.contract = None            # contract: (number, floor) of the one being farmed
         self.armed = False                           # rainbow bombing may go: autobomb off, drones pause on G.Rainbow
         self.again_in = CONTRACT_AGAIN
@@ -299,7 +301,7 @@ class Farm:
         if self.fails < TRIES:
             return True
         if lost:
-            self.next = now + RETRY_LOST
+            self.next, self.blocked = now + RETRY_LOST, (why, True)
             if not self.nagged:
                 self.nagged = True
                 self.notify(f"Farming is waiting: {why}. It carries on by itself once that's closed.")
@@ -307,6 +309,7 @@ class Farm:
         self.fails = 0
         if not self.on or self.finished or not self.task() or (self.owe_untick and not self.contracting()):
             self.next = now + 900                                    # nothing to skip: ask for help once, keep trying
+            self.blocked = (why, False) if self.on else None
             if not self.nagged:
                 self.nagged = True
                 self.notify(f"Farming: {why}. Please take a look.")
@@ -384,7 +387,7 @@ class Farm:
         if go and go != self.where:
             self.log(f"Farming: \"{title(t)}\" on floor {go}.")
         self.where = go or self.where
-        self.ready, self.setup_t, self.fails, self.next, self.nagged = True, now, 0, now, False
+        self.ready, self.setup_t, self.fails, self.next, self.nagged, self.blocked = True, now, 0, now, False, None
         self.save()
         return True
 
@@ -436,7 +439,7 @@ class Farm:
                 return False
         if value is None:
             return self.again(now, "couldn't read how much there is")
-        self.fails, self.nagged = 0, False
+        self.fails, self.nagged, self.blocked = 0, False, None
         if self.begin(t, value, now):
             return True
         self.worked = True
@@ -525,6 +528,8 @@ class Farm:
     def reached(self, t, value):
         self.log(f"Farming: done - \"{title(t)}\" (now {short(value)}).")
         self.leave("done")
+        self.on_done(title(t), "That was the last one: the list is finished. The last task keeps going." if self.finished
+                     else f"Next: {title(self.task())}")
 
     def leave(self, mark):
         """On to the next task (or the end of the list)."""
@@ -542,6 +547,20 @@ class Farm:
             why = " (every goal was already reached, so repeating it would do nothing)" if self.repeat else ""
             self.notify(f"Farming list finished{why}. Keeping the last task going.")
         self.save()
+
+    def summary(self):
+        """The list as plain data, for the phone. Only on the helper's own thread."""
+        out = []
+        for i, (t, m) in enumerate(zip(self.tasks, self.marks)):
+            d = {"title": title(t), "mark": m, "now": self.on and i == self.at}
+            if d["now"] and self.value is not None and not self.finished:
+                d["value"], d["left"] = short(self.value), short(max(0, self.left(t, self.value)))
+                if self.start is not None:                           # how far it is since the task began
+                    todo = t["goal"] if t.get("count") in ("more", "done") else t["goal"] - self.start
+                    d["part"] = round(min(1.0, max(0.0, (self.value - self.start) / todo)), 4) if todo > 0 else 1.0
+            out.append(d)
+        return {"on": self.on, "repeat": self.repeat, "finished": self.finished, "status": self.status(),
+                "eta": self.estimate(), "tasks": out}
 
     def status(self):
         """One line for the window."""

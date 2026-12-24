@@ -36,7 +36,7 @@ import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
 import menus                      # noqa: E402
-import farming, farmtab, gifts, inbox, navigate, readers      # noqa: E402
+import farming, farmtab, gifts, inbox, navigate, phone, readers      # noqa: E402
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
 
@@ -175,6 +175,8 @@ class Engine(threading.Thread):
         self.barrage_force = False                # "Fire now" on the Controls tab
         self.farm = farming.Farm(self.log, lambda text: self.emit("needs_you", text))     # the Farming tab's list
         self.inbox = inbox.Inbox(self.farm, self.log, lambda text: self.emit("needs_you", text))      # and what Augury sends for it
+        self.phone = phone.Phone(os.path.join(HERE, "data"), self.log, GEMS_CSV, write=not TESTING)      # the app on the iPhone
+        self.farm.on_done = self.phone.done
         # F9: save the last 30 s of frames + what each tick did (hits/replay_*), even if the worker is stuck
         self.replay = replay.Replay(HITS, LOGFILE, self._replay_saved)
         if "--no-lock" not in sys.argv:
@@ -228,8 +230,16 @@ class Engine(threading.Thread):
                 self.ptr.release()
                 self.log(f"Error: {e!r}")
                 self.tick_stage = "error"
+                self.phone.error(now)
                 time.sleep(1)
+            stage = self.tick_stage
             self.note_tick(now)
+            try:
+                self.phone.publish(time.time(), self, stage)
+            except Exception as e:                       # never at the cost of the rest of the helper
+                if not getattr(self, "said_phone", False):
+                    self.said_phone = True
+                    self.log(f"Phone: couldn't pass on the status: {e!r}")
         self.ptr.release()
 
     STAR_GAP = 1.5        # s without a look for stars (while they're switched on) worth a diagnostic line
@@ -2179,6 +2189,8 @@ class App:
         self.engine = Engine(self.s)
         self._build()
         self.engine.start()
+        if not TESTING:
+            self.engine.phone.start()
         self.root.after(150, self.poll)
         self.log("Obelisk Helper started. Press Start (or F8) to begin.")
         # Run from the start (it still backs off for a few seconds whenever you click the game).
@@ -2568,6 +2580,8 @@ class App:
         self.gems_last = g
         ch = "" if old is None or old == g else f" ({g - old:+,})"
         self.log(f"Gems: {g:,}{ch}")
+        if not wrong_save:
+            self.engine.phone.gems(g, t)
         if "--no-lock" not in sys.argv and not wrong_save:
             tracker._append(GEMS_CSV, ["time", "gems"], {"time": tracker._ts(t), "gems": g})
 
@@ -2604,6 +2618,7 @@ class App:
         self.refresh_notice()
 
     def refresh_notice(self):
+        self.engine.phone.warnings = list(self.warnings.values())
         if self.warnings:
             txt = "\n".join("⚠ " + t for t in self.warnings.values())
             self.notice.configure(bg=WARN_BG)
@@ -2807,6 +2822,7 @@ class App:
         """Everything goes to obelisk_helper.log; the window's small log only shows the lines that
         logview picks (gem changes, chimes, problems)."""
         line = f"[{datetime.datetime.now():%H:%M:%S}] {msg}\n"
+        self.engine.phone.line(msg)
         if show and self.log_picker.shows(msg, tag, time.time()):
             self.logbox.configure(state="normal")
             self.logbox.insert("end", line, tag or ())
@@ -2826,6 +2842,7 @@ class App:
         self.engine.stop_flag = True
         self.engine.ptr.release()
         self.engine.gift_row(time.time(), 0)
+        self.engine.phone.stop()
         self.s["geometry"] = self.root.geometry()
         save_settings(self.s)
         self.root.after(200, self.root.destroy)

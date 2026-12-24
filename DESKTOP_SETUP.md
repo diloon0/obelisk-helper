@@ -113,6 +113,27 @@ the laptop.
 4. **Remote shopping test:** from the laptop, open Parsec, connect, buy something small. While you
    click, the helper says it's backing off.
 
+## The phone app
+A private page that shows how the helper is getting on, on an iPhone. `phone.py` serves it on this PC only
+(127.0.0.1:47821); Tailscale brings it to the phone. It's never on the public internet: use `tailscale serve`,
+never `tailscale funnel`. Version 1 only shows things and sends notifications; it can't change anything.
+
+Once, on the desktop (it stays on after a restart; `tailscale serve reset` takes it away again):
+
+    & "C:\Program Files\Tailscale\tailscale.exe" serve --bg 47821
+
+On the iPhone:
+1. Install **Tailscale** from the App Store and sign in with the same account as on the desktop.
+2. Open `https://<this PC's Tailscale name>` in **Safari** (`tailscale serve status` shows the address).
+3. Share button, **Add to Home Screen**. Open the app from there (Tailscale must be on).
+4. **Turn on notifications**, **Allow**, then **Send a test notification**.
+
+- **Notifications:** only when a task of the farming list is completed, and when something is stopping the helper
+  (`PROBLEMS` in `phone_push.py`). Don't add others: that's the user's rule. They arrive even with Tailscale off.
+- **Work-lock hours:** the app shows nothing and nothing is sent. Afterwards one notification tells what was completed.
+- **Saved** in `data/phone.json` (keys, the phone's address) and `data/phone_events.json`. Neither goes into git.
+- Tests: `python tests/test_phone.py`.
+
 ## For Claude on the desktop
 
 You're setting up this computer to run Idle Obelisk Miner (in Google Play Games) and this helper
