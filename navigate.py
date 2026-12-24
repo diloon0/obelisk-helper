@@ -382,8 +382,9 @@ class Nav:
         bombing the game's "Free bomb" line drifts up across the menu and dims it.
 
         Auto Complete only takes the bars at the moment the menu opens (Dec 24: a bar that filled up in the open menu
-        stayed full, with a "Complete" button, until the menu was opened again). For ~0.2 s it then still shows the
-        finished contract with a full bar. So a bar that's full in the open menu means: close it and open it again."""
+        stayed full, with a "Complete" button, until the menu was opened again; closed for only 0.1 s wasn't enough). For
+        ~0.2 s it then still shows the finished contract with a full bar. `full` in the answer means: the bars weren't
+        taken, so close the menu for a moment and look again."""
         page = menus.SCREENS["contracts"].at(self.L)
 
         def look(im, L):
@@ -400,12 +401,10 @@ class Nav:
         px = [self.L.box(b) for b in boxes] + [page.box]
         if was is not None:
             got = ec.look(self.top, lambda im: look(im, self.L), px)
-            if got and got[0] == was and got[4] is False:
+            if got and got[0] == was and (got[4] is False or got[4] and watching):
                 return out(got, True)
             if not got and watching:
                 return {"number": was, "auto": True, "points": None, "floor": None, "need": None, "glance": True, "full": False}
-            if got and got[0] == was and got[4] and got[1] and not self.home():
-                return None
         if self.go_to("contracts") != "contracts":
             return None
         t0 = since = time.perf_counter()
@@ -416,7 +415,7 @@ class Nav:
             got = ec.look(self.top, lambda im: look(im, self.L), px)
             if got is None or got != last:
                 last, since = got, now
-            elif now - since >= (self.SETTLE if got[4] is False else 1.2 if got[1] else 0.4):     # full, but nothing happens
+            elif now - since >= (self.SETTLE if got[4] is False else 0.6):     # full, but nothing happens
                 return out(got)
         steps.picture(self.top, "unreadable")
         return None

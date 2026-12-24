@@ -50,6 +50,8 @@ class Pretend:
         return what not in self.broken
 
     def home(self):
+        if self.menu == "contracts":
+            self.shut = self.t
         self.menu = False
         return True
 
@@ -62,13 +64,15 @@ class Pretend:
         return None if not self.use("resources") or name in self.blind else float(int(self.v[name]))
 
     def contract(self, was=None, watching=False):
-        glance = self.menu == "contracts" and was == self.c["number"] and self.c["have"] < self.c["need"]
+        opening = self.menu != "contracts"
+        glance = not opening and was == self.c["number"]
         assert not watching or self.menu == "contracts", "it isn't open"
         if watching and "dim" in self.blind:
             return {"number": was, "auto": True, "points": None, "floor": None, "need": None, "glance": True, "full": False}
         if not self.use("contracts") or self.blind & {"contracts", "dim"}:
             return None
-        self.complete()
+        if opening and self.t - getattr(self, "shut", 0) >= .4:       # closed for a moment only: nothing happens
+            self.complete()
         self.opened = getattr(self, "opened", 0) + (not glance)
         return {"glance": glance, "need": self.c["need"], "full": self.c["have"] >= self.c["need"]} | {k: None if "contract " + k in self.blind else v for k, v in
                 (("number", self.c["number"]), ("auto", self.ticked), ("points", self.c["points"]), ("floor", self.c["floor"]))}
@@ -470,7 +474,7 @@ def contracts_are_looked_at_after_every_rainbow_bombing():
         run(f, g, 3, tick=.2); assert f.stay and g.opened == n + 1, "opened once, then only watched"
         g.blind.add("dim"); run(f, g, 1, tick=.2); assert f.stay and not f.why; g.blind.clear()     # "Free bomb" drifts by
         g.c["have"] += bars
-        run(f, g, 30, lambda: not f.stay, .2); return g.t - t
+        run(f, g, 30, lambda: not f.stay and f.next > g.t + 5, .2); return g.t - t
     n = f.tally.number; a = getattr(g, "arrows", 0)
     assert 7.5 < bomb(400) < 9 and g.c["number"] == n and getattr(g, "arrows", 0) == a      # same number: no arrow
     assert 7.5 < bomb(400) < 9 and g.fl == 30

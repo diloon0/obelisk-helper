@@ -58,11 +58,8 @@ assert c["number"] == 593 and time.perf_counter() - t < 1.9, c                  
 
 c = nav((0, "dimmed")).contract(617, True)                                              # the "Free bomb" line drifts by
 assert c["glance"] and c["number"] == 617 and not c["floor"]
-n = nav((0, "full 617"))                                                                # it filled up while open: opened anew
-shut = []
-n.home = lambda: shut.append(1) or script.__setitem__(slice(None), [(0, "full 593"), (130, "595")]) or t0.__setitem__(0, time.perf_counter()) or True
-c = n.contract(617, True)
-assert shut == [1] and c["number"] == 595 and not c["glance"], c
+c = nav((0, "full 617")).contract(617, True)                                            # it filled up while open: said at once
+assert c["number"] == 617 and c["full"] and c["glance"], c
 
 after = [(0, "600"), (90, "600 there")]
 assert nav((0, "600")).follow(600, 5) and len(taps) == 1 and not listed and log == [("contract up-arrow", True)]

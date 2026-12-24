@@ -33,6 +33,7 @@ CHEAP = ("level", "gold")            # read from the mining screen, nothing to o
 
 FAST, SETUP_EVERY = 15.0, 900.0      # s between looks at level/gold; between checks that the setup still holds
 CONTRACT_EVERY = 30.0                # s between looks at the contract number, when no rainbow floor was bombed
+CONTRACT_AGAIN = 0.5                 # s that Contracts is closed when its bar filled up; twice as long each time it didn't help
 CONTRACT_WATCH = 8.0                 # s after a rainbow bombing that Contracts stays open, for the bars still coming in
 GAP_ELSE = (15.0, 60.0)              # the same for goals read in Resources (open for about 0.3 s each time)
 RETRY_LOST = 60.0                    # the same while the game shows something unknown: for as long as it takes
@@ -147,6 +148,7 @@ class Farm:
         self.counts, self.rate, self.told_eta = [], None, False      # (when, value) of the last checks, for the time left
         self.where = self.contract = None            # contract: (number, floor) of the one being farmed
         self.armed = False                           # rainbow bombing may go: autobomb off, drones pause on G.Rainbow
+        self.again_in = CONTRACT_AGAIN
         self.stayed, self.clear = False, 0.0         # was it open a moment ago; when could it last be read?
         self.watch, self.stay = 0.0, False           # after a bombing: until when Contracts stays open; is it open now?
         self.tally.forget()
@@ -446,8 +448,12 @@ class Farm:
             self.notify(f"Farming: \"{title(t)}\" hasn't moved for {limit / 3600:.0f} hours. Moving on.")
             self.leave("stuck")
             return True
-        if (c and now < self.watch and c["auto"] and not c.get("full") and self.contract
-                and c["number"] == self.contract[0]):
+        same = bool(c and c["auto"] and self.contract and c["number"] == self.contract[0])
+        if same and c.get("full"):                                   # enough bars, but they're only taken when the menu opens
+            self.next, self.again_in = now + self.again_in, min(2 * self.again_in, CONTRACT_EVERY)
+            return True
+        self.again_in = CONTRACT_AGAIN
+        if same and now < self.watch:
             self.stay, self.next = True, now                         # bars are still coming in: look again next tick
             return not c.get("glance")
         self.value = value

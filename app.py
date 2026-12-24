@@ -689,7 +689,7 @@ class Engine(threading.Thread):
 
     bombs_off = False                              # did the last fire_bombs() fire anything?
     fc_until, fc_open, fc_number = 0.0, False, None      # "Farm Contracts": look until then; is the menu open; the contract it's on
-    fc_clear = 0.0                                 # when that menu could last be read
+    fc_clear = fc_next = 0.0                       # when that menu could last be read; not to be opened again before then
 
     STAR_CHECK = 10.0     # s between looks at the telescope badge
 
@@ -1521,7 +1521,7 @@ class Engine(threading.Thread):
         """"Farm Contracts after bombing", while the farming list is off: look at Contracts for a few seconds after each
         rainbow bombing, and press its red up-arrow only when the contract number has gone up (or on the first look:
         the mine may be anywhere). -> True if it used the game."""
-        if now >= self.fc_until and not self.fc_open:
+        if (now >= self.fc_until and not self.fc_open) or now < self.fc_next:
             return False
         if self.touching or not self.running or self.star_farming() or self.farm.on:
             self.fc_until, self.fc_open, self.fc_number = 0.0, False, None
@@ -1538,9 +1538,11 @@ class Engine(threading.Thread):
             if c and c["number"] == self.fc_number and not c["full"]:
                 self.fc_open = True                      # bars are still coming in: look again next tick
                 return not c["glance"]
-            if c and c["number"] == self.fc_number:
-                pass                                     # full, but not ticked, or the game didn't take the bars
-            elif c:
+            if c and c["number"] == self.fc_number:      # full: the bars are only taken when the menu opens (if it's ticked)
+                self.fc_open, self.fc_next = False, now + 1.0
+                nav.home()
+                return True
+            if c:
                 self.farm.tally.seen(c["number"], now, c["floor"], c["need"])
                 if c["floor"] and nav.follow(c["number"], c["floor"]):
                     self.fc_number = c["number"]

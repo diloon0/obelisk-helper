@@ -126,7 +126,8 @@ def contracts_after_bomb(bars, t):
     for k in range(60):
         if k == 5:
             g.c["have"] += bars
-        e.farm_contracts(t + .2 * k, 1, None)
+        g.t = t + .2 * k
+        e.farm_contracts(g.t, 1, None)
     assert not g.menu and not e.fc_open
 
 
