@@ -9,6 +9,8 @@ shooting stars, loots lootbugs, claims the free pack and fires all the bombs now
 the mine on the left, the main menu on the right. It closes the menus it opened with the red X under them.
 The Christmas 2026 event's code (snowflakes, waves, runs, builds) was taken out. It's kept in git under
 the tag `christmas-event-2026`, and your event records are still in data/.
+One exception, from December 24 until the event ends (about December 31): with nothing else to do, it waits on
+the event's fight screen and taps the gift boxes there, nothing else (gifts.py; a tick box on the Controls tab).
 
 ## 0. Or let Claude on the desktop do most of it
 

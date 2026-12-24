@@ -36,7 +36,7 @@ import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
 import menus                      # noqa: E402
-import farming, farmtab, inbox, navigate, readers      # noqa: E402
+import farming, farmtab, gifts, inbox, navigate, readers      # noqa: E402
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
 
@@ -407,10 +407,13 @@ class Engine(threading.Thread):
             if waited <= 60 and not self.star_farming() and not self.farm.on:   # these overrule the floor step
                 self.step_floor(top)
                 return
+        self.tick_stage = "gift boxes"
+        if self.gift_watch(now, top, img, L):
+            return
         self.tick_stage = "back to the mine"
         if self.s.get("idle_return_on", True) and now - getattr(self, "home_look_t", 0) > 2:
             self.home_look_t = now
-            if self.at_mine(img, L):
+            if self.at_mine(img, L) or (self.gifts_wanted() and menus.SCREENS["event"].ok(img, L)):
                 self.off_mine_since, self.said_cant_return = None, False
             else:
                 self.off_mine_since = self.off_mine_since or now
@@ -447,6 +450,87 @@ class Engine(threading.Thread):
             self.set_status("Waiting: you're in the game (click anything else and I carry on)")
         else:
             self.set_status("Running" + (" (dry run)" if self.dry_run else ""))
+
+    # ---------------------------------------------------------- the event's gift boxes (Dylan, Dec 24)
+    GIFT_AGAIN, GIFT_GONE = 300.0, 1.5     # s until another try when something doesn't work; s without the box = collected
+
+    def gifts_wanted(self):
+        return self.s.get("gifts_on", True) and self.running and not self.dry_run and not TESTING
+
+    def gift_watch(self, now, top, img, L):
+        """With nothing else to do, the helper waits on the event's fight screen instead of the Main menu and taps the
+        gift boxes that turn up there (gifts.py). Everything else in the event is left alone: only its Event button,
+        its Fight tab, the arrow of an open drop-down (it hides items) and the box itself are ever tapped. Chores and
+        the farming list close it first; the mine beside it stays in view. -> True if it used the game."""
+        if not self.gifts_wanted() or self.touching:
+            self.gift_tapped = None
+            return False
+        here, B = menus.SCREENS["event"].ok(img, L), menus.BUTTONS
+        nav = navigate.Nav(self.ptr, top, L, self.clicks.touching, "gifts")
+        try:
+            if not here:
+                self.gift_tapped = None
+                return self.open_event(now, nav, img, L)
+            if now < getattr(self, "gift_next", 0):
+                return False
+            for name in ("event_fight", "event_panel", "event_panel_miner", "event_panel_flakes"):
+                spot, fp = B[name]                       # another tab, or a drop-down left open
+                if fp.ok(img, L):
+                    self.ptr.release()
+                    page = menus.SCREENS["event"]
+                    boxes = [(*(p.xy.min(0) - 3), *(p.xy.max(0) + 3)) for p in (fp, page)]
+                    if not nav.press(name, spot, boxes, lambda im, L_: fp.ok(im, L_) and page.ok(im, L_),
+                                     lambda im, L_: page.ok(im, L_) and not fp.ok(im, L_)):
+                        self.gift_next = now + self.GIFT_AGAIN
+                    return True
+            at = gifts.spot(img, L)
+            if at is None:
+                if getattr(self, "gift_tapped", None) and now - self.gift_tapped > self.GIFT_GONE:
+                    self.gift_tapped = None
+                    self.gifts_got = getattr(self, "gifts_got", 0) + 1
+                    self.log(f"Collected a gift box from the event ({self.gifts_got} since the helper started).")
+                return False
+            if now - getattr(self, "star_live_t", 0) < 0.6:
+                return False                             # a star first: the box stays
+            if not getattr(self, "gift_tapped", None):
+                self.save_shot(img, "gift")
+            self.ptr.release()
+            if nav.press("gift box", gifts.tap_at(at), [gifts.AREA], lambda im, L_: gifts.spot(im, L_) == at,
+                         lambda im, L_: gifts.spot(im, L_) is None):
+                self.gift_tapped = time.time()
+            else:
+                self.gift_next = now + self.GIFT_AGAIN
+                self.log("Tapped a gift box in the event, but it's still there - trying again in 5 min.")
+            return True
+        except navigate.Stop:
+            return True
+
+    def open_event(self, now, nav, img, L):
+        """From the plain mining screen (nothing else open) to the event. -> True if it used the game."""
+        if (now < getattr(self, "event_next", 0) or now - getattr(self, "star_live_t", 0) < 0.6
+                or not menus.SCREENS["home"].ok(img, L) or not menus.SCREENS["mine"].ok(img, L)):
+            return False
+        if not menus.BUTTONS["event"][1].ok(img, L):     # over, or something drifts across it
+            self.event_gone = getattr(self, "event_gone", None) or now
+            if now - self.event_gone > 60 and not getattr(self, "said_event_gone", False):
+                self.said_event_gone = True
+                self.log("The Event button isn't there (the event is over?), so I'm not looking for gift boxes.")
+            return False
+        self.event_gone, self.said_event_gone = None, False
+        self.ptr.release()
+        if not nav.tap("event", "event", "open event"):
+            self.event_next = now + self.GIFT_AGAIN
+            self.log("Couldn't open the event to look for gift boxes - trying again in 5 min.")
+        return True
+
+    def leave_event(self, top, L):
+        """Before a chore that opens menus: back to the plain mining screen if the event is open."""
+        page = menus.SCREENS["event"].at(L)
+        if ec.look(top, lambda im: page.ok(im, L), [page.box]):
+            try:
+                navigate.Nav(self.ptr, top, L, self.clicks.touching, "gifts").home()
+            except navigate.Stop:
+                pass
 
     def zone_check(self, now, img, L):
         """About once a second: has the mine arrived in the Deep-Sea zone? It counts as arriving after 3
@@ -1028,6 +1112,9 @@ class Engine(threading.Thread):
                 same = (job.L.x0, job.L.y0, job.L.s) == (L.x0, L.y0, L.s)
                 bug = chores.lootbug_still(img, L, job.found) if job.found and same else None     # seen twice
                 if bug:
+                    self.leave_event(top, L)
+                    if self.took_over():
+                        return True
                     self.loot_bug(top, bug)
                     return True
         bforce = self.barrage_force
@@ -1681,6 +1768,9 @@ class Engine(threading.Thread):
             self.next_freebie = time.time() + every
             return                                             # nothing banked: don't open the Store
         self.ptr.release()
+        self.leave_event(top, L)
+        if self.took_over():
+            return
         opened = False
         for attempt in range(3):                    # make sure the Store really opened before searching it
             if attempt and self.took_over():
@@ -2240,7 +2330,7 @@ class App:
         tk.Label(ch, text=f"The helper waits while the game is the window in front (only stars still get tapped), and carries on as soon as you click "
                           f"anything else (or nobody has touched the computer for {ec.LEFT_ALONE / 60:.0f} minutes).",
                  bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
-                 ).grid(row=7, column=0, columnspan=4, sticky="w", pady=(6, 0))
+                 ).grid(row=8, column=0, columnspan=4, sticky="w", pady=(6, 0))
         ttk.Checkbutton(ch, text="Close a menu left open, back to the plain mining screen (the red X under it)",
                         variable=self.v_ret, command=self.chores_changed).grid(row=1, column=0, columnspan=4,
                                                                                sticky="w", pady=(6, 0))
@@ -2277,8 +2367,11 @@ class App:
         ttk.Checkbutton(ch, text="Keep the game open (for a computer left running on its own): start the game "
                                  "through Google Play Games if it's been closed for 2 minutes, and un-minimise it", variable=self.v_keep,
                         command=self.chores_changed).grid(row=5, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.v_gifts = tk.BooleanVar(value=self.s.get("gifts_on", True))
+        ttk.Checkbutton(ch, text="Christmas event: wait on its fight screen when there's nothing else to do, and collect the gift boxes",
+                        variable=self.v_gifts, command=self.chores_changed).grid(row=6, column=0, columnspan=4, sticky="w", pady=(4, 0))
         self.chore_lbl = tk.Label(ch, text="", bg=CARD, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
-        self.chore_lbl.grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.chore_lbl.grid(row=7, column=0, columnspan=4, sticky="w", pady=(6, 0))
         self.wrap_to(ch, self.chore_lbl, 300, 30)
         self.chore_info()
 
@@ -2495,6 +2588,7 @@ class App:
         self.s["lootbug_on"] = self.v_bug.get()
         self.s["lootbug_buy"] = self.v_bugbuy.get()
         self.s["freebie_on"] = self.v_free.get()
+        self.s["gifts_on"] = self.v_gifts.get()
         self.s["keep_game_open"] = self.v_keep.get()
         was = self.s.get("barrage_on", False)
         self.s["barrage_on"] = self.v_barr.get()
