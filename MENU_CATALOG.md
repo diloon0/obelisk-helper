@@ -76,8 +76,9 @@ Two more tabs are blank. Large totals are rounded to four digits (194.5m).
 
 The three-line button at the top left of most menus wasn't opened, so its purpose isn't known.
 
-**Contracts:** when the bar is full and Auto Complete is ticked, the bars are taken and a new contract is picked - but only while this
-menu is open. For about 0.2 s after opening it still shows the old contract, its bar full. The numbered up-arrow moves the mine; a sign
+**Contracts:** when the bar is full and Auto Complete is ticked, the bars are taken and a new contract is picked - but only at the
+moment this menu opens: a bar that fills up while it's open waits, under a "Complete" button, until the menu is opened again. For about
+0.2 s after opening it still shows the old contract, its bar full. The numbered up-arrow moves the mine; a sign
 with the floor's name and number then shows over the mine for about 1.4 s. Unticked, a big red
 "Complete" button appears under the progress bar and does the same (described by Dylan, not pictured yet).
 The progress figure is simply the bars you own: 17.44m Singularity bars in both Contracts and Resources.

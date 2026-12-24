@@ -104,6 +104,8 @@ class Nav:
                     now = time.perf_counter()
                     steps.record(self.procedure, step or button, True, tries, 1e3 * (first - t0), 1e3 * (now - tap), looks, hit[0])
                     return hit[0]
+        if first is None:
+            steps.picture(self.top, "no_button")       # (Dec 24: the X of Contracts wasn't recognised for 9 s, once)
         steps.record(self.procedure, step or button, False, tries, 1e3 * ((first or time.perf_counter()) - t0), 0, looks,
                      "button not there" if first is None else "no result")
         return None
@@ -372,13 +374,16 @@ class Nav:
                                           lambda im, L: page.ok(im, L) and readers.auto_complete(im, L) is (not want),
                                           lambda im, L: readers.auto_complete(im, L) is want)
 
-    def contract(self, was=None):
-        """The open Contracts menu -> dict(number, auto, points, floor, need, glance), or None if the number or the Auto
+    def contract(self, was=None, watching=False):
+        """The open Contracts menu -> dict(number, auto, points, floor, need, glance, full), or None if the number or the Auto
         Complete box is unreadable. points, floor and need are None when only they are: not every look needs them.
         With `was`, one glance is enough while the menu is open and still on that contract, its bar not full.
+        `watching`: the menu is known to be open. Then a glance that can't be read counts as "still the same": after a
+        bombing the game's "Free bomb" line drifts up across the menu and dims it.
 
-        Auto Complete only takes the bars once the menu is open: for ~0.2 s it still shows the finished contract with
-        a full bar, then the next ones (Dec 24). So a full bar next to a ticked box is never the answer yet."""
+        Auto Complete only takes the bars at the moment the menu opens (Dec 24: a bar that filled up in the open menu
+        stayed full, with a "Complete" button, until the menu was opened again). For ~0.2 s it then still shows the
+        finished contract with a full bar. So a bar that's full in the open menu means: close it and open it again."""
         page = menus.SCREENS["contracts"].at(self.L)
 
         def look(im, L):
@@ -389,7 +394,7 @@ class Nav:
 
         def out(got, glance=False):
             bar = None if glance else self.read(readers.progress, [readers.FIELDS["progress"]], 2, False)
-            return {**dict(zip(("number", "auto", "points", "floor"), got)), "need": bar and bar[1], "glance": glance}
+            return {**dict(zip(("number", "auto", "points", "floor"), got)), "need": bar and bar[1], "glance": glance, "full": got[4]}
         boxes = [readers.FIELDS[k] for k in ("contract", "points", "contract_floor", "progress")] + [
             self.TICK_BOX, readers.S(1190, 236) + readers.S(1210, 254)]
         px = [self.L.box(b) for b in boxes] + [page.box]
@@ -397,6 +402,10 @@ class Nav:
             got = ec.look(self.top, lambda im: look(im, self.L), px)
             if got and got[0] == was and got[4] is False:
                 return out(got, True)
+            if not got and watching:
+                return {"number": was, "auto": True, "points": None, "floor": None, "need": None, "glance": True, "full": False}
+            if got and got[0] == was and got[4] and got[1] and not self.home():
+                return None
         if self.go_to("contracts") != "contracts":
             return None
         t0 = since = time.perf_counter()

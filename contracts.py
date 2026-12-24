@@ -1,7 +1,7 @@
 """How many rainbow floors each contract takes: data/contract_bombs.csv, a row per contract.
 
-Auto Complete only takes the bars while the Contracts menu is open (seen Dec 24: 175.9m of 99.99m owned, and the
-contract still wasn't done until the menu opened), so the helper opens it after every rainbow bombing. When the
+Auto Complete only takes the bars at the moment the Contracts menu opens (seen Dec 24: 175.9m of 99.99m owned, and the
+contract still wasn't done until the menu was opened), so the helper opens it after every rainbow bombing. When the
 contract number has gone up, the bombings since the last time are what that contract took.
 
     python contracts.py       (the bombings per contract, ten contracts to a line)

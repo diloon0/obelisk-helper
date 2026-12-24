@@ -584,6 +584,7 @@ class Engine(threading.Thread):
                 navigate.Nav(self.ptr, top, L, self.clicks.touching, "gifts").home()
             except navigate.Stop:
                 pass
+            self.farm.stay = self.fc_open = False
 
     def zone_check(self, now, img, L):
         """About once a second: has the mine arrived in the Deep-Sea zone? It counts as arriving after 3
@@ -688,6 +689,7 @@ class Engine(threading.Thread):
 
     bombs_off = False                              # did the last fire_bombs() fire anything?
     fc_until, fc_open, fc_number = 0.0, False, None      # "Farm Contracts": look until then; is the menu open; the contract it's on
+    fc_clear = 0.0                                 # when that menu could last be read
 
     STAR_CHECK = 10.0     # s between looks at the telescope badge
 
@@ -1530,11 +1532,15 @@ class Engine(threading.Thread):
         self.ptr.release()
         nav = navigate.Nav(self.ptr, top, L, self.clicks.touching, "farm contracts")
         try:
-            c = nav.contract(self.fc_number) if now < self.fc_until else None
-            if c and c["number"] == self.fc_number:
+            c = nav.contract(self.fc_number, self.fc_open and now - self.fc_clear < 2) if now < self.fc_until else None
+            if c and c["floor"]:
+                self.fc_clear = now
+            if c and c["number"] == self.fc_number and not c["full"]:
                 self.fc_open = True                      # bars are still coming in: look again next tick
                 return not c["glance"]
-            if c:
+            if c and c["number"] == self.fc_number:
+                pass                                     # full, but not ticked, or the game didn't take the bars
+            elif c:
                 self.farm.tally.seen(c["number"], now, c["floor"], c["need"])
                 if c["floor"] and nav.follow(c["number"], c["floor"]):
                     self.fc_number = c["number"]

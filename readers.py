@@ -154,7 +154,7 @@ def progress(img, L):
 
 def contract_full(img, L):
     """Is Contracts' progress bar full? Judged by the colour of its right end, clear of the numbers. None = no bar there."""
-    x0, y0, x1, y1 = L.box(_box(1201, 241, 1204, 250))
+    x0, y0, x1, y1 = L.box(_box(1207, 242, 1209, 249))
     p = img[y0:y1, x0:x1]
     if p.size == 0:
         return None

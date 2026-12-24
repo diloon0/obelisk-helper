@@ -35,11 +35,9 @@ class Pretend:
                 self.v[k] += r * s
         if self.fl == self.c["floor"]:
             self.c["have"] += 100.0 * s
-        if self.menu == "contracts":
-            self.complete()
 
     def complete(self):
-        """Auto Complete only takes the bars while the Contracts menu is open (Dec 24)."""
+        """Auto Complete only takes the bars when the Contracts menu opens (Dec 24)."""
         while self.ticked and self.c["have"] >= self.c["need"]:
             self.c.update(number=self.c["number"] + 1, points=self.c["points"] + 13, have=0.0,
                           floor=31 if self.c["floor"] == 30 else 30)
@@ -63,13 +61,16 @@ class Pretend:
         assert tab == want, (tab, name)
         return None if not self.use("resources") or name in self.blind else float(int(self.v[name]))
 
-    def contract(self, was=None):
+    def contract(self, was=None, watching=False):
         glance = self.menu == "contracts" and was == self.c["number"] and self.c["have"] < self.c["need"]
-        if not self.use("contracts") or "contracts" in self.blind:
+        assert not watching or self.menu == "contracts", "it isn't open"
+        if watching and "dim" in self.blind:
+            return {"number": was, "auto": True, "points": None, "floor": None, "need": None, "glance": True, "full": False}
+        if not self.use("contracts") or self.blind & {"contracts", "dim"}:
             return None
         self.complete()
         self.opened = getattr(self, "opened", 0) + (not glance)
-        return {"glance": glance, "need": self.c["need"]} | {k: None if "contract " + k in self.blind else v for k, v in
+        return {"glance": glance, "need": self.c["need"], "full": self.c["have"] >= self.c["need"]} | {k: None if "contract " + k in self.blind else v for k, v in
                 (("number", self.c["number"]), ("auto", self.ticked), ("points", self.c["points"]), ("floor", self.c["floor"]))}
 
     def follow(self, number, floor):
@@ -467,13 +468,14 @@ def contracts_are_looked_at_after_every_rainbow_bombing():
     def bomb(bars):
         f.bombed(g.t); n = g.opened; t = g.t
         run(f, g, 3, tick=.2); assert f.stay and g.opened == n + 1, "opened once, then only watched"
+        g.blind.add("dim"); run(f, g, 1, tick=.2); assert f.stay and not f.why; g.blind.clear()     # "Free bomb" drifts by
         g.c["have"] += bars
         run(f, g, 30, lambda: not f.stay, .2); return g.t - t
     n = f.tally.number; a = getattr(g, "arrows", 0)
     assert 7.5 < bomb(400) < 9 and g.c["number"] == n and getattr(g, "arrows", 0) == a      # same number: no arrow
     assert 7.5 < bomb(400) < 9 and g.fl == 30
-    assert bomb(400) < 4 and g.c["number"] == n + 1 and g.arrows == a + 1 and g.fl == 31 == g.c["floor"]
-    assert bomb(1000) < 4 and g.arrows == a + 2 and g.fl == 30
+    assert bomb(400) < 5 and g.c["number"] == n + 1 and g.arrows == a + 1 and g.fl == 31 == g.c["floor"]
+    assert bomb(1000) < 5 and g.arrows == a + 2 and g.fl == 30
     f.bombed(g.t); f.bombed(g.t, True); g.c["have"] += 1000; run(f, g, 2, tick=.2)
     g.uses = 0; f.bombed(g.t); f.back_off(); assert not f.stay                    # you go into the game
     run(f, g, 2, tick=.2); g.c["have"] += 1000; f.bombed(g.t); run(f, g, 2, tick=.2)

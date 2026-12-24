@@ -168,19 +168,22 @@ def look(h, read, boxes=None):
 _canvas_y = [0]                 # row the top bar was on last time: checked first (it rarely moves)
 
 
-_last_canvas = [None]          # (result, capture shape) of the last time the mauve bar was found
+_last_canvas = [None]          # (result, capture shape, when) of the last time the mauve bar was found
+CANVAS_HOLD = 5.0              # s a different place, or none, must last in an unchanged window before it's believed
 
 
 def find_canvas(bgr):
     """Game canvas by its mauve top bar -> (x0, y0, scale vs reference) or None.
     Some menus recolour that bar (the Stargazing menu turns it navy): then the last position is
-    kept, as long as the capture is the same size and that row is still one solid bar."""
-    cv = _find_mauve(bgr)
-    if cv:
-        _last_canvas[0] = (cv, bgr.shape)
+    kept, as long as the capture is the same size and that row is still one solid bar.
+    The game's "Free bomb" line drifts up across the bar and dims part of it: the game then seems smaller, or a bit
+    lower, for a second or two (Dec 24: no button was where it should be, for up to 9 s). Hence CANVAS_HOLD."""
+    cv, last, now = _find_mauve(bgr), _last_canvas[0], time.time()
+    same = last and last[1] == bgr.shape
+    if cv and (not same or cv == last[0] or not 0 <= now - last[2] < CANVAS_HOLD):
+        _last_canvas[0] = (cv, bgr.shape, now)
         return cv
-    last = _last_canvas[0]
-    if last and last[1] == bgr.shape and _solid_bar(bgr, last[0]):
+    if same and (cv or now - last[2] < CANVAS_HOLD or _solid_bar(bgr, last[0])):
         return last[0]
     return None
 

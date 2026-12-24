@@ -147,6 +147,7 @@ class Farm:
         self.counts, self.rate, self.told_eta = [], None, False      # (when, value) of the last checks, for the time left
         self.where = self.contract = None            # contract: (number, floor) of the one being farmed
         self.armed = False                           # rainbow bombing may go: autobomb off, drones pause on G.Rainbow
+        self.stayed, self.clear = False, 0.0         # was it open a moment ago; when could it last be read?
         self.watch, self.stay = 0.0, False           # after a bombing: until when Contracts stays open; is it open now?
         self.tally.forget()
 
@@ -264,7 +265,7 @@ class Farm:
         """Do what's due. -> True if the game was used (not for a mere glance at the open Contracts menu)."""
         if not self.busy(now):
             return False
-        self.game, self.stay = game, False
+        self.game, self.now, self.stayed, self.stay = game, now, self.stay, False
         if self.owe_untick and not self.contracting():          # whatever ended the Contracts task
             if not self.untick(game):
                 self.again(now, "couldn't untick Contracts' Auto Complete box")
@@ -405,7 +406,7 @@ class Farm:
         if k in CHEAP:
             return game.top_bar(k), None
         if k == "contracts":
-            c = game.contract(self.contract and self.contract[0])
+            c = game.contract(self.contract and self.contract[0], self.stayed and self.now - self.clear < 2)
             return (None if c is None else c["number" if t.get("count") in ("done", "number") else "points"]), c
         if k in ("vein", "star"):
             return game.resource("bag" if k == "vein" else "star", t["item"]), None
@@ -426,6 +427,11 @@ class Farm:
         value, c = self.measure(t, game)
         if c:
             self.tally.seen(c["number"], now, c["floor"], c.get("need"))
+            if c["floor"]:
+                self.clear = now
+            elif c.get("glance"):                                    # dimmed for a moment: look again next tick
+                self.stay, self.next = True, now
+                return False
         if value is None:
             return self.again(now, "couldn't read how much there is")
         self.fails, self.nagged = 0, False
@@ -440,7 +446,8 @@ class Farm:
             self.notify(f"Farming: \"{title(t)}\" hasn't moved for {limit / 3600:.0f} hours. Moving on.")
             self.leave("stuck")
             return True
-        if c and now < self.watch and c["auto"] and self.contract and c["number"] == self.contract[0]:
+        if (c and now < self.watch and c["auto"] and not c.get("full") and self.contract
+                and c["number"] == self.contract[0]):
             self.stay, self.next = True, now                         # bars are still coming in: look again next tick
             return not c.get("glance")
         self.value = value
