@@ -147,6 +147,11 @@ e.gift_secs = 0; look(e, "home", t, 3000); look(e, "fight", t + 600); assert e.g
 e, t = fresh(); t = look(e, "gift", t); e.event_next = t + 1e6      # a chore closes the event right after the tap
 t = look(e, "home", t, 20); assert not rows(); look(e, "fight", t, 20); assert [r["gifts"] for r in rows()] == ["1"]
 e, t = fresh(); t = look(e, "gift", t); t = look(e, "fight", t, 3); look(e, "gift", t); assert not rows()   # only dimmed
+e, t = fresh(); t = look(e, "gift", t); real_time = time.perf_counter; skip = [0.0]       # taken, but the next picture is an old one
+time.perf_counter = lambda: skip.__setitem__(0, skip[0] + .01) or real_time() + skip[0]
+e.gift_watch(t, 1, VIEWS["gift"], L); time.perf_counter = real_time
+assert state["view"] == "fight" and not any("still there" in s for s in e.logs), e.logs
+look(e, "fight", t, 20); assert [r["gifts"] for r in rows()] == ["1"] and [b for _, b in tap_log] == ["gift"]
 e, t = fresh(); e.star_live_t = t + 100; t = look(e, "gift", t, 3); look(e, "fight", t, 20)        # the game took it itself
 assert not tap_log and [r["collected_by"] for r in rows()] == ["game or you"] and "without the helper's tap" in e.logs[-1]
 e, t = fresh(); real = tracker._append                              # the file is open in Excel: nothing lost

@@ -529,7 +529,9 @@ class Engine(threading.Thread):
             if nav.press("gift box", gifts.tap_at(at), [gifts.AREA], lambda im, L_: gifts.spot(im, L_) == at,
                          lambda im, L_: gifts.spot(im, L_) is None):
                 self.gift_there = "tapped"
-            else:
+            elif ec.look(top, lambda im: menus.SCREENS["event"].ok(im, L) and gifts.spot(im, L) is None):
+                pass                                     # not there any more (Dec 24: the picture was from before the tap
+            else:                                        # that took it): counted as soon as it has stayed away
                 self.gift_next = now + self.GIFT_AGAIN
                 self.log("Tapped a gift box in the event, but it's still there - trying again in 5 min.")
             return True
