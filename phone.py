@@ -2,21 +2,24 @@
 
   helper -> this file, on this PC only (127.0.0.1) -> Tailscale Serve -> the iPhone
 
-The helper hands over a finished copy of its status about once a second (publish). Requests only ever read that
-copy: they can't slow the helper down, look at the game or change anything. The page itself is in phone/.
+The helper hands over a finished copy of its status about once a second (publish). Questions only ever read that
+copy: they can't slow the helper down or look at the game. The one thing the phone can change is the farming list:
+that's handed to the helper's own thread, which checks it and does it between two rounds (phone_list.py).
+The page itself is in phone/.
 
 Who may look: only what comes through Tailscale from the account this PC is signed in with. During work-lock
 hours every question is answered with "lockdown" and nothing else. Notifications: phone_push.py.
 Setting it up: "The phone app" in DESKTOP_SETUP.md.
 """
-import collections, csv, datetime, http.server, json, os, re, socketserver, subprocess, threading, time
-import phone_push, worklock
+import collections, csv, datetime, http.server, json, os, re, socketserver, subprocess, threading, time, zlib
+import phone_list, phone_push, worklock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(HERE, "phone")
 PORT = 47821
 TAILSCALE = r"C:\Program Files\Tailscale\tailscale.exe"
 EVERY = 1.0                       # s between copies of the status
+PATIENCE = 20.0                   # s to wait for the helper to finish what it's doing before a change of the list is dropped
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8"), "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
          "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
@@ -25,9 +28,18 @@ MAX_BODY = 4096
 
 # the log lines worth seeing on the phone; everything else stays out (above all anything about the lock)
 EVENTS = re.compile("|".join([
-    r"^Farming: (done|next|skipped|list finished|instructions received)", r"^Farming: .*(stuck on|hasn't moved for)",
+    r"^Farming: (done|next|skipped|list finished|instructions received|from the phone)", r"^Farming: .*(stuck on|hasn't moved for)",
     r"^Contract [\d,]+ took ", r"^Collected a gift box", r"^Claimed ", r"^Caught a super star",
     r"^Helper (started|paused)\.", r"^The game (was closed|is back|still isn't open)"]))
+
+
+def page_version():
+    """Changes when the page does: an app that's still open then loads itself anew."""
+    c = 0
+    for name in ("index.html", "app.js", "style.css"):
+        with open(os.path.join(PAGE, name), "rb") as f:
+            c = zlib.crc32(f.read(), c)
+    return f"{c:08x}"
 
 
 def owner(run=subprocess.run):
@@ -48,6 +60,7 @@ class Phone:
         self.push = phone_push.Push(os.path.join(folder, "phone.json"), locked, log, write=write,
                                     **({"send": send} if send else {}))
         self.watch = phone_push.Watch(self.push)
+        self.farm, self.page = None, page_version()
         self.copy, self.next, self.errors, self.stopping = None, 0.0, None, False
         self.warnings, self.events, self.who, self.server = [], collections.deque(maxlen=40), None, None
         self.gem_now = self.gem_first = self.gem_day = None
@@ -105,7 +118,11 @@ class Phone:
         mode = ("stopped" if held else "paused" if not eng.running else "lost" if stage in LOST else
                 "ingame" if eng.touching else "running")
         self.watch.update(now, self.problems(now, eng, stage), eng.running)
-        self.copy = {"beat": now, "mode": mode, "status": eng.status, "farm": eng.farm.summary()}
+        self.copy = {"beat": now, "mode": mode, "status": eng.status, "farm": self.farm_copy(eng.farm)}
+
+    @staticmethod
+    def farm_copy(farm):
+        return {**farm.summary(), "rev": phone_list.rev(farm)}
 
     def problems(self, now, eng, stage):
         """What's stopping the helper at this moment -> {name of phone_push.PROBLEMS: text}."""
@@ -140,7 +157,7 @@ class Phone:
         if not c:
             return {"starting": True}
         change = self.gem_now - self.gem_first if None not in (self.gem_now, self.gem_first) else None
-        return {**c, "now": now, "frozen": now - c["beat"] > phone_push.NO_BEAT,
+        return {**c, "now": now, "page": self.page, "frozen": now - c["beat"] > phone_push.NO_BEAT,
                 "gems": {"now": self.gem_now, "today": change}, "warnings": list(self.warnings),
                 "events": [{"t": t, "text": x} for t, x in reversed(list(self.events))]}
 
@@ -153,6 +170,8 @@ class Phone:
         """What the page may send. -> (code, answer)"""
         if self.locked(now):
             return 200, {"lockdown": True}
+        if path == "/list":
+            return 200, self.change(d)
         if path == "/subscribe":
             return (200, {"ok": True}) if self.push.add(d) else (400, {"error": "not an iPhone's address"})
         if path == "/unsubscribe":
@@ -164,6 +183,38 @@ class Phone:
             self.push.send("It works", "This is a test from the Obelisk Helper.")
             return 200, {"ok": True}
         return 404, {"error": "no such thing"}
+
+    def change(self, d):
+        """Have the helper's thread change the farming list, and wait for its answer. Too late = it isn't done at all."""
+        out, ready, mine = {}, threading.Event(), threading.Lock()
+
+        def job(farm):
+            with mine:
+                if ready.is_set():
+                    return                                       # the phone has been told it didn't work
+                try:
+                    if self.locked(time.time()):
+                        out["lockdown"] = True
+                        return
+                    try:
+                        out["ok"] = phone_list.apply(farm, d)
+                    except phone_list.Refused as e:
+                        out["error"] = str(e)
+                    except Exception as e:
+                        out["error"] = "That didn't work. The log on the desktop says why."
+                        farm.log(f"Phone: couldn't change the farming list: {e!r}")
+                    out["farm"] = self.farm_copy(farm)
+                    if self.copy:
+                        self.copy = {**self.copy, "farm": out["farm"]}
+                finally:
+                    ready.set()
+        self.farm.order("call", job)
+        if not ready.wait(PATIENCE):
+            with mine:
+                if not ready.is_set():
+                    ready.set()
+                    out["error"] = "The helper is busy right now, so nothing was changed. Please try again."
+        return out
 
     # ---------------------------------------------------------------- running
     def start(self, port=PORT):
@@ -244,6 +295,8 @@ class Request(http.server.BaseHTTPRequestHandler):
                 return self.answer(200, f.read(), kind)
         if path == "/status":
             return self.answer(200, ph.status(time.time()))
+        if path == "/choices":
+            return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else phone_list.choices())
         if path == "/key":
             return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else {"key": ph.push.public_key()})
         self.answer(404, {"error": "no such page"})

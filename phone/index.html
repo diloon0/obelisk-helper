@@ -36,6 +36,11 @@
     <h2>Farming list</h2>
     <p id="list-note" class="muted"></p>
     <ol id="tasks"></ol>
+    <p id="said" role="status" hidden></p>
+    <button id="add" type="button">Add a task</button>
+    <label class="switch"><span>Farm this list</span><input id="on" type="checkbox"></label>
+    <label class="switch"><span>Repeat from the top</span><input id="repeat" type="checkbox"></label>
+    <button id="rewind" type="button" class="quiet">Start over from the top</button>
   </section>
   <section class="card row">
     <h2>Gems</h2>
@@ -52,6 +57,21 @@
     <button id="test" type="button" class="quiet" hidden>Send a test notification</button>
   </section>
 </main>
+<dialog id="form" aria-labelledby="form-title">
+  <form method="dialog">
+    <h2 id="form-title"></h2>
+    <label>Farm <select id="f-kind"></select></label>
+    <label id="l-item">Which <select id="f-item"></select></label>
+    <label>Until <input id="f-goal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="like 500, 200m or 1.5b"></label>
+    <label>Counted as <select id="f-count"></select></label>
+    <label id="l-floor">Floor <input id="f-floor" inputmode="numeric" autocomplete="off" placeholder="empty: the helper picks it"></label>
+    <label>Bombs <select id="f-bombs"></select></label>
+    <label id="l-where">Where <select id="f-where"><option value="next">After the current task</option><option value="bottom">At the bottom of the list</option></select></label>
+    <p id="f-said" class="bad" role="alert" hidden></p>
+    <button id="f-ok" type="button"></button>
+    <button id="f-no" type="button" class="quiet">Cancel</button>
+  </form>
+</dialog>
 <script src="/app.js"></script>
 </body>
 </html>

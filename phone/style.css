@@ -29,9 +29,25 @@ header { display: flex; justify-content: space-between; align-items: baseline; g
 #cur-count, #gems { font-variant-numeric: tabular-nums; }
 #cur-eta { margin-top: 2px; }
 ol, ul { list-style: none; padding: 0; }
-#tasks li, #events li { display: grid; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+#tasks li, #events li { border-top: 1px solid var(--line); }
+#events li, #tasks .task { display: grid; gap: 10px; padding: 9px 0; }
 #tasks li:first-child, #events li:first-child { border-top: 0; }
-#tasks li { grid-template-columns: 1.6em 1fr auto; }
+#tasks .task { grid-template-columns: 1.6em 1fr auto; align-items: start; min-height: 44px; margin: 0; background: none; color: inherit;
+  font-weight: inherit; text-align: left; border-radius: 0; }
+#tasks .acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 12px; }
+#tasks .acts button { width: auto; flex: 1 1 40%; margin: 0; font-size: 16px; }
+#said { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--line); }
+.bad { color: var(--warn); }
+.switch { display: flex; justify-content: space-between; align-items: center; min-height: 46px; margin-top: 6px; }
+.switch input { width: 26px; height: 26px; accent-color: var(--accent); }
+dialog { width: min(100% - 24px, 480px); max-height: calc(100dvh - 40px); overflow: auto; margin: auto; padding: 16px; border: 0;
+  border-radius: 16px; background: var(--card); color: var(--fg); }
+dialog::backdrop { background: rgb(0 0 0 / .6); }
+dialog h2 { font-size: 20px; margin-bottom: 8px; }
+dialog label { display: block; margin-top: 10px; color: var(--muted); font-size: 15px; }
+dialog select, dialog label input { display: block; width: 100%; min-height: 46px; margin-top: 4px; padding: 8px 12px; font: inherit;
+  font-size: 17px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+#f-said { margin-top: 12px; }
 #tasks .n { color: var(--muted); font-variant-numeric: tabular-nums; }
 #tasks .m { font-size: 14px; color: var(--muted); padding-top: 2px; }
 #tasks .over { color: var(--muted); }
@@ -43,6 +59,7 @@ ol, ul { list-style: none; padding: 0; }
 #events time { color: var(--muted); font-variant-numeric: tabular-nums; }
 button { font: inherit; font-weight: 600; width: 100%; min-height: 46px; margin-top: 10px; border: 0; border-radius: 10px;
   background: var(--accent); color: #10222f; }
-button.quiet { background: var(--line); color: var(--fg); }
+button.quiet, #tasks .acts button { background: var(--line); color: var(--fg); }
+button.sure, #tasks .acts button.sure { background: var(--warn); color: #33210a; }
 button:disabled { opacity: .5; }
 button:focus-visible { outline: 3px solid var(--fg); outline-offset: 2px; }

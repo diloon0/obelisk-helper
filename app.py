@@ -176,7 +176,7 @@ class Engine(threading.Thread):
         self.farm = farming.Farm(self.log, lambda text: self.emit("needs_you", text))     # the Farming tab's list
         self.inbox = inbox.Inbox(self.farm, self.log, lambda text: self.emit("needs_you", text))      # and what Augury sends for it
         self.phone = phone.Phone(os.path.join(HERE, "data"), self.log, GEMS_CSV, write=not TESTING)      # the app on the iPhone
-        self.farm.on_done = self.phone.done
+        self.farm.on_done, self.phone.farm = self.phone.done, self.farm
         # F9: save the last 30 s of frames + what each tick did (hits/replay_*), even if the worker is stuck
         self.replay = replay.Replay(HITS, LOGFILE, self._replay_saved)
         if "--no-lock" not in sys.argv:

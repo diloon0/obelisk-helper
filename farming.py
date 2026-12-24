@@ -192,6 +192,10 @@ class Farm:
             name, args = self.orders.get()
             getattr(self, name)(*args)
 
+    def call(self, job):
+        """For the phone: job(this list), between two rounds."""
+        job(self)
+
     def set_repeat(self, on):
         self.repeat = bool(on)
         self.save()
@@ -212,6 +216,8 @@ class Farm:
         else:
             self.at, self.finished, self.start = (at if at < len(tasks) else 0), False, None
             self.fresh()
+        if not self.finished:                             # everything from the current task on is still to come: also what
+            self.marks[self.at:] = [""] * len(self.marks[self.at:])      # was skipped or done and has been moved below it
         if not tasks:
             self.on = False
         self.save()
@@ -552,14 +558,14 @@ class Farm:
         """The list as plain data, for the phone. Only on the helper's own thread."""
         out = []
         for i, (t, m) in enumerate(zip(self.tasks, self.marks)):
-            d = {"title": title(t), "mark": m, "now": self.on and i == self.at}
+            d = {"title": title(t), "mark": m, "task": dict(t), "now": self.on and i == self.at}
             if d["now"] and self.value is not None and not self.finished:
                 d["value"], d["left"] = short(self.value), short(max(0, self.left(t, self.value)))
                 if self.start is not None:                           # how far it is since the task began
                     todo = t["goal"] if t.get("count") in ("more", "done") else t["goal"] - self.start
                     d["part"] = round(min(1.0, max(0.0, (self.value - self.start) / todo)), 4) if todo > 0 else 1.0
             out.append(d)
-        return {"on": self.on, "repeat": self.repeat, "finished": self.finished, "status": self.status(),
+        return {"on": self.on, "repeat": self.repeat, "finished": self.finished, "at": self.at, "status": self.status(),
                 "eta": self.estimate(), "tasks": out}
 
     def status(self):

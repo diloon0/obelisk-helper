@@ -5,6 +5,7 @@ const $ = id => document.getElementById(id);
 const EVERY = 4000, LATE = 8000;
 const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 let timer = 0, round = 0, failed = 0, key = null, synced = false, busy = false, note = '';
+let list = null, drawn = '', open = -1, sending = false, choices = null, editing = -1, saidT = 0, page = null;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -15,6 +16,8 @@ function el(tag, cls, text) {
 
 function cover(title, text) {
   $('main').hidden = true;
+  if ($('form').open) $('form').close();
+  list = null; drawn = ''; open = -1; say('');
   for (const id of ['mode', 'age', 'cur-title', 'cur-count', 'cur-eta', 'list-note', 'gems', 'gems-today']) $(id).textContent = '';
   for (const id of ['tasks', 'events', 'warnings']) $(id).replaceChildren();
   $('cover-title').textContent = title;
@@ -22,8 +25,8 @@ function cover(title, text) {
   $('cover').hidden = false;
 }
 
-async function ask(path, body) {
-  const stop = new AbortController(), t = setTimeout(() => stop.abort(), LATE);
+async function ask(path, body, late = LATE) {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), late);
   try {
     const r = await fetch(path, body === undefined ? { cache: 'no-store', signal: stop.signal } :
       { method: 'POST', cache: 'no-store', signal: stop.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -68,11 +71,7 @@ function show(s) {
   $('list-note').textContent = !f.tasks.length ? 'The list is empty.' : !f.on ? 'The list is switched off.' :
     f.finished ? 'Finished. The last task keeps going.' : f.repeat ? 'Starts over from the top when it’s finished.' : '';
   $('list-note').hidden = !$('list-note').textContent;
-  $('tasks').replaceChildren(...f.tasks.map((t, i) => {
-    const li = el('li', t.now ? 'now' : t.mark ? 'over ' + t.mark : '');
-    li.append(el('span', 'n', i + 1), el('span', '', t.title), el('span', 'm', t.now && !f.finished ? 'now' : MARKS[t.mark] || ''));
-    return li;
-  }));
+  drawList(f);
 
   const g = s.gems;
   $('gems').textContent = g.now === null ? 'not read yet' : g.now.toLocaleString();
@@ -90,7 +89,7 @@ function show(s) {
 
 async function load() {
   clearTimeout(timer);
-  if (document.hidden) return;
+  if (document.hidden || sending) return;
   const mine = ++round;
   let s = null;
   try { s = await ask('/status'); } catch { /* told below */ }
@@ -102,10 +101,154 @@ async function load() {
     failed = 0;
     if (s.lockdown) { key = null; cover("It's lockdown time", 'Nothing to see until it’s over.'); }
     else if (s.starting) cover('Obelisk Helper', 'The helper is starting…');
-    else { show(s); pushes(); }
+    else if (page && s.page !== page && !$('form').open) { location.reload(); return; }      // a new version was installed
+    else { page = page || s.page; show(s); pushes(); }
   }
   timer = setTimeout(load, EVERY);
 }
+
+// ---------------------------------------------------------------- the farming list
+function say(text, bad) {
+  clearTimeout(saidT);
+  $('said').hidden = !text;
+  $('said').textContent = text;
+  $('said').className = bad ? 'bad' : '';
+  if (text && !sending) saidT = setTimeout(() => say(''), 9000);
+}
+
+function drawList(f) {
+  list = f;
+  if (f.rev !== drawn) open = -1;                       // another list than the one you were looking at
+  if (f.rev + open === drawn + $('tasks').dataset.open) return;
+  drawn = f.rev;
+  $('tasks').dataset.open = open;
+  $('on').checked = f.on;
+  $('repeat').checked = f.repeat;
+  $('rewind').hidden = $('on').parentElement.hidden = $('repeat').parentElement.hidden = !f.tasks.length;
+  $('tasks').replaceChildren(...f.tasks.map((t, i) => {
+    const li = el('li', t.now ? 'now' : t.mark ? 'over ' + t.mark : ''), b = el('button', 'task');
+    b.type = 'button';
+    b.setAttribute('aria-expanded', i === open);
+    b.append(el('span', 'n', i + 1), el('span', '', t.title), el('span', 'm', t.now && !f.finished ? 'now' : MARKS[t.mark] || ''));
+    b.onclick = () => { open = open === i ? -1 : i; drawList(list); $('tasks').children[i].firstChild.focus({ preventScroll: true }); };
+    li.append(b);
+    if (i === open) li.append(actions(f, i));
+    return li;
+  }));
+}
+
+function sure(b, job) {                                 // for what can't be undone: a second tap
+  const text = b.textContent;
+  b.onclick = () => {
+    if (b.classList.contains('sure')) { b.classList.remove('sure'); b.textContent = text; return job(); }
+    b.classList.add('sure');
+    b.textContent = 'Sure? Tap again';
+    setTimeout(() => { b.classList.remove('sure'); b.textContent = text; }, 4000);
+  };
+}
+
+function actions(f, i) {
+  const box = el('div', 'acts'), last = f.tasks.length - 1, over = i < f.at, wait = i > f.at;
+  const put = (text, job, twice) => {
+    const b = el('button', '', text);
+    b.type = 'button';
+    if (twice) sure(b, job); else b.onclick = job;
+    box.append(b);
+  };
+  const move = to => () => change({ do: 'move', i, to });
+  if (i === f.at && f.on && !f.finished && (i < last || f.repeat)) put('Skip this task', () => change({ do: 'skip', i }));
+  if (over && f.finished) put('Do it again', move('bottom'));
+  else if (over || i > f.at + 1) put('Do it next', move('next'));
+  if (wait && i > f.at + 1) put('Move up', move('up'));
+  if (wait && i < last - 1) put('Move down', move('down'));
+  if ((over && !f.finished) || (wait && i < last)) put('Move to the bottom', move('bottom'));
+  if (!over && !(f.finished && i === f.at)) put('Change', () => openForm(i));
+  if (i !== f.at || i < last || !last) put('Remove', () => change({ do: 'remove', i }), true);
+  return box;
+}
+
+// Send a change. -> did it work? The helper may first have to finish a chore, so this can take a few seconds.
+async function change(d, tell = say) {
+  if (sending || !list) return false;
+  sending = true;
+  round++;                                              // an answer that's on its way is older than this
+  clearTimeout(timer);
+  $('main').inert = true;
+  tell('Sending…');
+  let r = {};
+  try { r = await ask('/list', { ...d, rev: list.rev }, 25000); } catch { r.error = 'Couldn’t reach the helper. Look at the list before you try again.'; }
+  sending = false;
+  $('main').inert = false;
+  if (r.lockdown || document.hidden || (!list && !r.farm)) { load(); return false; }
+  if (r.farm) { open = -1; drawn = ''; drawList(r.farm); }
+  $('on').checked = list.on;
+  $('repeat').checked = list.repeat;
+  if (r.ok) { tell(''); say(r.ok); } else tell(r.error, true);
+  timer = setTimeout(load, 1500);
+  return !!r.ok;
+}
+
+function fill(select, pairs, value) {
+  select.replaceChildren(...pairs.map(([v, n]) => { const o = el('option', '', n); o.value = v; return o; }));
+  if (pairs.some(([v]) => v === value)) select.value = value;
+}
+
+function kindChanged(t = {}) {
+  const k = choices.kinds.find(x => x.id === $('f-kind').value);
+  $('l-item').hidden = !k.items.length;
+  $('l-floor').hidden = !k.floor;
+  fill($('f-item'), k.items.map(n => [n, n]), t.item);
+  fill($('f-count'), k.counts, t.count);
+}
+
+function formSays(text, bad) {
+  $('f-said').hidden = !text;
+  $('f-said').textContent = text;
+  $('f-said').className = bad ? 'bad' : 'muted';
+}
+
+async function openForm(i) {
+  if (!choices) {
+    const c = await ask('/choices').catch(() => ({}));
+    if (!c.kinds) { say('Couldn’t reach the helper. Please try again.', true); return; }
+    choices = c;
+  }
+  if (!list || document.hidden) return;
+  const t = i < 0 ? { kind: 'star', bombing: 'none' } : list.tasks[i].task;
+  editing = i;
+  $('form-title').textContent = i < 0 ? 'Add a task' : 'Change the task';
+  $('f-ok').textContent = i < 0 ? 'Add it' : 'Save';
+  fill($('f-kind'), choices.kinds.map(k => [k.id, k.name]), t.kind);
+  kindChanged(t);
+  fill($('f-bombs'), choices.bombs, t.bombing === 'auto' ? 'auto:' + t.bomb : t.bombing);
+  $('f-goal').value = t.goal || '';
+  $('f-floor').value = t.floor || '';
+  $('l-where').hidden = i >= 0 || !list.tasks.length || list.finished;
+  formSays('');
+  $('form').dataset.rev = list.rev;
+  $('form').showModal();
+}
+
+$('f-kind').onchange = () => kindChanged();
+$('f-no').onclick = () => $('form').close();
+$('f-ok').onclick = async () => {
+  if (!list || sending) return;
+  const k = choices.kinds.find(x => x.id === $('f-kind').value), fl = $('f-floor').value.trim(), b = $('f-bombs').value.split(':');
+  if (fl && k.floor && !/^\d{1,3}$/.test(fl)) return formSays('The floor must be a number.', true);
+  if (editing >= 0 && list.rev !== $('form').dataset.rev) return formSays('The list changed in the meantime. Close this and have another look.', true);
+  const task = { kind: k.id, item: k.items.length ? $('f-item').value : null, goal: $('f-goal').value.trim(), count: $('f-count').value,
+    floor: fl && k.floor ? Number(fl) : null, bombing: b[0], bomb: b[1] || null };
+  $('f-ok').disabled = true;
+  const ok = await change(editing < 0 ? { do: 'add', task, where: $('l-where').hidden ? 'bottom' : $('f-where').value } : { do: 'change', i: editing, task }, formSays);
+  $('f-ok').disabled = false;
+  if (ok) $('form').close();
+  else if ($('form').open && list) $('form').dataset.rev = editing < 0 ? list.rev : $('form').dataset.rev;
+};
+$('form').firstElementChild.onsubmit = e => { e.preventDefault(); $('f-ok').click(); };
+$('add').onclick = () => openForm(-1);
+$('on').onchange = e => change({ do: 'switch', on: e.target.checked });
+$('repeat').onchange = e => change({ do: 'repeat', on: e.target.checked });
+sure($('rewind'), () => change({ do: 'rewind' }));
 
 // ---------------------------------------------------------------- notifications
 async function pushes() {
