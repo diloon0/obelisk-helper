@@ -256,6 +256,7 @@ class Phone:
                     out[part] = copy(thing)
                     if self.copy:
                         self.copy = {**self.copy, part: out[part]}
+                    self.next = 0.0                              # a fresh copy right away: the page asks again in a moment
                 finally:
                     ready.set()
         give(job)

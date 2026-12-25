@@ -77,6 +77,7 @@ assert json.dumps(a.s) == before
 for do, on in (("start", True), ("start", True), ("pause", False), ("pause", False), ("start", True)):
     r = ask({"do": do})[1]
     assert a.engine.running is on and r["controls"]["running"] is on and "ok" in r
+    assert ph.next == 0
     assert ("Pause" if on else "Start") in a.start_btn.cget("text")
 assert logs[-1] == "Helper started."
 
