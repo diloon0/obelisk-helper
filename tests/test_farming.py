@@ -756,6 +756,8 @@ def spending_while_paused_or_closed():
     g.v["Gemini"] -= 100; f.used = g.t = g.t + 3000                  # paused: nothing was called at all
     run(f, g, 60)
     assert f.task()["goal"] == 2536
+    g.v["Gemini"] += 40; run(f, g, 130)
+    assert farming.Farm(print, print, f.path).have["star/Gemini"][0] == 615
     said = []
     n = farming.Farm(said.append, said.append, f.path)               # closed, spent, opened again
     n.said, n.told = said, []

@@ -139,7 +139,7 @@ class Farm:
         self.owe_untick = False          # we ticked Auto Complete and haven't unticked it yet
         self.have = {}                   # the last count of what the list needs: key -> [count, when, your level (for gold)]
         self.drops = {}                  # lower than before, seen once: key -> (count, how much was spent)
-        self.used, self.born, self.audit_t = 0.0, time.time(), 0.0      # you were last in the game; this started; others last looked at
+        self.used, self.born, self.audit_t, self.saved_t = 0.0, time.time(), 0.0, 0.0      # you were last in the game; this started; others last looked at
         self.starts = []                 # for each task: the value when it began (None = not begun)
         self.worked = False              # something was farmed since the top of the list
         self.nagged = False              # you've been told it can't do its part
@@ -345,6 +345,12 @@ class Farm:
                 return did
             if self.ready and not self.fails and not self.finished:
                 self.audit(now, game)
+                if now - self.saved_t >= 60 or now < self.saved_t:       # so a restart knows the last counts too
+                    self.saved_t = now
+                    try:
+                        self.save()
+                    except OSError:
+                        pass             # the next minute, then
                 if self.drops:           # seen once: make sure right away
                     self.next = min(self.next, now + 1.0)
         game.home()                      # not reached when you took over (navigate.Stop): the game is yours then
