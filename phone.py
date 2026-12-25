@@ -3,8 +3,9 @@
   helper -> this file, on this PC only (127.0.0.1) -> Tailscale Serve -> the iPhone
 
 The helper hands over a finished copy of its status about once a second (publish). Questions only ever read that
-copy: they can't slow the helper down or look at the game. The one thing the phone can change is the farming list:
-that's handed to the helper's own thread, which checks it and does it between two rounds (phone_list.py).
+copy: they can't slow the helper down or look at the game. The phone can change two things. The farming list: that's
+handed to the helper's own thread, which checks it and does it between two rounds (phone_list.py). And start / pause and
+a fixed list of settings: those are handed to the window, which uses its own switches (phone_controls.py).
 The page itself is in phone/.
 
 Who may look: only what comes through Tailscale from the account this PC is signed in with. During work-lock
@@ -12,7 +13,7 @@ hours every question is answered with "lockdown" and nothing else. Notifications
 Setting it up: "The phone app" in DESKTOP_SETUP.md.
 """
 import collections, csv, datetime, http.server, json, os, re, socketserver, subprocess, threading, time, zlib
-import phone_list, phone_push, worklock
+import phone_controls, phone_list, phone_push, worklock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(HERE, "phone")
@@ -21,6 +22,7 @@ TAILSCALE = r"C:\Program Files\Tailscale\tailscale.exe"
 EVERY = 1.0                       # s between copies of the status
 RES_PATIENCE = 60.0               # s for the helper to get round to reading the resources
 PATIENCE = 20.0                   # s to wait for the helper to finish what it's doing before a change of the list is dropped
+WINDOW_PATIENCE = 6.0             # the same for the window (it looks about 7 times a second)
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8"), "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
          "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
@@ -31,7 +33,7 @@ MAX_BODY = 4096
 EVENTS = re.compile("|".join([
     r"^Farming: (done|next|skipped|list finished|instructions received|from the phone)", r"^Farming: .*(stuck on|hasn't moved for)",
     r"^Contract [\d,]+ took ", r"^Collected a gift box", r"^Claimed ", r"^Caught a super star",
-    r"^Helper (started|paused)\.", r"^The game (was closed|is back|still isn't open)"]))
+    r"^Helper (started|paused)\.", r"^From the phone: ", r"^The game (was closed|is back|still isn't open)"]))
 
 
 def page_version():
@@ -62,6 +64,7 @@ class Phone:
                                     **({"send": send} if send else {}))
         self.watch = phone_push.Watch(self.push)
         self.farm, self.page = None, page_version()
+        self.window = None                                   # hands a job to the window's thread: job(app)
         self.res_ask, self.res_error, self.res = 0.0, "", {"at": 0, "tabs": {}}       # the Resources window, read when asked
         self.res_file = os.path.join(folder, "phone_resources.json")
         try:
@@ -142,7 +145,13 @@ class Phone:
         mode = ("stopped" if held else "paused" if not eng.running else "lost" if stage in LOST else
                 "ingame" if eng.touching else "running")
         self.watch.update(now, self.problems(now, eng, stage), eng.running)
-        self.copy = {"beat": now, "mode": mode, "status": eng.status, "farm": self.farm_copy(eng.farm)}
+        self.copy = {"beat": now, "mode": mode, "status": eng.status, "farm": self.farm_copy(eng.farm), "controls": self.controls(eng)}
+
+    @staticmethod
+    def controls(eng):
+        s = eng.s
+        soon = {"freebie": s.get("freebie_on", True) and getattr(eng, "next_freebie", 0), "bombs": s.get("barrage_on", False) and getattr(eng, "next_barrage", 0)}
+        return {"running": eng.running, "held": eng.savecheck.held, "values": phone_controls.values(s), "next": {k: v or 0 for k, v in soon.items()}}
 
     @staticmethod
     def farm_copy(farm):
@@ -196,6 +205,8 @@ class Phone:
             return 200, {"lockdown": True}
         if path == "/list":
             return 200, self.change(d)
+        if path == "/control":
+            return 200, self.control(d)
         if path == "/resources":
             if not self.res_ask:
                 self.res_ask, self.res_error = now, ""
@@ -213,10 +224,21 @@ class Phone:
         return 404, {"error": "no such thing"}
 
     def change(self, d):
-        """Have the helper's thread change the farming list, and wait for its answer. Too late = it isn't done at all."""
+        """Have the helper's thread change the farming list."""
+        return self.hand_over(lambda job: self.farm.order("call", job), phone_list.apply, d, "farm", self.farm_copy, PATIENCE)
+
+    def control(self, d):
+        """Have the window start, pause or change a setting."""
+        if not self.window:
+            return {"error": "The helper is still starting. Please try again."}
+        return self.hand_over(self.window, phone_controls.apply, d, "controls", lambda app: self.controls(app.engine), WINDOW_PATIENCE)
+
+    def hand_over(self, give, apply, d, part, copy, patience):
+        """Have another thread do apply(its thing, d), and wait for the answer, which carries that part of the status as
+        it is afterwards. Too late = it isn't done at all."""
         out, ready, mine = {}, threading.Event(), threading.Lock()
 
-        def job(farm):
+        def job(thing):
             with mine:
                 if ready.is_set():
                     return                                       # the phone has been told it didn't work
@@ -225,19 +247,19 @@ class Phone:
                         out["lockdown"] = True
                         return
                     try:
-                        out["ok"] = phone_list.apply(farm, d)
+                        out["ok"] = apply(thing, d)
                     except phone_list.Refused as e:
                         out["error"] = str(e)
                     except Exception as e:
                         out["error"] = "That didn't work. The log on the desktop says why."
-                        farm.log(f"Phone: couldn't change the farming list: {e!r}")
-                    out["farm"] = self.farm_copy(farm)
+                        thing.log(f"Phone: couldn't do that ({part}): {e!r}")
+                    out[part] = copy(thing)
                     if self.copy:
-                        self.copy = {**self.copy, "farm": out["farm"]}
+                        self.copy = {**self.copy, part: out[part]}
                 finally:
                     ready.set()
-        self.farm.order("call", job)
-        if not ready.wait(PATIENCE):
+        give(job)
+        if not ready.wait(patience):
             with mine:
                 if not ready.is_set():
                     ready.set()
@@ -327,6 +349,8 @@ class Request(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else ph.res)
         if path == "/choices":
             return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else phone_list.choices())
+        if path == "/controls":
+            return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else phone_controls.layout())
         if path == "/key":
             return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else {"key": ph.push.public_key()})
         self.answer(404, {"error": "no such page"})

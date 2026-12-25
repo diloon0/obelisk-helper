@@ -1,6 +1,6 @@
 // Shows the notifications, and keeps the empty page (never the helper's status) so the app opens without the desktop.
 'use strict';
-const SHELL = 'shell-4', FILES = ['/', '/app.js', '/style.css', '/icon-192.png'];
+const SHELL = 'shell-5', FILES = ['/', '/app.js', '/style.css', '/icon-192.png'];
 
 self.addEventListener('install', e => {
   self.skipWaiting();

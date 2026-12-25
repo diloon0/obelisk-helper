@@ -1922,6 +1922,8 @@ class App:
         self.s = load_settings()
         self.engine = Engine(self.s)
         self._build()
+        self.phone_jobs = queue.SimpleQueue()            # what the phone asks of the window, done in poll()
+        self.engine.phone.window = self.phone_jobs.put
         self.engine.start()
         if not TESTING:
             self.engine.phone.start()
@@ -2392,6 +2394,11 @@ class App:
                     self.claim_now()
                 except Exception:
                     pass
+        while not self.phone_jobs.empty():
+            try:
+                self.phone_jobs.get()(self)
+            except Exception as e:
+                self.report_error("doing what the phone asked", e)
         gap = now - getattr(self, "_last_poll", now)
         if gap > 10:
             self.log(f"Note: this window didn't update for {gap:.0f} s (catching up now).", "warn")

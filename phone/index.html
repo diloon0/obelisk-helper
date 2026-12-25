@@ -33,6 +33,7 @@
     <p id="cur-count"></p>
     <p id="cur-eta" class="muted"></p>
   </section>
+  <button id="run" type="button"></button>
   <section class="card">
     <h2>Farming list</h2>
     <p id="list-note" class="muted"></p>
@@ -52,6 +53,10 @@
     <p id="res-at" class="muted"></p>
     <div id="res"></div>
     <button id="res-read" type="button">Read them now</button>
+  </section>
+  <section class="card">
+    <h2>Settings</h2>
+    <div id="controls"></div>
   </section>
   <section class="card">
     <h2>Recently</h2>
@@ -79,6 +84,7 @@
     <button id="f-no" type="button" class="quiet">Cancel</button>
   </form>
 </dialog>
+<p id="toast" role="status" hidden></p>
 <script src="/app.js"></script>
 </body>
 </html>

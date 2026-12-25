@@ -6,7 +6,7 @@ const EVERY = 4000, LATE = 8000;
 const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 let timer = 0, round = 0, failed = 0, key = null, synced = false, busy = false, note = '';
 let list = null, drawn = '', open = -1, sending = false, choices = null, editing = -1, saidT = 0, page = null;
-let resAt = 0, resBusy = false;
+let resAt = 0, resBusy = false, controls = null, layout = null, layoutBusy = false, toastT = 0;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -20,6 +20,7 @@ function cover(title, text) {
   if ($('form').open) $('form').close();
   $('res').replaceChildren(); $('res-at').textContent = ''; resAt = 0;
   list = null; drawn = ''; open = -1; say('');
+  controls = null; $('controls').replaceChildren(); toast('');
   for (const id of ['mode', 'age', 'cur-title', 'cur-count', 'cur-eta', 'list-note', 'gems', 'gems-today']) $(id).textContent = '';
   for (const id of ['tasks', 'events', 'warnings']) $(id).replaceChildren();
   $('cover-title').textContent = title;
@@ -88,6 +89,7 @@ function show(s) {
   }) : [el('li', '', 'Nothing yet.')]));
 
   resources(s);
+  drawControls(s.controls, s.now);
   $('cover').hidden = true;
   $('main').hidden = false;
 }
@@ -142,6 +144,98 @@ $('res-read').onclick = async e => {
   setTimeout(load, 1200);
 };
 
+// ---------------------------------------------------------------- start / pause and the settings
+const unfolded = new Set();
+
+function toast(text, bad) {
+  clearTimeout(toastT);
+  $('toast').hidden = !text;
+  $('toast').textContent = text;
+  $('toast').className = bad ? 'bad' : '';
+  if (text) toastT = setTimeout(() => toast(''), 6000);
+}
+
+async function control(d) {
+  if (sending || !controls) return;
+  sending = true;
+  round++;
+  clearTimeout(timer);
+  $('main').inert = true;
+  let r = {};
+  try { r = await ask('/control', d, 12000); } catch { r.error = 'Couldn’t reach the helper. Look at the setting before you try again.'; }
+  sending = false;
+  $('main').inert = false;
+  if (document.hidden) return;
+  if (r.lockdown || !controls) { load(); return; }
+  if (r.controls) controls = r.controls;
+  putValues(true);                                      // also takes back what was refused
+  toast(r.ok || r.error, !r.ok);
+  timer = setTimeout(load, 700);
+}
+
+async function drawControls(c, now) {
+  controls = c;
+  $('run').textContent = c.running ? 'Pause the helper' : 'Start the helper';
+  $('run').className = c.running ? 'quiet' : '';
+  $('run').hidden = c.held;
+  if (!layout && !layoutBusy) {
+    layoutBusy = true;
+    const l = await ask('/controls').catch(() => ({}));
+    layoutBusy = false;
+    if (l.sections) layout = l;
+  }
+  if (!layout || !controls || document.hidden || $('main').hidden) return;
+  if (!$('controls').children.length) $('controls').replaceChildren(...layout.sections.map(section));
+  putValues();
+  const next = [['freebie', 'Next freebie: '], ['bombs', 'Next bombs: ']].filter(([k]) => c.next[k])
+    .map(([k, text]) => text + (c.next[k] <= now ? 'as soon as it can' : when(c.next[k], now)));
+  const line = $('controls').querySelector('.next');
+  if (line) line.textContent = next.join(' · ');
+}
+
+function section(s) {
+  const d = el('details');
+  d.open = unfolded.has(s.title);
+  d.ontoggle = () => { if (d.isConnected) d.open ? unfolded.add(s.title) : unfolded.delete(s.title); };
+  d.append(el('summary', '', s.title), ...s.fields.map(field));
+  if (s.note) d.append(el('p', 'muted', s.note));
+  if (s.buttons.length) d.append(el('p', 'muted next'));
+  for (const [k, name] of s.buttons) {
+    const b = el('button', 'quiet', name);
+    b.type = 'button';
+    b.onclick = () => control({ do: k });
+    d.append(b);
+  }
+  return d;
+}
+
+function field(f) {
+  const row = el('label', 'switch'), i = el(f.kind === 'choice' ? 'select' : 'input');
+  row.append(el('span', '', f.label), i);
+  i.dataset.key = f.key;
+  if (f.kind === 'choice') fill(i, f.choices);
+  else i.type = f.kind === 'tick' ? 'checkbox' : 'text';
+  if (f.kind === 'number') { i.inputMode = 'numeric'; i.autocomplete = 'off'; i.maxLength = 4; }
+  i.onchange = () => {
+    if (f.kind !== 'number') return control({ do: 'set', key: f.key, value: f.kind === 'tick' ? i.checked : i.value });
+    const n = i.value.trim(), [lo, hi] = f.limits;
+    if (/^\d+$/.test(n) && +n >= lo && +n <= hi) return control({ do: 'set', key: f.key, value: +n });
+    putValues(true);
+    toast(`That must be a whole number from ${lo} to ${hi}.`, true);
+  };
+  return row;
+}
+
+function putValues(all) {
+  for (const i of $('controls').querySelectorAll('[data-key]')) {
+    const v = controls.values[i.dataset.key];
+    if (!all && i === document.activeElement && i.type !== 'checkbox') continue;        // you're typing in it
+    if (i.type === 'checkbox') i.checked = v; else i.value = v;
+  }
+}
+
+$('run').onclick = () => { if (controls) control({ do: controls.running ? 'pause' : 'start' }); };
+
 async function load() {
   clearTimeout(timer);
   if (document.hidden || sending) return;
@@ -156,7 +250,7 @@ async function load() {
     failed = 0;
     if (s.lockdown) { key = null; cover("It's lockdown time", 'Nothing to see until it’s over.'); }
     else if (s.starting) cover('Obelisk Helper', 'The helper is starting…');
-    else if (page && s.page !== page && !$('form').open) { location.reload(); return; }      // a new version was installed
+    else if (page && s.page !== page && !$('form').open && !/^(text|select-one)$/.test(document.activeElement.type)) { location.reload(); return; }      // a new version was installed
     else { page = page || s.page; show(s); pushes(); }
   }
   timer = setTimeout(load, s && s.res && s.res.asked ? 1000 : EVERY);

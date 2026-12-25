@@ -193,7 +193,7 @@ p.publish(T0, helper(), "stars")
 assert "farm" in p.status(T0)
 lock[0] = True
 assert p.status(T0) == {"lockdown": True}
-for path in ("/subscribe", "/test", "/unsubscribe", "/x"):
+for path in ("/subscribe", "/test", "/unsubscribe", "/control", "/list", "/x"):
     assert p.order(path, SUB, T0) == (200, {"lockdown": True})
 p.done("Aries stars: reach 5", "Next: x"); p.done("Virgo stars: reach 5", "Next: y")
 t, out = run(p, helper(), T0, 1000, "no window")
