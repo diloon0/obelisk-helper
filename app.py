@@ -45,12 +45,8 @@ LOGFILE = os.path.join(HERE, "obelisk_helper.log")
 GEMS_CSV = os.path.join(HERE, "data", "gems.csv")             # your gem count about once a minute
 GIFTS_CSV = os.path.join(HERE, "data", "gifts.csv")           # the event's gift boxes, and how long it looked for them
 HITS = os.path.join(HERE, "hits")
-STAR_BADGES = os.path.join(HERE, "data", "star_badges")      # each star's badge symbol, learned on arrival
 u, k32 = ctypes.windll.user32, ctypes.windll.kernel32
 
-FLOOR_STEPS = [("off", "stay on this floor"), ("up", "move up a floor"), ("down", "move down a floor")]
-TOGGLE_MODES = [("rainbow", "Rainbow Floors"), ("g_rainbow", "G. Rainbow Floors"),
-                ("golden", "Golden Floors"), ("none", "Don't check")]
 
 
 # ============================================================== sounds
@@ -79,8 +75,7 @@ SOUNDS = {
     "Off": ([], 1, 0),
 }
 # trigger key, label on the Controls tab, default sound (the defaults are the old fixed chimes)
-CHIMES = [("floors", "Rainbow / golden floor", "Three ascending trills"),
-          ("toggle", "Drone toggle wrong", "Falling warning")]
+CHIMES = [("floors", "rainbow / golden floor spotted", "Three ascending trills")]
 
 
 def play_sound(name):
@@ -97,7 +92,7 @@ def flash(h):
 
 # ============================================================== settings
 def load_settings():
-    s = {"toggle_mode": "rainbow", "rainbow_ping": True, "geometry": ""}
+    s = {"rainbow_ping": True, "geometry": ""}
     try:
         with open(SETTINGS, encoding="utf-8") as f:
             s.update(json.load(f))
@@ -152,9 +147,7 @@ class Engine(threading.Thread):
         # rainbow state
         self.rb_streak, self.rb_last_alert = 0, 0.0
         self.bomb_pending = 0.0          # when a spotted floor is waiting for the auto-bomber
-        self.step_pending = 0.0          # when a bombed floor has cleared and a floor move is due
         self.floor_bombed = False
-        self.tg_wrong, self.tg_last_warn, self.tg_warned = 0, 0.0, False
         self.last_slow = 0.0
         self.D = hud.Digits()
         self.keeper = keepgame.Keeper()   # "Keep the game open" (off unless ticked; the home desktop)
@@ -398,16 +391,12 @@ class Engine(threading.Thread):
             else:
                 seq, self.bomb_seq_next = getattr(self, "bomb_seq_next", None), None
                 self.bomb_last = time.time()
-                self.floor_bombed = True             # once it clears: maybe move up/down a floor
+                self.floor_bombed = True
                 self.bd_spotted = now - waited           # for the bomb-timing diagnostics
                 self.bombs_off = False
                 self.fire_bombs(top, seq)
                 if self.bombs_off:
-                    again = getattr(self, "bomb_followups", 0) > 0
-                    self.farm.bombed(time.time(), again)
-                    if self.s.get("farm_contracts", False) and not self.star_farming() and not self.farm.on:   # these overrule it
-                        self.farm.tally.bombed(again)
-                        self.fc_until = time.time() + farming.CONTRACT_WATCH
+                    self.farm.bombed(time.time(), getattr(self, "bomb_followups", 0) > 0)
                 return
         self.tick_stage = "chores"
         if self.do_chores(now, top, img, L):
@@ -415,19 +404,9 @@ class Engine(threading.Thread):
         self.tick_stage = "farming list"
         if self.farm_list(now, top, L, img):
             return
-        self.tick_stage = "farm contracts"
-        if self.farm_contracts(now, top, L):
-            return
         self.tick_stage = "resources"
         if self.phone.res_ask and self.phone_resources(now, top, img, L):
             return
-        self.tick_stage = "floor step"
-        if self.step_pending and now >= self.step_pending and not self.touching:
-            waited = now - self.step_pending
-            self.step_pending = 0.0
-            if waited <= 60 and not self.star_farming() and not self.farm.on:   # these overrule the floor step
-                self.step_floor(top)
-                return
         self.tick_stage = "gift boxes"
         if self.gift_watch(now, top, img, L):
             return
@@ -437,7 +416,7 @@ class Engine(threading.Thread):
         elif self.s.get("idle_return_on", True) and now - getattr(self, "home_look_t", 0) > 2:
             self.home_look_t = now
             if (self.at_mine(img, L) or (self.gifts_wanted() and menus.SCREENS["event"].ok(img, L))
-                    or self.farm.stay or self.fc_open):      # Contracts, open for the bars still coming in
+                    or self.farm.stay):      # Contracts, open for the bars still coming in
                 self.off_mine_since, self.said_cant_return = None, False
             else:
                 self.off_mine_since = self.off_mine_since or now
@@ -470,9 +449,6 @@ class Engine(threading.Thread):
                 self.star_step(now, img, L)
             on = [t for t, ok in (("shooting stars", stars_on), ("floor bombing", self.bomber_active())) if ok]
             self.set_status("Paused" + (" (except " + " and ".join(on) + ")" if on else ""))
-            return
-        self.tick_stage = "star farming"
-        if self.star_farming() and self.star_farm_check(now, top, img, L):
             return
         self.tick_stage = "stars"
         if self.s.get("stars_on", False):
@@ -599,7 +575,7 @@ class Engine(threading.Thread):
                 navigate.Nav(self.ptr, top, L, self.clicks.touching, "gifts").home()
             except navigate.Stop:
                 pass
-            self.farm.stay = self.fc_open = False
+            self.farm.stay = False
 
     def zone_check(self, now, img, L):
         """About once a second: has the mine arrived in the Deep-Sea zone? It counts as arriving after 3
@@ -673,10 +649,6 @@ class Engine(threading.Thread):
                     pass
                 break
 
-    def star_farming(self):
-        """The old single-star switch; the farming list overrules it (only one thing moves the mine)."""
-        return bool(self.s.get("star_farm_on", False) and self.s.get("star_farm")) and not self.farm.on
-
     def bombs_in_order(self, img, L):
         """Does the picture show everything a rainbow-bombing task sets up: autobomb off, drones pausing on G.Rainbow floors?"""
         return bool(self.farm.bombing() == "rainbow" and img is not None and readers.autobomb_on(img, L) is False
@@ -713,7 +685,7 @@ class Engine(threading.Thread):
         if self.touching:
             ph.res_done(None, "The game is in use right now. Try again when it isn't.")
             return False
-        if self.farm.stay or self.fc_open or (now - getattr(self, "star_live_t", 0) < 0.6 and now - ph.res_ask < 20):
+        if self.farm.stay or (now - getattr(self, "star_live_t", 0) < 0.6 and now - ph.res_ask < 20):
             return False                                 # Contracts is open for the bars, or a star is there to be tapped
         if not self.running and not self.at_mine(img, L):
             ph.res_done(None, "The helper is paused and a menu is open in the game, so it left that alone.")
@@ -734,61 +706,6 @@ class Engine(threading.Thread):
         return True
 
     bombs_off = False                              # did the last fire_bombs() fire anything?
-    fc_until, fc_open, fc_number = 0.0, False, None      # "Farm Contracts": look until then; is the menu open; the contract it's on
-    fc_clear = fc_next = 0.0                       # when that menu could last be read; not to be opened again before then
-
-    STAR_CHECK = 10.0     # s between looks at the telescope badge
-
-    def star_farm_check(self, now, top, img, L):
-        """Star farming: keep the game on the floor where the chosen star spawns. The telescope
-        badge (middle-left of the mining screen) is the judge: it only shows on a floor where a star
-        is spawning, with that star's symbol. Looked at every STAR_CHECK s, and a few seconds after
-        each :00 / :30 (when the game moves the stars). Missing twice in a row, or showing another
-        star's symbol -> travel there through the Stargazing menu, once you leave the game.
-        -> True if it travelled (or tried) this tick."""
-        due = now - getattr(self, "star_check_t", 0) >= self.STAR_CHECK
-        lt = time.localtime(now)
-        rot = lt.tm_min % 30 == 0 and 3 <= lt.tm_sec <= 15 and now - getattr(self, "star_check_t", 0) >= 3
-        if not (due or rot):
-            return False
-        self.star_check_t = now
-        name = self.s.get("star_farm")
-        sym = chores.star_badge(img, L)
-        ref = self.star_badge_ref(name)
-        if sym is not None and ref is not None and chores.same_symbol(ref, sym):
-            self.star_misses = 0
-            return False
-        # no badge, another star's badge, or this star's badge not learned yet (travel once to learn it)
-        self.star_misses = getattr(self, "star_misses", 0) + 1
-        if self.star_misses < 2 and ref is not None:
-            self.star_check_t = now - self.STAR_CHECK + 3                  # look again in 3 s
-            return False
-        if self.dry_run or "--no-lock" in sys.argv:
-            if self.star_misses == 2:
-                self.log(f"Star farming: not on the {name} floor - would travel there now (dry run).")
-            return False
-        if self.touching:
-            if not getattr(self, "star_wait_said", False):
-                self.star_wait_said = True
-                self.log(f"Star farming: not on the {name} floor - will travel there once you leave the game.")
-            return False
-        if now < getattr(self, "star_travel_next", 0):
-            return False
-        self.star_wait_said = False
-        why = "no telescope badge" if sym is None else ("badge symbol not learned yet" if ref is None
-                                                         else "the badge shows another star")
-        self.log(f"Star farming: {why} - travelling to the {name} floor.")
-        self.save_shot(img, "starfarm")
-        self.star_travel(top, L, name)
-        return True
-
-    def star_badge_ref(self, name):
-        """The badge symbol of star `name`, as learned right after travelling to it (kept in data/)."""
-        refs = self.__dict__.setdefault("star_refs", {})
-        if name not in refs:
-            f = os.path.join(STAR_BADGES, name + ".png")
-            refs[name] = cv2.imread(f) if os.path.exists(f) else None
-        return refs[name]
 
     def _frame_keep(self, top, L):
         """A capture plus its Layout - the given one if the canvas can't be found (the Stargazing
@@ -801,128 +718,6 @@ class Engine(threading.Thread):
             L = ec.Layout(cv)
             self.feed_floor(img, L)
         return img, L
-
-    def _wait_for(self, top, L, find, tries=10, pause=0.3):
-        for _ in range(tries):
-            time.sleep(pause)
-            if self.took_over():
-                return None, L, None
-            img, L = self._frame_keep(top, L)
-            if img is None:
-                return None, L, None
-            p = find(img, L)
-            if p:
-                return img, L, p
-        return img, L, None
-
-    def star_travel(self, top, L, name):
-        """(X button ->) Stargazing -> (Stars page) -> the chosen star's red up-arrow -> back to the
-        mine. Every tap is on something recognised by picture; on the Stargazing
-        menu only the Stars page tab and the card's own arrow are ever tapped (never the buy or
-        upgrade buttons), and the list is only scrolled by dragging on empty sky beside the cards."""
-        self.star_travel_next = time.time() + 120                  # if anything fails: not again for 2 min
-        self.ptr.release()
-        who = "Star farming"
-        img, L = self._frame_keep(top, L)
-        if img is None:
-            return
-        if not chores.stargazing_button(img, L) and not chores.star_tab(img, L):
-            x = chores.menu_x(img, L)
-            if not x:
-                self.log(f"{who}: can't see the main menu or a menu's X button - didn't travel.")
-                return
-            self.ptr.tap(*x)
-            img, L, p = self._wait_for(top, L, chores.stargazing_button)
-            if not p:
-                self.log(f"{who}: opened the main menu but can't see the Stargazing button - going back.")
-                self.star_leave(top, L)
-                return
-        if not chores.star_tab(img, L):
-            self.ptr.tap(*chores.stargazing_button(img, L))
-            img, L, p = self._wait_for(top, L, chores.star_tab)
-            if not p:
-                self.log(f"{who}: tapped Stargazing but its menu didn't show - going back.")
-                self.star_leave(top, L)
-                return
-        arrow = chores.star_card_arrow(img, L, name)
-        if not arrow:                                 # maybe on the Upgrades page: the Stars tab
-            self.ptr.tap(*chores.star_tab(img, L))
-            img, L, arrow = self._wait_for(top, L, lambda i, l: chores.star_card_arrow(i, l, name), tries=6)
-        # Not on screen: scroll the list by dragging on the empty sky beside the cards. The game
-        # remembers where the list was left, so the card can be above or below (Dec 21: Aries at the
-        # top was never found by scrolling down only). Which way: the cards are in zodiac order, so
-        # a known card on screen tells. The list can be scrolled past its end into empty sky: moving
-        # into it means "turn round"; already in it, keep going until cards come back (empty from the
-        # start: which end is unknown - 4 drags up, then down twice as far). Cards nobody knows: keep
-        # going until the list stops moving, then turn round (once).
-        find = lambda i, l: chores.star_card_arrow(i, l, name)
-        way, was_empty, turns, blind = None, False, 0, 0
-        for _ in range(20):
-            if arrow or img is None or self.took_over():
-                break
-            want = chores.star_list_direction(img, L, name)
-            if want in (1, -1):
-                way, blind = want, 0
-            elif want == 0:
-                if not was_empty:
-                    way, blind = (-way, 0) if way else (-1, 1)
-                elif blind:
-                    blind += 1
-                    if blind == 5:
-                        way = -way
-            was_empty = want == 0
-            way = way or 1
-            before = chores.star_cards_view(img, L)
-            self.drag(top, L, *((820, 420) if way > 0 else (420, 820)), x=1440)
-            img, L, arrow = self._wait_for(top, L, find, tries=4)
-            if (not arrow and img is not None and want is None
-                    and chores.same_view(before, chores.star_cards_view(img, L))):
-                turns += 1                            # the list didn't move: this end is reached
-                if turns > 1:
-                    break
-                way = -way
-        if arrow:                                     # the list may still glide after a scroll:
-            steady = False                            # tap only once the arrow stays put
-            for _ in range(6):
-                time.sleep(0.3)
-                img, L = self._frame_keep(top, L)
-                now_at = find(img, L) if img is not None else None
-                if not now_at:
-                    break
-                steady = abs(now_at[0] - arrow[0]) <= 3 and abs(now_at[1] - arrow[1]) <= 3
-                arrow = now_at
-                if steady:
-                    break
-            if not steady:
-                arrow = None
-        if not arrow:
-            if not self.took_over():
-                self.log(f"{who}: couldn't find the {name} card in the Stargazing menu - going back.")
-                self.emit("needs_you", f"Star farming couldn't find the {name} card in the Stargazing menu.")
-                self.star_leave(top, L)
-            return
-        self.ptr.tap(*arrow)
-        time.sleep(1.5)
-        self.star_leave(top, L)
-        img, L = self._frame_keep(top, L)
-        sym = chores.star_badge(img, L) if img is not None else None
-        if sym is not None:
-            self.__dict__.setdefault("star_refs", {})[name] = sym
-            self.star_misses, self.star_travel_next = 0, 0
-            try:
-                os.makedirs(STAR_BADGES, exist_ok=True)
-                cv2.imwrite(os.path.join(STAR_BADGES, name + ".png"), sym)
-            except Exception:
-                pass
-            self.log(f"{who}: travelled to the floor where {name} stars are spawning.")
-        else:
-            self.log(f"{who}: tapped {name}'s arrow, but the telescope badge isn't showing - will try again in 2 min.")
-
-    def star_leave(self, top, L):
-        """Out of Stargazing and back to the plain mining screen."""
-        if not self.back_to_mine(top, L) and not self.clicks.touching():
-            self.log("Star farming: couldn't get back to the mining screen.")
-            self.emit("needs_you", self.STUCK)
 
     STAR_SCAN = 0.15      # s between star scans (~16 ms of CPU each)
     STAR_TAPS = 3         # taps on one star before giving up on it
@@ -1005,20 +800,6 @@ class Engine(threading.Thread):
                 self.log(f"A shooting star was still there after {self.STAR_TAPS} taps - left it.")
             return                                   # one tap per scan
 
-
-    def drag(self, top, L, y_from, y_to, x=1200):
-        """A finger-style drag beside the mine (used to scroll the Stargazing list)."""
-        u_ = ctypes.windll.user32
-        x0, y0 = L.pt(x, y_from)
-        x1, y1 = L.pt(x, y_to)
-        lp = self.ptr._lp
-        u_.PostMessageW(self.ptr.child, 0x200, 0, lp(x0, y0))
-        u_.PostMessageW(self.ptr.child, 0x201, 1, lp(x0, y0))
-        for i in range(1, 13):
-            time.sleep(0.03)
-            u_.PostMessageW(self.ptr.child, 0x200, 1, lp(x0, int(y0 + (y1 - y0) * i / 12)))
-        time.sleep(0.15)
-        u_.PostMessageW(self.ptr.child, 0x202, 0, lp(x1, y1))
 
     def _frame(self, top):
         t = time.time()
@@ -1563,47 +1344,6 @@ class Engine(threading.Thread):
         if p:
             self.ptr.tap(*p, hold=0.05)
 
-    def farm_contracts(self, now, top, L):
-        """"Farm Contracts after bombing", while the farming list is off: look at Contracts for a few seconds after each
-        rainbow bombing, and press its red up-arrow only when the contract number has gone up (or on the first look:
-        the mine may be anywhere). -> True if it used the game."""
-        if (now >= self.fc_until and not self.fc_open) or now < self.fc_next:
-            return False
-        if self.touching or not self.running or self.star_farming() or self.farm.on:
-            self.fc_until, self.fc_open, self.fc_number = 0.0, False, None
-            self.farm.tally.doubt()
-            return False
-        if now - getattr(self, "star_live_t", 0) < 0.6:
-            return False
-        self.ptr.release()
-        nav = navigate.Nav(self.ptr, top, L, self.clicks.touching, "farm contracts")
-        try:
-            c = nav.contract(self.fc_number, self.fc_open and now - self.fc_clear < 2) if now < self.fc_until else None
-            if c and c["floor"]:
-                self.fc_clear = now
-            if c and c["number"] == self.fc_number and not c["full"]:
-                self.fc_open = True                      # bars are still coming in: look again next tick
-                return not c["glance"]
-            if c and c["number"] == self.fc_number:      # full: the bars are only taken when the menu opens (if it's ticked)
-                self.fc_open, self.fc_next = False, now + 1.0
-                nav.home()
-                return True
-            if c:
-                self.farm.tally.seen(c["number"], now, c["floor"], c["need"])
-                if c["floor"] and nav.follow(c["number"], c["floor"]):
-                    self.fc_number = c["number"]
-                    self.log(f"Farm Contracts: contract {c['number']}, went to floor {c['floor']}.")
-                else:
-                    self.log(f"Farm Contracts: couldn't get to the floor of contract {c['number']} - trying again after the next bombing.")
-            elif now < self.fc_until:
-                self.log("Farm Contracts: couldn't read the Contracts menu - trying again after the next bombing.")
-            self.fc_until, self.fc_open = 0.0, False
-            nav.home()
-        except navigate.Stop:
-            self.fc_until, self.fc_open, self.fc_number = 0.0, False, None
-            self.farm.tally.doubt()
-        return True
-
     def open_bomb_menu(self, top, who, why):
         """Open the mine's bomb menu (tapping the bomb-pot button only while it shows as closed).
         -> the latest (img, L), or (None, None) if it couldn't be opened (you're told why)."""
@@ -1790,43 +1530,6 @@ class Engine(threading.Thread):
         self.preselect(top)
 
     FLOOR_BTN_AREA = (790, 480, 862, 650)    # the mine's floor arrows (double, up, down, Auto)
-    STEP_DELAY = 2.5                         # s after the bombed floor clears before tapping the arrow
-
-    def step_floor(self, top):
-        """After a bombed floor clears: tap the mine's up or down arrow once, only where its
-        picture (templates/nav/floor_up / floor_down) is recognised."""
-        way = self.s.get("floor_step", "off")
-        if way not in ("up", "down"):
-            return
-        img, L = self._frame(top)
-        if img is None:
-            return
-        sc, p = chores.find(img, L, "floor_" + way, self.FLOOR_BTN_AREA)
-        if sc < 0.9 or p is None:
-            self.bomber_stuck(f"Floor bomber: the floor cleared, but I can't see the {way} arrow - didn't move.")
-            return
-        t = chores.tpl("floor_" + way, L.s)
-        pt = (p[0] + t.shape[1] // 2, p[1] + t.shape[0] // 2)
-        if self.dry_run or "--no-lock" in sys.argv:
-            self.log(f"Floor bomber: would move {way} a floor now (dry run - nothing tapped).")
-            return
-        def bg(im):                                   # the floor's ground colour (median B, G, R)
-            x0, y0, x1, y1 = L.box((180, 160, 760, 600))
-            h = im[max(0, y0):y1, max(0, x0):x1]
-            return np.array([np.median(h[..., c]) for c in range(3)], float)
-        before = bg(img)
-        self.ptr.release()
-        self.ptr.tap(*pt, hold=0.2)
-        changed = False
-        for _ in range(8):                            # the game takes ~1.2 s to show the new floor
-            time.sleep(0.4)
-            img2, _ = self._frame(top)
-            if img2 is not None and np.abs(bg(img2) - before).max() > 12:
-                changed = True
-                break
-        self.log(f"Floor bomber: the bombed floor cleared - tapped {way} a floor"
-                 + (" (the ground changed)." if changed else
-                    " (the ground looks the same - fine if the next floor shares its look)."))
 
     def bomber_stuck(self, text):
         """The bomber couldn't do a step: tell you (warning bar + "Something needs you"), so we can
@@ -2120,7 +1823,7 @@ class Engine(threading.Thread):
         elif rocks == "fresh" and getattr(self, "rb_mined", False):
             self.rb_mined = False
             self.rb_armed, self.bomb_followups, self.floor_warned = True, 0, False
-            self.floor_bombed = False                   # (no floor step: this one is a rainbow floor too)
+            self.floor_bombed = False
             self.rb_last_alert = 0                      # its own floor: no waiting out the last one's alert
         # No trace of the stars while the rocks read fine is another floor for sure: two such looks are
         # enough (Dec 18: a plain floor between two rainbow ones was mined out in 0.8 s, so the 0.5 s of
@@ -2130,9 +1833,6 @@ class Engine(threading.Thread):
             self.rb_armed, self.bomb_followups, self.floor_warned = True, 0, False
             if self.floor_bombed:                       # the floor we bombed is gone
                 self.floor_bombed = False
-                if self.s.get("bomber_on", False) and self.s.get("floor_step", "off") in ("up", "down"):
-                    # not straight away: while the bombs are still flying the game ignores the arrows
-                    self.step_pending = time.time() + self.STEP_DELAY
         now = time.time()
         bomber = self.bomber_active()
         if self.rb_streak >= self.FLOOR_HITS and getattr(self, "rb_armed", True) and now - self.rb_last_alert > 1.5:
@@ -2314,77 +2014,66 @@ class App:
         nb = ttk.Notebook(outer)
         nb.pack(fill="both", expand=True, pady=(10, 0))
         self.nb = nb
+        self.farmtab = farmtab.FarmTab(self, nb, (CARD, FG, MUTED, WARN))
         ctl = ttk.Frame(nb, padding=(0, 8))
         nb.add(ctl, text="Controls")
+        if not self.s.get("controls_tidied"):            # Dec 24: other sections than before - the alerts start folded
+            self.s["collapsed"] = [k for k in self.s.get("collapsed", []) if k in ("stars", "bomber", "away")] + ["alerts"]
+            self.s["controls_tidied"] = True
 
-        self.farmtab = farmtab.FarmTab(self, nb, (CARD, FG, MUTED, WARN))
-        head = self.section(ctl, "General", "collecting", pady=(4, 4))
-        opts = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 6))
-        opts.pack(fill="x")
-        self.fold(head, opts)
-        self.v_dry = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opts, text="Dry run (detect only, no clicks)", variable=self.v_dry,
-                        command=self.opts_changed).pack(side="left")
+        def card(title, key, **k):
+            head = self.section(ctl, title, key, **k)
+            f = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 8))
+            f.pack(fill="x")
+            self.fold(head, f)
+            return f
+
+        def row(parent, first=False):
+            f = ttk.Frame(parent, style="Card.TFrame")
+            f.pack(fill="x", pady=(0 if first else 5, 0))
+            return f
+
+        def tick(parent, text, var, cmd, **k):
+            ttk.Checkbutton(parent, text=text, variable=var, command=cmd).pack(side="left", **k)
+
+        def words(parent, text, **k):
+            ttk.Label(parent, text=text, style="Card.TLabel").pack(side="left", **k)
+
+        def number(parent, var, lo, hi, cmd, step=1):
+            w = ttk.Spinbox(parent, from_=lo, to=hi, increment=step, width=5, textvariable=var, command=cmd)
+            w.pack(side="left", padx=6)
+            w.bind("<FocusOut>", lambda e: cmd())
+            w.bind("<Return>", lambda e: cmd())
+
+        def small(parent, text=""):
+            w = tk.Label(parent, text=text, bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w")
+            w.pack(fill="x", pady=(6, 0))
+            self.wrap_to(parent, w, 300, 30)
+            return w
+
+        # --- general
+        f = card("General", "general", pady=(4, 4))
+        self.v_keep = tk.BooleanVar(value=self.s.get("keep_game_open", False))
+        self.v_ret = tk.BooleanVar(value=self.s.get("idle_return_on", True))
         self.v_obs = tk.BooleanVar(value=self.s.get("obs_autostart", True))
-        ttk.Checkbutton(opts, text="Start OBS's replay buffer with the helper (F9 saves both replays)",
-                        variable=self.v_obs, command=self.opts_changed).pack(side="left", padx=12)
+        tick(row(f, True), "Keep the game open: start it again if it's been closed for 2 minutes", self.v_keep, self.chores_changed)
+        tick(row(f), "Close a menu left open", self.v_ret, self.chores_changed)
+        tick(row(f), "Start OBS's replay buffer with the helper (F9 saves both replays)", self.v_obs, self.opts_changed)
+        small(f, f"While the game is the window in front, the helper waits: only stars get tapped. It carries on once you click elsewhere, "
+                 f"or after {ec.LEFT_ALONE / 60:.0f} idle minutes.")
 
         # --- shooting stars (base mining screen)
-        head = self.section(ctl, "Shooting stars", "stars")
-        stf = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 8))
-        stf.pack(fill="x")
-        self.fold(head, stf)
+        f = row(card("Shooting stars", "stars"), True)
         self.v_stars = tk.BooleanVar(value=self.s.get("stars_on", False))
-        ttk.Checkbutton(stf, text="Tap shooting stars on the mining screen", variable=self.v_stars,
-                        command=self.opts_changed).grid(row=0, column=0, sticky="w")
-        self.stars_lbl = ttk.Label(stf, text="", style="Muted.TLabel")
-        self.stars_lbl.grid(row=0, column=1, sticky="w", padx=(18, 0))
-        self.v_sfarm = tk.BooleanVar(value=self.s.get("star_farm_on", False))
-        names = chores.star_names()
-        self.v_sname = tk.StringVar(value=self.s.get("star_farm") or (names[-1] if names else ""))
-        fr = ttk.Frame(stf, style="Card.TFrame")
-        fr.grid(row=2, column=0, columnspan=3, sticky="w", pady=(10, 0))
-        ttk.Checkbutton(fr, text="Star farming: keep the game on the floor where", variable=self.v_sfarm,
-                        command=self.opts_changed).pack(side="left")
-        cb = ttk.Combobox(fr, textvariable=self.v_sname, values=names, state="readonly", width=10)
-        cb.pack(side="left", padx=6)
-        cb.bind("<<ComboboxSelected>>", lambda e: self.opts_changed())
-        tk.Label(fr, text="stars spawn", bg=CARD, fg=FG).pack(side="left")
-        tk.Label(stf, text="Every 10 s (and just after each :00 and :30) it looks for the telescope badge at the "
-                           "mining screen's left edge. If it's gone or shows another star, it travels there once "
-                           "you're not in the game: Stargazing, Stars page, the star's red up-arrow, then the X to close it. "
-                           "While star farming is on, it overrules Farm Contracts and the floor bomber's up/down "
-                           "step: those are skipped (the bomber still bombs). Turn star farming off and they carry on "
-                           "as before.",
-                 bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
-                 ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        tk.Label(stf, text="Works while the helper runs, even while you're in the game: one quick tap per "
-                           "star, aimed a little ahead of it, never on the game's buttons or panels. A star is only "
-                           "tapped once it has drifted steadily for a moment. A picture of each one goes in hits/.",
-                 bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
-                 ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        tick(f, "Tap shooting stars", self.v_stars, self.opts_changed)
+        self.stars_lbl = ttk.Label(f, text="", style="Muted.TLabel")
+        self.stars_lbl.pack(side="left", padx=(18, 0))
 
-        # --- rainbow
-        head = self.section(ctl, "Floor spotter & bomber", "bomber")
-        rbf = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 8))
-        rbf.pack(fill="x")
-        self.fold(head, rbf)
-        self.v_ping = tk.BooleanVar(value=self.s.get("rainbow_ping", True))
-        ttk.Checkbutton(rbf, text="Ping on rainbow floors", variable=self.v_ping,
-                        command=self.opts_changed).grid(row=0, column=0, sticky="w")
-        self.v_mode = tk.StringVar(value="Don't check")   # the old drone-setting check: retired
-        self.v_bdrone = tk.BooleanVar(value=self.s.get("bomb_by_drones", True))
-        ttk.Checkbutton(rbf, text="Auto-bomb only while the game's drone-pause button is green",
-                        variable=self.v_bdrone, command=self.bomber_changed).grid(
-            row=0, column=1, columnspan=2, sticky="w", padx=(24, 0))
-        self.toggle_lbl = ttk.Label(rbf, text="", style="Muted.TLabel")
-        self.toggle_lbl.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        rbf.columnconfigure(3, weight=1)
-        bf = ttk.Frame(rbf, style="Card.TFrame")
-        bf.grid(row=2, column=0, columnspan=4, sticky="w", pady=(10, 0))
+        # --- rainbow bombing
+        c = card("Rainbow bombing", "bomber")
+        f = row(c, True)
         self.v_bomber = tk.BooleanVar(value=self.s.get("bomber_on", False))
-        ttk.Checkbutton(bf, text="Auto-bomb spotted floors, firing:", variable=self.v_bomber,
-                        command=self.bomber_changed).pack(side="left")
+        tick(f, "Bomb rainbow floors with:", self.v_bomber, self.bomber_changed)
         # Transmuter, then Plenty, then Infinity Bombs x N - kept in settings as the ordered bomb_seq
         seq = self.s.get("bomb_seq", ["transmuter", "plenty"])
         self.v_b_trans = tk.BooleanVar(value="transmuter" in seq)
@@ -2392,143 +2081,76 @@ class App:
         self.v_b_inf = tk.BooleanVar(value="purple" in seq)
         self.v_b_inf_n = tk.StringVar(value=str(max(1, seq.count("purple") or int(self.s.get("bomb_inf_n", 1)))))
         for text, var in (("Transmuter Bomb", self.v_b_trans), ("Bomb of Plenty", self.v_b_plenty),
-                          ("Infinity Bomb", self.v_b_inf)):
-            ttk.Checkbutton(bf, text=text, variable=var, command=self.bomber_changed).pack(side="left", padx=(10, 0))
-        ttk.Label(bf, text="x", style="Card.TLabel").pack(side="left", padx=4)
-        sp = ttk.Spinbox(bf, from_=1, to=20, width=3, textvariable=self.v_b_inf_n, command=self.bomber_changed)
-        sp.pack(side="left")
-        sp.bind("<FocusOut>", lambda e: self.bomber_changed())
-        sp.bind("<Return>", lambda e: self.bomber_changed())
-        ff = ttk.Frame(rbf, style="Card.TFrame")
-        ff.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        ttk.Label(ff, text="If the floor is still there", style="Card.TLabel").pack(side="left", padx=(22, 4))
+                          ("Infinity Bomb  x", self.v_b_inf)):
+            tick(f, text, var, self.bomber_changed, padx=(10, 0))
+        number(f, self.v_b_inf_n, 1, 20, self.bomber_changed)
+        f = row(c)
+        words(f, "If the floor is still there after")
         self.v_fu_s = tk.StringVar(value=str(int(float(self.s.get("bomb_followup_s", 12)))))
-        sp = ttk.Spinbox(ff, from_=5, to=60, width=4, textvariable=self.v_fu_s, command=self.bomber_changed)
-        sp.pack(side="left")
-        sp.bind("<FocusOut>", lambda e: self.bomber_changed())
-        ttk.Label(ff, text="s after bombing, follow up with", style="Card.TLabel").pack(side="left", padx=4)
+        number(f, self.v_fu_s, 5, 60, self.bomber_changed)
+        words(f, "s, use")
         fu = self.s.get("bomb_followup", "purple")
         self.v_fu = tk.StringVar(value=bombs.FLOOR_CHOICES.get(fu, "(the same bombs)"))
-        cb = ttk.Combobox(ff, textvariable=self.v_fu, state="readonly", width=16,
+        cb = ttk.Combobox(f, textvariable=self.v_fu, state="readonly", width=16,
                           values=["(the same bombs)"] + list(bombs.FLOOR_CHOICES.values()))
-        cb.pack(side="left")
+        cb.pack(side="left", padx=6)
         cb.bind("<<ComboboxSelected>>", lambda e: self.bomber_changed())
-        ttk.Label(ff, text="(up to 3 times)", style="Muted.TLabel").pack(side="left", padx=6)
-        sf = ttk.Frame(rbf, style="Card.TFrame")
-        sf.grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        ttk.Label(sf, text="When a bombed floor clears,", style="Card.TLabel").pack(side="left", padx=(22, 4))
-        self.v_step = tk.StringVar(value=dict(FLOOR_STEPS).get(self.s.get("floor_step", "off")))
-        cb = ttk.Combobox(sf, textvariable=self.v_step, state="readonly", width=16,
-                          values=[t for _, t in FLOOR_STEPS])
-        cb.pack(side="left")
-        cb.bind("<<ComboboxSelected>>", lambda e: self.bomber_changed())
-        ttk.Label(sf, text="(taps the mine's up/down arrow once)", style="Muted.TLabel").pack(side="left", padx=6)
-        self.v_contracts = tk.BooleanVar(value=self.s.get("farm_contracts", False))
-        ttk.Checkbutton(rbf, text="Farm Contracts after bombing: look at Contracts, and press its up-arrow when a new "
-                                  "contract has begun", variable=self.v_contracts,
-                        command=self.bomber_changed).grid(row=5, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        tk.Label(rbf, text="Needs the floor ping on. Opens the bomb menu if it's closed, selects each bomb "
-                           "(checked by its yellow frame) and presses Fire once (single fire, the rabbit). "
-                           "\"All Basic Bombs\" instead switches the Basic Bomb to Fire All, presses Fire All and "
-                           "confirms the orange button, then switches back to the rabbit. Waits while you're in the game.",
-                 bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
-                 ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ttk.Label(f, text="(up to 3 times)", style="Muted.TLabel").pack(side="left")
+        f = row(c)
+        self.v_bdrone = tk.BooleanVar(value=self.s.get("bomb_by_drones", True))
+        tick(f, "Only while the game's drone-pause button is green", self.v_bdrone, self.bomber_changed)
+        self.toggle_lbl = ttk.Label(f, text="", style="Muted.TLabel")
+        self.toggle_lbl.pack(side="left", padx=(12, 0))
+        small(c, "While the farming list is on, its task decides whether rainbow floors get bombed. The bombs chosen here are used.")
 
         # --- chores done while you're not in the game
-        head = self.section(ctl, "While you're not in the game", "away")
-        ch = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 8))
-        ch.pack(fill="x")
-        self.fold(head, ch)
-        ch.columnconfigure(3, weight=1)
-        self.v_ret = tk.BooleanVar(value=self.s.get("idle_return_on", True))
+        c = card("Chores", "away")
+        f = row(c, True)
         self.v_bug = tk.BooleanVar(value=self.s.get("lootbug_on", True))
+        self.v_bugbuy = tk.BooleanVar(value=self.s.get("lootbug_buy", True))
+        tick(f, "Loot lootbugs", self.v_bug, self.chores_changed)
+        tick(f, "and Buy All of Game Speed 2x and Bomb Recharge 10x (nothing else)", self.v_bugbuy, self.chores_changed, padx=(12, 0))
+        f = row(c)
         self.v_free = tk.BooleanVar(value=self.s.get("freebie_on", True))
         self.v_every = tk.StringVar(value=str(self.s.get("freebie_every_min", 50)))
-        tk.Label(ch, text=f"The helper waits while the game is the window in front (only stars still get tapped), and carries on as soon as you click "
-                          f"anything else (or nobody has touched the computer for {ec.LEFT_ALONE / 60:.0f} minutes).",
-                 bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=780
-                 ).grid(row=8, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        ttk.Checkbutton(ch, text="Close a menu left open, back to the plain mining screen (the red X under it)",
-                        variable=self.v_ret, command=self.chores_changed).grid(row=1, column=0, columnspan=4,
-                                                                               sticky="w", pady=(6, 0))
-        self.v_bugbuy = tk.BooleanVar(value=self.s.get("lootbug_buy", True))
-        lbf = ttk.Frame(ch, style="Card.TFrame")
-        lbf.grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        ttk.Checkbutton(lbf, text="Loot lootbugs in the mine and close their popup", variable=self.v_bug,
-                        command=self.chores_changed).pack(side="left")
-        ttk.Checkbutton(lbf, text="and Buy All of Game Speed 2x and Bomb Recharge 10x (nothing else)",
-                        variable=self.v_bugbuy, command=self.chores_changed).pack(side="left", padx=(12, 0))
-        fr = ttk.Frame(ch, style="Card.TFrame")
-        fr.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(4, 0))
-        ttk.Checkbutton(fr, text="Claim the Store's Freebie Pack every", variable=self.v_free,
-                        command=self.chores_changed).pack(side="left")
-        sp2 = ttk.Spinbox(fr, from_=10, to=600, increment=5, width=5, textvariable=self.v_every,
-                          command=self.chores_changed)
-        sp2.pack(side="left", padx=6)
-        sp2.bind("<FocusOut>", lambda e: self.chores_changed())
-        tk.Label(fr, text="minutes", bg=CARD, fg=FG).pack(side="left")
-        ttk.Button(fr, text="Claim now", command=self.claim_now).pack(side="right")
+        tick(f, "Claim the Store's Freebie Pack every", self.v_free, self.chores_changed)
+        number(f, self.v_every, 10, 600, self.chores_changed, 5)
+        words(f, "minutes")
+        ttk.Button(f, text="Claim now", command=self.claim_now).pack(side="right")
+        f = row(c)
         self.v_barr = tk.BooleanVar(value=self.s.get("barrage_on", False))
         self.v_barr_every = tk.StringVar(value=str(self.s.get("barrage_every_min", 10)))
-        brf = ttk.Frame(ch, style="Card.TFrame")
-        brf.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(4, 0))
-        ttk.Checkbutton(brf, text="Fire all Infinity, D20, Battery, Cherry and Gem Bombs every", variable=self.v_barr,
-                        command=self.chores_changed).pack(side="left")
-        sp3 = ttk.Spinbox(brf, from_=1, to=600, increment=1, width=5, textvariable=self.v_barr_every,
-                          command=self.chores_changed)
-        sp3.pack(side="left", padx=6)
-        sp3.bind("<FocusOut>", lambda e: self.chores_changed())
-        tk.Label(brf, text="minutes", bg=CARD, fg=FG).pack(side="left")
-        ttk.Button(brf, text="Fire now", command=self.barrage_now).pack(side="right")
-        self.v_keep = tk.BooleanVar(value=self.s.get("keep_game_open", False))
-        ttk.Checkbutton(ch, text="Keep the game open (for a computer left running on its own): start the game "
-                                 "through Google Play Games if it's been closed for 2 minutes, and un-minimise it", variable=self.v_keep,
-                        command=self.chores_changed).grid(row=5, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        tick(f, "Fire all Infinity, D20, Battery, Cherry and Gem Bombs every", self.v_barr, self.chores_changed)
+        number(f, self.v_barr_every, 1, 600, self.chores_changed)
+        words(f, "minutes")
+        ttk.Button(f, text="Fire now", command=self.barrage_now).pack(side="right")
         self.v_gifts = tk.BooleanVar(value=self.s.get("gifts_on", True))
-        ttk.Checkbutton(ch, text="Christmas event: wait on its fight screen when there's nothing else to do, and collect the gift boxes",
-                        variable=self.v_gifts, command=self.chores_changed).grid(row=6, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        self.chore_lbl = tk.Label(ch, text="", bg=CARD, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
-        self.chore_lbl.grid(row=7, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        self.wrap_to(ch, self.chore_lbl, 300, 30)
+        tick(row(c), "Collect the Christmas event's gift boxes (waits on its fight screen when there's nothing else to do)",
+             self.v_gifts, self.chores_changed)
+        self.chore_lbl = small(c)
         self.chore_info()
 
-        # --- Windows notifications (each kind off until you switch it on)
-        head = self.section(ctl, "Windows notifications", "notifications")
-        nf = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 8))
-        nf.pack(fill="x")
-        self.fold(head, nf)
-        nf.columnconfigure(0, weight=1)
+        # --- alerts: Windows notifications (each kind off until you switch it on), and the rainbow floor's sound
+        c = card("Alerts", "alerts")
         self.v_notify = {}
         for i, (kind, label) in enumerate(notify.KINDS):
+            f = row(c, i == 0)
             v = tk.BooleanVar(value=notify.enabled(self.s, kind))
-            ttk.Checkbutton(nf, text=label, variable=v, command=self.notify_changed).grid(
-                row=i, column=0, sticky="w", pady=(0 if i == 0 else 3, 0))
+            tick(f, "Windows notification: " + label, v, self.notify_changed)
             self.v_notify[kind] = v
-        ttk.Button(nf, text="Send a test", command=lambda: notify.send(
-            "Obelisk Helper", "Test notification - this is how they'll look.")).grid(row=0, column=1, rowspan=2, sticky="ne")
-        tk.Label(nf, text="They pop up in the corner of the screen and stay in the notification centre, so you "
-                          "see them when you come back. They're silent: the helper's chimes are unchanged.",
-                 bg=CARD, fg=MUTED, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=600
-                 ).grid(row=len(notify.KINDS), column=0, columnspan=2, sticky="w", pady=(6, 0))
-
-        # --- chimes: a sound per trigger
-        ch_h = self.section(ctl, "Chimes", "chimes")
-        ttk.Label(ch_h, text="   ▶ plays it · Off still flashes the taskbar and logs it",
-                  style="Muted.TLabel").pack(side="left")
-        cf = ttk.Frame(ctl, style="Card.TFrame", padding=(10, 8))
-        cf.pack(fill="x")
-        self.fold(ch_h, cf)
+            if i == 0:
+                ttk.Button(f, text="Send a test", command=lambda: notify.send(
+                    "Obelisk Helper", "Test notification - this is how they'll look.")).pack(side="right")
+        self.v_ping = tk.BooleanVar(value=self.s.get("rainbow_ping", True))
         self.v_chime = {}
-        half = (len(CHIMES) + 1) // 2
-        for i, (key, label, _) in enumerate(CHIMES):
-            row, c = i % half, 3 * (i // half)
-            tk.Label(cf, text=label, bg=CARD, fg=FG, anchor="w", font=("Segoe UI", 9)).grid(
-                row=row, column=c, sticky="w", pady=2, padx=(14 if c else 0, 0))
+        for key, label, _ in CHIMES:
+            f = row(c)
+            tick(f, f"Sound: {label}", self.v_ping, self.opts_changed)
             v = tk.StringVar(value=self.chime_sound(key))
-            cb = ttk.Combobox(cf, textvariable=v, values=list(SOUNDS), state="readonly", width=19)
-            cb.grid(row=row, column=c + 1, sticky="w", padx=4, pady=2)
+            cb = ttk.Combobox(f, textvariable=v, values=list(SOUNDS), state="readonly", width=21)
+            cb.pack(side="left", padx=8)
             cb.bind("<<ComboboxSelected>>", lambda e, k=key: self.chimes_changed(k))
-            ttk.Button(cf, text="▶", width=2, command=lambda v=v: play_sound(v.get())).grid(row=row, column=c + 2, pady=2)
+            ttk.Button(f, text="▶", width=2, command=lambda v=v: play_sound(v.get())).pack(side="left")
             self.v_chime[key] = v
         self.refresh_notice()
 
@@ -2674,18 +2296,12 @@ class App:
     def opts_changed(self):
         self.s["stars_on"] = self.v_stars.get()
         self.s["obs_autostart"] = self.v_obs.get()
-        self.s["star_farm_on"] = self.v_sfarm.get()
-        self.s["star_farm"] = self.v_sname.get()
-        self.engine.dry_run = self.v_dry.get()
         self.s["rainbow_ping"] = self.v_ping.get()
-        self.s["toggle_mode"] = {t: k for k, t in TOGGLE_MODES}.get(self.v_mode.get(), "none")
-        self.engine.tg_wrong, self.engine.tg_warned = 0, False
         save_settings(self.s)
 
     def bomber_changed(self):
         self.s["bomber_on"] = self.v_bomber.get()
         self.s["bomb_by_drones"] = self.v_bdrone.get()
-        self.s["farm_contracts"] = self.v_contracts.get()
         by_name = {n: k for k, n in bombs.FLOOR_CHOICES.items()}
         try:
             n_inf = max(1, min(20, int(float(self.v_b_inf_n.get()))))
@@ -2696,7 +2312,6 @@ class App:
         self.s["bomb_seq"] = (["transmuter"] * self.v_b_trans.get() + ["plenty"] * self.v_b_plenty.get()
                               + ["purple"] * (n_inf if self.v_b_inf.get() else 0))
         self.s["bomb_followup"] = by_name.get(self.v_fu.get(), "")
-        self.s["floor_step"] = {t: k for k, t in FLOOR_STEPS}.get(self.v_step.get(), "off")
         try:
             self.s["bomb_followup_s"] = max(5.0, min(60.0, float(self.v_fu_s.get())))
         except ValueError:
@@ -2725,7 +2340,7 @@ class App:
 
     def barrage_now(self):
         if self.engine.dry_run or TESTING:
-            self.log("Fire now: not in dry-run mode or a test copy (no clicks).")
+            self.log("Fire now: not in a test copy (no clicks).")
             return
         self.engine.next_barrage = 0
         self.engine.barrage_force = True
@@ -2737,7 +2352,7 @@ class App:
 
     def claim_now(self):
         if self.engine.dry_run or TESTING:
-            self.log("Claim now: not in dry-run mode or a test copy (no clicks).")
+            self.log("Claim now: not in a test copy (no clicks).")
             return
         self.engine.next_freebie = 0
         self.engine.freebie_force = True
@@ -2752,20 +2367,14 @@ class App:
             parts.append(f"Freebies paused by the work-hours lock until {worklock.when(self.engine.worklock.until)} "
                          f"({self.engine.worklock.why})")
         elif self.s.get("freebie_on", True):
-            parts.append(f"Next Store check: {datetime.datetime.fromtimestamp(nf):%H:%M} (when you're not in the game; "
-                         "skipped if the Store button shows no freebies banked)")
+            parts.append(f"Next freebie: {datetime.datetime.fromtimestamp(nf):%H:%M}")
         if self.s.get("barrage_on", False):
-            parts.append(f"Next fire-all-bombs round: {datetime.datetime.fromtimestamp(self.engine.next_barrage):%H:%M} "
-                         "(when you're not in the game). Each kind: select it, switch it to Fire All, press Fire All, "
-                         "confirm the orange button, switch back to single fire - every press checked on screen")
+            parts.append(f"Next bombs: {datetime.datetime.fromtimestamp(self.engine.next_barrage):%H:%M}")
         if getattr(self, "freebie_last", None):
-            parts.append(f"Last Freebie claimed at {datetime.datetime.fromtimestamp(self.freebie_last):%H:%M}")
+            parts.append(f"last claimed {datetime.datetime.fromtimestamp(self.freebie_last):%H:%M}")
         if getattr(self, "bugs_looted", 0):
-            parts.append(f"Lootbugs looted this session: {self.bugs_looted}")
-        parts.append("Nothing in the Store or a lootbug popup is tapped unless it's recognised by its picture; "
-                     "the only buy buttons ever tapped are Buy All for a lootbug's Game Speed 2x and Bomb "
-                     "Recharge 10x (if ticked). Switching to the game stops any of this right away.")
-        self.chore_lbl.configure(text="\n".join(parts))
+            parts.append(f"lootbugs looted: {self.bugs_looted}")
+        self.chore_lbl.configure(text="   ·   ".join(parts))
 
     # ---------------------------------------------------------- events from the engine
     def poll(self):
@@ -2832,12 +2441,7 @@ class App:
                 self.log("The mine is already in the Deep-Sea zone - the notification comes the next time it "
                          "gets there from another zone.")
         elif kind == "drone_btn":
-            self.toggle_lbl.configure(text="The game's drone-pause button is " + (
-                "green (drones pause on rainbow floors)" if ev[1] == "green" else "red (drones don't pause)") + ".")
-        elif kind == "toggle_wrong":
-            want = dict(TOGGLE_MODES).get(self.s.get("toggle_mode"))
-            self.chime("toggle", f"Drone toggle is on '{ev[1]}', you wanted '{want}'")
-            self.warn("toggle", f"Drone toggle is on '{ev[1]}' - you wanted '{want}'.", log=False)
+            self.toggle_lbl.configure(text=f"(it's {ev[1]} now)")
         elif kind == "needs_you":
             self.warn("needs_you", ev[1])
             self.notify("needs_you", "Obelisk Helper needs you", ev[1])

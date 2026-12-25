@@ -15,7 +15,7 @@ class Box:                                                      # what looks for
         raise RuntimeError("pretend trouble")
 
 
-e = app.Engine({"bomber_on": True, "bomb_by_drones": False, "star_farm_on": True, "star_farm": "Gemini"})
+e = app.Engine({"bomber_on": True, "bomb_by_drones": False})
 g = Pretend()
 made = []
 navigate.Nav = lambda ptr, top, L, stop, name: made.append(stop) or g
@@ -32,11 +32,11 @@ def farm_list(*a):
     return e.farm_list(*a)
 
 
-assert e.bomber_active() and e.star_farming()
+assert e.bomber_active()
 
 e.farm.set_tasks([T("ore", 9e9, "Lapis", 43, "auto", "plenty"), T("vein", 9e9, "Beach Veins", 50, "rainbow"), T("gold", 9e12)])
 e.farm.switch(True)
-assert not e.star_farming() and not e.bomber_active()          # the list decides now
+assert not e.bomber_active()                                   # the list decides now
 e.running = True
 assert not farm_list(1000.0, 1, None) and not made           # a test copy never taps
 app.TESTING = False
@@ -83,7 +83,7 @@ class Took(Pretend):
 g = Took()
 assert farm_list(1030.0, 1, None) and not e.farm.ready       # you took over midway
 e.farm.switch(False)
-assert e.bomber_active() and e.star_farming()                  # your own switches are back in charge
+assert e.bomber_active()                                       # your own switch is back in charge
 w = e.clicks                                                   # the rule itself: only the window in front counts
 for front[0], age[0], want, left in ((GAME, 0, True, False), (OTHER, 0, False, False), (None, 0, False, False), (GAME, 299, True, False),
                                      (GAME, 301, False, True), (OTHER, 301, False, False), (GAME, 0, True, False)):
@@ -113,30 +113,6 @@ assert e.inbox.seen == [1040.0] and e.inbox.next == 1340.0     # trouble there n
 app.TESTING = True
 e.read_inbox(1041.0)
 assert e.inbox.seen == [1040.0]                                # a test copy leaves the instructions alone
-# "Farm Contracts after bombing", with the list off: a look after each bombing, the arrow only for a new contract number
-e.farm.switch(False); e.farm.owe_untick = e.touching = False
-e.s.update(farm_contracts=True, star_farm_on=False)
-app.TESTING, e.star_live_t, g.menu, g.ticked = False, 0, False, True
-g.fl, g.c["need"], g.c["have"], g.arrows = 1, 1000.0, 0.0, 0
-said = []; e.log = e.farm.tally.log = said.append
-
-
-def contracts_after_bomb(bars, t):
-    e.farm.tally.bombed(); e.fc_until = t + farming.CONTRACT_WATCH
-    for k in range(60):
-        if k == 5:
-            g.c["have"] += bars
-        g.t = t + .2 * k
-        e.farm_contracts(g.t, 1, None)
-    assert not g.menu and not e.fc_open
-
-
-contracts_after_bomb(0, 2000.0); assert g.arrows == 1 and g.fl == g.c["floor"]      # the first look: the mine may be anywhere
-contracts_after_bomb(400, 2100.0); assert g.arrows == 1
-contracts_after_bomb(700, 2200.0); assert g.arrows == 2 and g.fl == g.c["floor"] and any("took 2 rainbow floors" in s for s in said), said
-e.fc_until = 2310.0; e.farm_contracts(2300.0, 1, None); assert e.fc_open
-e.touching = True; e.farm_contracts(2300.2, 1, None); assert not e.fc_open and e.fc_number is None      # you're in the game
-e.touching = False; uses = g.uses; e.farm_contracts(2300.4, 1, None); assert g.uses == uses
 assert not os.path.exists(farming.FILE)
 app.TESTING = True
 print("the list inside the helper: all right")
