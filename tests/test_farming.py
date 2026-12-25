@@ -101,6 +101,9 @@ class Pretend:
             self.travels += 1
         return self.fl
 
+    def stars_now(self):
+        return None if not self.use("floors") else dict(self.stars)
+
     def star_floor(self, name):
         return None if not self.use("floors") else self.stars.get(name, 0)
 
@@ -319,6 +322,89 @@ def stars_move():
     run(f, g, 1900); assert g.fl == 41
     del g.stars["Gemini"]; run(f, g, 1800); assert g.fl == 41 and not f.told
     g.stars["Gemini"] = 7; run(f, g, 1900); assert g.fl == 7
+
+
+@test
+def the_floor_list_lags():
+    for lag in (0, 4, 7, 20, 50, 140):                      # s past :00 before the list shows the stars' new floors
+        g = Pretend(); g.stars["Gemini"] = 41
+        f = farm([T("star", 9999, "Gemini")]); f.on = True
+        run(f, g, 1800 - g.t % 1800 + lag, tick=1.0); assert g.fl == 41
+        g.stars["Gemini"] = 7
+        late = g.t; run(f, g, 200, lambda: g.fl == 7, tick=1.0); assert g.fl == 7 and g.t - late <= 95, (lag, g.t - late)
+    n = g.uses; run(f, g, 1500, tick=1.0); assert g.uses - n < 80            # and not all the time
+
+
+def star_list(aries=360):
+    g = Pretend()
+    g.stars = {"Aries": 8, "Virgo": 23}
+    g.v.update(Scorpio=487.0, Aries=337.0, Virgo=17.0)
+    g.rate.update(Scorpio=.02, Aries=.02, Virgo=.02)
+    g.needs_floor.update(Scorpio=21, Aries=8, Virgo=23)
+    f = farm([T("star", 700, "Scorpio"), T("vein", 9e9, "Beach Veins"), T("star", aries, "Aries"), T("star", 20000, "Virgo", count="more")])
+    f.done = []
+    f.on_done = lambda *a: f.done.append(a)
+    return f, g
+
+
+@test
+def another_star_meanwhile():
+    f, g = star_list()                                      # Scorpio is on a locked floor: Aries, not the vein in between
+    run(f, g, 120)
+    s = f.summary()
+    assert (g.fl, f.at, f.sub, f.marks) == (8, 0, 2, [""] * 4) and "Scorpio is probably on a locked floor" in f.said[-2]
+    assert s["tasks"][0]["now"] and "value" not in s["tasks"][0] and s["tasks"][2]["meanwhile"] and s["tasks"][2]["value"] == "338", s
+    assert "Meanwhile Aries: 338 now, 22 to go" in s["status"] and f.starts == [None, None, 337, None], (s["status"], f.starts)
+    n = len(f.said); f.back_off(); run(f, g, 60); assert g.fl == 8 and len(f.said) == n
+    g.stars["Scorpio"] = 21                                 # the stars move: back to Scorpio
+    run(f, g, 1900, lambda: f.sub is None and f.value); assert (g.fl, f.at, f.sub, f.starts[0]) == (21, 0, None, 487) and not f.done
+    del g.stars["Scorpio"]                                  # locked again: Aries reaches its goal, then it's Virgo's turn
+    run(f, g, 6000, lambda: f.done)
+    assert f.done == [("Aries stars: reach 360", "Next: Scorpio stars: reach 700")] and f.marks == ["done", "", "", ""] and f.at == 1
+    assert [t["item"] for t in f.tasks] == ["Aries", "Scorpio", "Beach Veins", "Virgo"] and f.starts == [None, 487, None, None]
+    run(f, g, 300); assert (g.fl, f.at, f.sub, f.starts[3]) == (23, 1, 3, 17)
+    f2 = farming.Farm(f.said.append, f.told.append, f.path)       # restarted meanwhile: Virgo's count goes on
+    assert f2.starts == [None, 487, None, 17] and f2.sub is None
+    run(f2, g, 300); assert f2.sub == 3 and f2.starts[3] == 17 and f2.doing()["item"] == "Virgo"
+    f2.skip(); assert f2.at == 2 and f2.marks[1] == "skipped" and f2.sub is None and f2.starts == [None, None, None, 17]
+    f2.skip(); run(f2, g, 60); assert f2.at == 3 and f2.start == 17 and f2.value > 20      # what was farmed meanwhile counts
+    assert not f.told
+
+
+@test
+def no_star_can_be_reached():
+    f, g = star_list(5000); g.stars = {}
+    g.fl = 40
+    run(f, g, 600); assert g.fl == 40 and f.sub is None and f.at == 0 and sum("waiting for the stars" in s for s in f.said) == 1
+    g.stars = {"Virgo": 23}; run(f, g, 1900); assert (f.sub, g.fl) == (3, 23)
+    g.stars = {"Virgo": 23, "Aries": 8}; run(f, g, 1900); assert (f.sub, g.fl) == (2, 8)     # the first in the list that can
+
+
+@test
+def a_stand_in_in_trouble():
+    f, g = star_list(5000); g.blind = {"Aries"}                 # Aries can't be read: never Scorpio's fault
+    run(f, g, 900); assert f.at == 0 and f.sub is None and f.marks == [""] * 4 and any("couldn't farm" in s for s in f.said) and not f.told
+    g.blind = set(); run(f, g, 1900); assert f.sub == 2 and g.fl == 8
+    g.rate["Aries"] = 0; run(f, g, 8 * 3600); assert f.at == 0 and f.sub == 2 and not f.told    # nothing comes: still no reason to move on
+
+
+@test
+def editing_with_a_stand_in():
+    f, g = star_list(); run(f, g, 120); a, b, c, d = f.tasks
+    f.set_tasks([a, d, c, b]); run(f, g, 60); assert (f.at, f.sub, g.fl) == (0, 1, 23) and f.starts[2] == 337      # Virgo comes first now
+    f.set_tasks([a, c, b]); assert f.sub is None; run(f, g, 60); assert (f.sub, g.fl) == (1, 8)
+    f.set_tasks([c, a, b]); run(f, g, 60); assert (f.at, f.sub) == (1, None)      # it's above now: nothing left to stand in
+    f.switch(False); assert f.bombing() is None and f.status() == "Off" and not any(t.get("meanwhile") for t in f.summary()["tasks"])
+    f.rewind(); assert f.starts == [None] * 3
+    f, g = star_list(); run(f, g, 120); f.set_tasks([f.tasks[2]]); assert f.sub is None and f.at == 0 and f.task()["item"] == "Aries"
+
+
+@test
+def old_saved_list():
+    import json
+    f = farm([T("vein", 9e9, "Beach Veins"), T("star", 5, "Aries", count="more")]); f.at = 1; f.save()
+    d = json.load(open(f.path)); del d["starts"]; d["start"] = 330; json.dump(d, open(f.path, "w"))
+    assert farming.Farm(print, print, f.path).starts == [None, 330]
 
 
 @test

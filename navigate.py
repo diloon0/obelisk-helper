@@ -469,6 +469,24 @@ class Nav:
                            lambda im, L: readers.floor_banner(im, L) == floor, most=1)
                 or self.floor(floor) == floor)
 
+    def stars_now(self):
+        """{star: the floor it's on right now} for every floor in the list, or None if it can't be read. The game shows
+        nothing of locked floors (after a prestige), nor of the stars on them."""
+        at, out = self.go_to("floors"), {}
+        if not at:
+            return None
+        world = 1 if at == "floors_w1" else 2
+        for turn in range(2):
+            got = self.settled(lambda im, L: readers.star_floors(im, L, world), [self.FLOOR_LIST])
+            if got is None:
+                return None
+            out.update(got)
+            if turn == 0:
+                world = 3 - world
+                if not self.tap(f"world{world}", "floors_w1" if world == 1 else "floors", "floor list page"):
+                    return None
+        return out
+
     def star_floor(self, name):
         """The floor a star is on right now, 0 if it's on none of them, None if the list can't be read."""
         at = self.go_to("floors")

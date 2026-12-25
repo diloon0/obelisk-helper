@@ -58,11 +58,13 @@ function show(s) {
   $('warnings').hidden = !s.warnings.length;
   $('warnings').replaceChildren(...s.warnings.map(w => el('p', '', '⚠ ' + w)));
 
-  const f = s.farm, cur = f.tasks.find(t => t.now);
+  const f = s.farm, main = f.tasks.find(t => t.now), cur = f.tasks.find(t => t.meanwhile) || main;
   $('current').hidden = !cur;
   if (cur) {
     const known = cur.value !== undefined, part = Math.round(1000 * (cur.part || 0)) / 10;
     $('cur-title').textContent = cur.title;
+    $('cur-why').hidden = cur === main;
+    $('cur-why').textContent = cur === main ? '' : `${main.task.item} is probably on a locked floor right now, so this is farmed until the stars move.`;
     $('bar').hidden = cur.part === undefined;
     $('bar').firstElementChild.style.width = part + '%';
     $('bar').setAttribute('aria-valuenow', part);
@@ -172,9 +174,10 @@ function say(text, bad) {
 function drawList(f) {
   list = f;
   if (f.rev !== drawn) open = -1;                       // another list than the one you were looking at
-  if (f.rev + open === drawn + $('tasks').dataset.open) return;
+  const key = open + '/' + f.tasks.findIndex(t => t.meanwhile);
+  if (f.rev === drawn && key === $('tasks').dataset.key) return;
   drawn = f.rev;
-  $('tasks').dataset.open = open;
+  $('tasks').dataset.key = key;
   $('on').checked = f.on;
   $('repeat').checked = f.repeat;
   $('rewind').hidden = $('on').parentElement.hidden = $('repeat').parentElement.hidden = !f.tasks.length;
@@ -182,7 +185,7 @@ function drawList(f) {
     const li = el('li', t.now ? 'now' : t.mark ? 'over ' + t.mark : ''), b = el('button', 'task');
     b.type = 'button';
     b.setAttribute('aria-expanded', i === open);
-    b.append(el('span', 'n', i + 1), el('span', '', t.title), el('span', 'm', t.now && !f.finished ? 'now' : MARKS[t.mark] || ''));
+    b.append(el('span', 'n', i + 1), el('span', '', t.title), el('span', 'm', t.meanwhile ? 'meanwhile' : t.now && !f.finished ? f.tasks.some(x => x.meanwhile) ? 'waiting' : 'now' : MARKS[t.mark] || ''));
     b.onclick = () => { open = open === i ? -1 : i; drawList(list); $('tasks').children[i].firstChild.focus({ preventScroll: true }); };
     li.append(b);
     if (i === open) li.append(actions(f, i));

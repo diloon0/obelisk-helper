@@ -65,4 +65,9 @@ try:
     raise AssertionError("carried on while you're in the game")
 except navigate.Stop:
     pass
+for start in (1, 2):                                       # both pages at once
+    n = navigate.Nav(None, 1, ec.Layout((0, 0, 1.0)), lambda: False, "test")
+    n.go_to = lambda s: turn(start)
+    n.tap = lambda b, e, step=None: turn(int(b[-1]))
+    assert n.stars_now() == {**W1, **W2}
 print("a star's floor: all right")

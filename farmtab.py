@@ -189,7 +189,7 @@ class FarmTab:
         marks = {id(t): m for t, m in zip(fm.tasks, fm.marks)}
         self.box.delete(0, "end")
         for i, t in enumerate(self.tasks):
-            m = "▶" if t is now else MARK.get(marks.get(id(t), ""), " ")
+            m = "▶" if t is now else "▷" if fm.on and i == fm.sub else MARK.get(marks.get(id(t), ""), " ")
             self.box.insert("end", f" {m} {i + 1}. {farming.title(t)}")
         if select is not None and 0 <= select < len(self.tasks):
             self.box.selection_set(select)
@@ -203,7 +203,7 @@ class FarmTab:
                 self.v_on.set(fm.on)
             if self.v_rep.get() != fm.repeat:
                 self.v_rep.set(fm.repeat)
-        now = (fm.on, fm.at, tuple(fm.marks), tuple(id(t) for t in self.tasks))
+        now = (fm.on, fm.at, fm.sub, tuple(fm.marks), tuple(id(t) for t in self.tasks))
         if now != self.shown:
             self.shown = now
             self.draw()
