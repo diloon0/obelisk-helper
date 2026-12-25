@@ -16,6 +16,9 @@ While a task bombs rainbow floors, the drones are set to pause on G.Rainbow floo
 they never pause (nothing would bomb the floor they'd be waiting on). Drones and chain bombs can also be paused
 altogether: that's for the veins in SPECIAL only, and every other task sets both going again.
 
+Spending doesn't set you back: when a count is lower after you were in the game than before, that much comes off the
+goals for it (spent, lower). Only you can spend, so a count that falls without you in the game changes nothing.
+
 This file only decides. Looking and tapping is done by a `game` object (navigate.Nav, or the pretend
 game in tests/test_farming.py). A look that can't be read is None = unknown, never "goal reached".
 """
@@ -42,6 +45,7 @@ RETRY, TRIES = 20.0, 6               # a step that didn't work or couldn't be re
 IDLE_LIMIT = {"star": 6 * 3600.0, "contracts": 12 * 3600.0}    # no change at all for this long = stuck (never for level and gold)
 IDLE_ELSE = 3 * 3600.0
 PACE, PACE_SLOW = 600.0, 3600.0      # the time left is worked out from the last 10 min; 1 h for what comes one at a time
+SPENT_GAP = 900.0                    # s of farming at the usual pace that are counted in when working out what you spent
 PACE_MIN = 120.0                     # s of counting before there's a first estimate
 
 
@@ -133,6 +137,9 @@ class Farm:
         self.on, self.repeat, self.tasks, self.marks = False, False, [], []
         self.at, self.finished = 0, False
         self.owe_untick = False          # we ticked Auto Complete and haven't unticked it yet
+        self.have = {}                   # the last count of what the list needs: key -> [count, when, your level (for gold)]
+        self.drops = {}                  # lower than before, seen once: key -> (count, how much was spent)
+        self.used, self.born, self.audit_t = 0.0, time.time(), 0.0      # you were last in the game; this started; others last looked at
         self.starts = []                 # for each task: the value when it began (None = not begun)
         self.worked = False              # something was farmed since the top of the list
         self.nagged = False              # you've been told it can't do its part
@@ -184,7 +191,7 @@ class Farm:
             self.forget()
 
     # ---------------------------------------------------------------- saved list
-    KEEP = ("on", "repeat", "tasks", "marks", "at", "finished", "owe_untick", "starts", "worked")
+    KEEP = ("on", "repeat", "tasks", "marks", "at", "finished", "owe_untick", "starts", "worked", "have")
 
     def load(self):
         try:
@@ -198,6 +205,8 @@ class Farm:
             if k in d:
                 setattr(self, k, d[k])
         self.tasks = tasks
+        if not isinstance(self.have, dict):
+            self.have = {}
         if not same or len(self.marks) != len(tasks) or not 0 <= self.at < max(1, len(tasks)):
             self.marks, self.at, self.starts, self.finished = [""] * len(tasks), 0, [None] * len(tasks), False
         if len(self.starts) != len(tasks):                           # saved before December 24, 7 PM: only the current task's
@@ -240,6 +249,11 @@ class Farm:
         self.tasks = list(tasks)
         self.marks = [old.get(id(t), "") for t in tasks]
         self.starts = [began.get(id(t)) for t in tasks]
+        for t in tasks:
+            if id(t) not in old:                          # a goal you just typed already allows for what you've spent
+                self.have.pop(self.key(t), None)
+                self.drops.pop(self.key(t), None)
+        self.audit_t = 0.0
         kept = [i for i, t in enumerate(tasks) if t is now]
         if kept:
             self.at = kept[0]
@@ -329,6 +343,10 @@ class Farm:
             did = self.check(now, game)
             if self.stay:                # Contracts stays open for the rest of the bars
                 return did
+            if self.ready and not self.fails and not self.finished:
+                self.audit(now, game)
+                if self.drops:           # seen once: make sure right away
+                    self.next = min(self.next, now + 1.0)
         game.home()                      # not reached when you took over (navigate.Stop): the game is yours then
         return True
 
@@ -475,6 +493,7 @@ class Farm:
 
     def begin(self, t, value, now):
         """The first good reading of a task sets its starting point. -> True if the goal is already reached."""
+        self.spent(t, value, now)
         if self.start is None:
             self.start = value
             self.save()
@@ -482,6 +501,78 @@ class Farm:
             self.reached(t, value)
             return True
         return False
+
+    # ---------------------------------------------------------------- what you spend
+    @staticmethod
+    def key(t):
+        """What a task counts, if that can be spent, else None."""
+        if t["kind"] == "level" or (t["kind"] == "contracts" and t.get("count") in ("done", "number")):
+            return None
+        return f"{t['kind']}/{t.get('item') or ''}"
+
+    def watched(self):
+        """The tasks whose goal goes down when you spend: the current one and what's still to come -> {key: [index, ...]}"""
+        out = {}
+        for i, t in enumerate(self.tasks):
+            if i >= self.at and not self.finished and self.key(t) and (t.get("count") != "more" or self.starts[i] is not None):
+                out.setdefault(self.key(t), []).append(i)
+        return out
+
+    def spent(self, t, value, now):
+        """A fresh count. Lower than the last one, and you were in the game in between: you spent some. It has to be seen
+        twice, and what was farmed meanwhile is counted in."""
+        key = self.key(t)
+        if key is None or self.finished:
+            return
+        had, level = self.have.get(key), self.game.top_bar("level") if t["kind"] == "gold" else None
+        prestige = bool(had and level and had[2] and level < had[2])                       # your gold is gone, but not spent
+        if not had or value >= had[0] or prestige or max(self.used, self.born) <= had[1]:
+            self.drops.pop(key, None)
+            self.have[key] = [value, now, level]
+            return
+        first = self.drops.get(key)
+        if first is None or value < first[0]:
+            farmed = (self.rate or 0) * min(SPENT_GAP, now - had[1]) if t is self.doing() else 0
+            self.drops[key] = (value, int(round(had[0] - value + farmed)))
+            return
+        del self.drops[key]
+        self.have[key] = [value, now, level]
+        self.lower(key, first[1])
+
+    def lower(self, key, n):
+        """You spent n: that much comes off the goals for it (and off where those tasks started: the progress stays)."""
+        t = None
+        for i in self.watched().get(key, ()):
+            t = self.tasks[i]
+            if t.get("count") != "more":
+                t["goal"] = max(1, t["goal"] - n)                    # (the same dict: the window has it too)
+            if self.starts[i] is not None:
+                self.starts[i] -= n
+            what = {"star": f"{t['item']} stars", "vein": t["item"], "gold": "gold", "contracts": "contract points"}.get(
+                t["kind"], f"{t['item']} {t['kind']}s")
+            self.log(f"Farming: you spent about {short(n)} {what}. " + (
+                f"They still count for \"{title(t)}\"." if t.get("count") == "more" else f"New goal: \"{title(t)}\"."))
+        if t:
+            self.save()
+
+    def audit(self, now, game):
+        """Look at what the tasks still to come need, too: after you were in the game, and every 15 minutes."""
+        all_, mine = self.watched(), self.key(self.doing())
+        for d in (self.have, self.drops):
+            for k in [k for k in d if k not in all_ and k != mine]:
+                del d[k]
+        rest = [self.tasks[ii[0]] for k, ii in all_.items() if k != mine and not k.startswith("contracts")]
+        if not rest or not (self.used > self.audit_t or now >= self.audit_t + SETUP_EVERY or any(self.key(t) in self.drops for t in rest)):
+            return
+        self.audit_t = now
+        for t in sorted(rest, key=lambda t: t["kind"] not in CHEAP):
+            if t["kind"] in CHEAP:
+                game.home()
+            value = self.measure(t, game)[0]
+            if value is None:
+                self.audit_t = now - SETUP_EVERY + RETRY_LOST        # (its last count is kept: nothing is missed)
+            else:
+                self.spent(t, value, now)
 
     def left(self, t, value):
         base = self.start if t.get("count") in ("more", "done") else 0
@@ -525,6 +616,9 @@ class Farm:
             return self.again(now, "couldn't read how much there is")
         self.fails, self.nagged, self.blocked = 0, False, None
         if self.begin(t, value, now):
+            return True
+        if self.key(t) in self.drops:                                # lower than before: nothing goes by it until it's seen again
+            self.next = now + 1.0
             return True
         self.worked = True
         seen = (value, c and c["number"])
@@ -642,7 +736,7 @@ class Farm:
             self.at, self.marks, self.worked = 0, [""] * len(self.tasks), False
             self.log("Farming: list finished - starting again from the top.")
         else:
-            self.finished = True
+            self.finished, self.have, self.drops = True, {}, {}
             why = " (every goal was already reached, so repeating it would do nothing)" if self.repeat else ""
             self.notify(f"Farming list finished{why}. Keeping the last task going.")
         self.save()

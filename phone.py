@@ -31,7 +31,7 @@ MAX_BODY = 4096
 
 # the log lines worth seeing on the phone; everything else stays out (above all anything about the lock)
 EVENTS = re.compile("|".join([
-    r"^Farming: (done|next|skipped|list finished|instructions received|from the phone)", r"^Farming: .*(stuck on|hasn't moved for)",
+    r"^Farming: (done|next|skipped|list finished|instructions received|from the phone|you spent)", r"^Farming: .*(stuck on|hasn't moved for)",
     r"^Contract [\d,]+ took ", r"^Collected a gift box", r"^Claimed ", r"^Caught a super star",
     r"^Helper (started|paused)\.", r"^From the phone: ", r"^The game (was closed|is back|still isn't open)"]))
 

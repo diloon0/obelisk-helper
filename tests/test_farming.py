@@ -640,6 +640,172 @@ def numbers_and_words():
     assert farming.problem(dict(kind="gold", goal=5, floor=63)) and farming.problem(dict(kind="gold", goal=5, bombing="auto"))
 
 
+def visit(f, g, secs=20.0, spend=(), gain=False):
+    """You're in the game for a while, and maybe buy something."""
+    for _ in range(int(secs / 5)):
+        f.back_off(); f.waiting = True
+        f.used = g.t
+        if gain:
+            g.pass_time(5.0)
+        else:
+            g.t += 5.0
+    for name, n in dict(spend).items():
+        if name == "points":
+            g.c["points"] -= n
+        else:
+            g.v[name] -= n
+    f.used, f.waiting = g.t, False
+    g.t += .2
+
+
+def lines(f):
+    return [m for m in f.said if "you spent" in m]
+
+
+@test
+def spending_lowers_the_goal():
+    g = Pretend(); g.v["Gemini"] = 675.0; g.rate["Gemini"] = 0
+    f = farm([T("star", 2636, "Gemini"), T("star", 9000, "Gemini"), T("gold", 5e12)])
+    run(f, g, 300)
+    assert f.value == 675 and not lines(f)
+    left = f.left(f.task(), f.value); same = f.task(); part = f.summary()["tasks"][0]["part"]
+    visit(f, g, spend={"Gemini": 528})
+    run(f, g, 15, tick=1.0)
+    assert f.value == 147 and f.task() is same and same["goal"] == 2108 and f.left(same, f.value) == left, (f.value, same)
+    assert f.tasks[1]["goal"] == 9000 - 528 and f.starts[0] == 675 - 528 and f.summary()["tasks"][0]["part"] == part
+    assert len(lines(f)) == 2 and "spent about 528 Gemini stars" in lines(f)[0] and "reach 2,108" in lines(f)[0], lines(f)
+    again = farming.Farm(print, print, f.path)                       # it's saved
+    assert again.tasks[0]["goal"] == 2108 and again.have["star/Gemini"][0] == 147
+    visit(f, g); run(f, g, 2000)                                     # once only
+    assert same["goal"] == 2108
+    visit(f, g, spend={"Gemini": 100}); run(f, g, 3, tick=1.0); visit(f, g, spend={"Gemini": 20}); run(f, g, 15, tick=1.0)
+    assert same["goal"] == 1988, same                                # twice, quickly after each other
+
+
+@test
+def farmed_while_you_were_in_the_game():
+    g = Pretend(); g.v["Gemini"] = 675.0; g.rate["Gemini"] = 4 / 60
+    f = farm([T("star", 2636, "Gemini"), T("gold", 5e12)])
+    run(f, g, 900)
+    visit(f, g, 480, {"Gemini": 528}, gain=True); run(f, g, 15, tick=1.0)
+    assert abs(f.task()["goal"] - 2108) <= 5, f.task()
+
+
+@test
+def not_spending():
+    g = Pretend(); g.v["Gemini"] = 675.0; g.rate["Gemini"] = 0
+    f = farm([T("star", 2636, "Gemini"), T("gold", 5e12)])
+    run(f, g, 300); g.v["Gemini"] = 100.0; run(f, g, 300)            # you weren't in the game
+    assert f.task()["goal"] == 2636 and not lines(f)
+    visit(f, g)
+    real, looks = g.resource, []
+    g.resource = lambda *a: (looks.append(1), 7.0 if len(looks) == 1 else real(*a))[1]       # one wrong reading
+    run(f, g, 300)
+    assert looks and f.task()["goal"] == 2636 and not lines(f)
+    visit(f, g, spend={"Gemini": -50}); run(f, g, 300)
+    assert f.task()["goal"] == 2636
+    visit(f, g, spend={"Gemini": 30})                                # not readable at first: noticed later
+    g.resource = real; g.blind.add("Gemini"); run(f, g, 30); g.blind.clear(); run(f, g, 60, tick=1.0)
+    assert 2598 <= f.task()["goal"] <= 2606 and not f.told           # (that jump of 50 looked like a pace)
+
+
+@test
+def the_goal_you_type_counts():
+    """You spent some and changed the goal yourself: not taken off a second time."""
+    g = Pretend(); g.v["Gemini"] = 675.0; g.rate["Gemini"] = 0
+    f = farm([T("star", 2636, "Gemini"), T("gold", 5e12)])
+    run(f, g, 300)
+    visit(f, g, spend={"Gemini": 528})
+    f.set_tasks([T("star", 2108, "Gemini"), f.tasks[1]]); run(f, g, 300)
+    assert f.task()["goal"] == 2108 and not lines(f)
+    visit(f, g, spend={"Gemini": 47}); run(f, g, 300)
+    assert f.task()["goal"] == 2061
+    f.set_tasks([f.tasks[0], f.tasks[1], T("vein", 5000, "Beach Veins")])       # something else changed: still noticed
+    visit(f, g, spend={"Gemini": 50}); run(f, g, 300)
+    assert f.task()["goal"] == 2011
+
+
+@test
+def spending_what_a_later_task_needs():
+    g = Pretend(); g.v["Beach Veins"] = 1000.0; g.v["Gemini"] = 100.0; g.rate["Gemini"] = 0
+    f = farm([T("star", 500, "Gemini"), T("vein", 5000, "Beach Veins"), T("vein", 300, "Beach Veins", count="more"), T("ore", 9e6, "Tin"), T("gold", 5e12)])
+    run(f, g, 200)
+    assert f.at == 0 and set(f.have) == {"star/Gemini", "vein/Beach Veins", "ore/Tin", "gold/"}, f.have
+    visit(f, g, spend={"Beach Veins": 400, "Tin": 1e6}); run(f, g, 30, tick=1.0)
+    assert [t["goal"] for t in f.tasks] == [500, 4600, 300, 8e6, 5e12] and len(lines(f)) == 2, f.said
+    used = g.uses; run(f, g, 600)                                    # and it doesn't look at those all the time
+    assert g.uses - used < 80, g.uses - used
+    visit(f, g, spend={"Beach Veins": 599}); run(f, g, 30, tick=1.0)
+    assert f.tasks[1]["goal"] == 4001
+
+
+@test
+def spending_while_some_more_are_farmed():
+    g = Pretend(); g.v["Gemini"] = 1000.0; g.rate["Gemini"] = 0
+    f = farm([T("star", 20000, "Gemini", count="more"), T("gold", 5e12)])
+    run(f, g, 200); g.v["Gemini"] += 300; run(f, g, 200)
+    visit(f, g, spend={"Gemini": 1250}); run(f, g, 200)
+    assert f.task()["goal"] == 20000 and 19600 <= f.left(f.task(), f.value) <= 19700 and "still count" in lines(f)[0]
+
+
+@test
+def spending_while_paused_or_closed():
+    g = Pretend(); g.v["Gemini"] = 675.0; g.rate["Gemini"] = 0
+    f = farm([T("star", 2636, "Gemini"), T("gold", 5e12)])
+    run(f, g, 300)
+    g.v["Gemini"] -= 100; f.used = g.t = g.t + 3000                  # paused: nothing was called at all
+    run(f, g, 60)
+    assert f.task()["goal"] == 2536
+    said = []
+    n = farming.Farm(said.append, said.append, f.path)               # closed, spent, opened again
+    n.said, n.told = said, []
+    g.v["Gemini"] -= 100; g.t += 500; n.born = g.t; g.t += 5
+    run(n, g, 60)
+    assert n.task()["goal"] == 2436, said
+
+
+@test
+def gold_and_a_prestige():
+    g = Pretend(); g.v["gold"] = 1e9; g.rate["gold"] = 0
+    f = farm([T("gold", 5e9), T("level", 500)])
+    run(f, g, 100); visit(f, g, spend={"gold": 4e8}); run(f, g, 60)
+    assert f.task()["goal"] == 4.6e9
+    visit(f, g, spend={"gold": 5e8, "level": 30}); run(f, g, 60)
+    assert f.task()["goal"] == 4.6e9 and len(lines(f)) == 1
+    visit(f, g, spend={"gold": 5e7}); run(f, g, 60)
+    assert f.task()["goal"] == 4.55e9
+    f.skip(); run(f, g, 60); visit(f, g, spend={"level": 30}); run(f, g, 60)
+    assert f.task()["goal"] == 500
+
+
+@test
+def contract_points():
+    g = Pretend()
+    f = farm([T("contracts", 900, count="points", bombing="rainbow")])
+    run(f, g, 60); visit(f, g, spend={"points": 200}); run(f, g, 60)
+    assert f.task()["goal"] == 700 and not f.finished
+    f = farm([T("contracts", 900, count="number", bombing="rainbow")])
+    run(f, g, 60); g.c["number"] -= 5; visit(f, g); run(f, g, 60)
+    assert f.task()["goal"] == 900 and not lines(f)
+
+
+@test
+def finished_or_done_tasks_keep_their_goal():
+    g = Pretend(); g.v["Gemini"] = 675.0; g.rate["Gemini"] = 0
+    f = farm([T("star", 600, "Gemini"), T("star", 700, "Gemini")])
+    run(f, g, 60)
+    assert f.at == 1
+    visit(f, g, spend={"Gemini": 650}); run(f, g, 60)
+    assert [t["goal"] for t in f.tasks] == [600, 50] and f.at == 1
+    g.v["Gemini"] = 60.0; run(f, g, 200)
+    assert f.finished and not f.have
+    visit(f, g, spend={"Gemini": 40}); run(f, g, 2000)
+    assert [t["goal"] for t in f.tasks] == [600, 50]
+    g.v["Gemini"] = 3000.0; f = farm([T("star", 5000, "Virgo"), T("star", 2727, "Gemini")]); g.stars["Virgo"] = 60; g.v["Virgo"] = 0.0
+    run(f, g, 60); visit(f, g, spend={"Gemini": 2900}); run(f, g, 60)          # more than its goal: still done when its turn comes
+    assert f.tasks[1]["goal"] == 1
+
+
 def main():
     bad = 0
     for t in tests:

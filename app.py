@@ -326,6 +326,7 @@ class Engine(threading.Thread):
 
     def tick(self, now):
         self.farm.do_orders()
+        self.farm.used = self.clicks.last_used
         self.read_inbox(now)
         self.star_hold = False
         self.tick_stage = "no window"

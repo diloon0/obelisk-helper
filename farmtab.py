@@ -20,7 +20,7 @@ class FarmTab:
     def __init__(self, app, nb, colours):
         self.app, self.farm = app, app.engine.farm
         self.tasks = list(self.farm.tasks)
-        self.shown = None
+        self.shown, self.goals = None, {}
         card, fg, muted, warn = colours
         self.f = f = ttk.Frame(nb, padding=(0, 8))
         nb.add(f, text="Farming")
@@ -203,7 +203,14 @@ class FarmTab:
                 self.v_on.set(fm.on)
             if self.v_rep.get() != fm.repeat:
                 self.v_rep.set(fm.repeat)
-        now = (fm.on, fm.at, fm.sub, tuple(fm.marks), tuple(id(t) for t in self.tasks))
+        goals = {id(t): t["goal"] for t in self.tasks}
+        i = self.chosen()
+        if i is not None and self.goals.get(id(self.tasks[i]), goals[id(self.tasks[i])]) != goals[id(self.tasks[i])]:
+            was, t = self.goals[id(self.tasks[i])], self.tasks[i]        # you spent some: the form shows the new goal too
+            if self.v["goal"].get() == farming.short(was).replace(",", ""):
+                self.v["goal"].set(farming.short(t["goal"]).replace(",", ""))
+        self.goals = goals
+        now = (tuple(goals.values()), fm.on, fm.at, fm.sub, tuple(fm.marks), tuple(id(t) for t in self.tasks))
         if now != self.shown:
             self.shown = now
             self.draw()
