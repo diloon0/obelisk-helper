@@ -64,13 +64,13 @@ function show(s) {
   if (cur) {
     const known = cur.value !== undefined, part = Math.round(1000 * (cur.part || 0)) / 10;
     $('cur-title').textContent = cur.title;
-    $('cur-why').hidden = cur === main;
-    $('cur-why').textContent = cur === main ? '' : `${main.task.item} is probably on a locked floor right now, so this is farmed until the stars move.`;
+    $('cur-why').hidden = !f.why;
+    $('cur-why').textContent = f.why;
     $('bar').hidden = cur.part === undefined;
     $('bar').firstElementChild.style.width = part + '%';
     $('bar').setAttribute('aria-valuenow', part);
     $('cur-count').textContent = known ? `${cur.value} now, ${cur.left} to go` + (cur.part === undefined ? '' : ` (${part}%)`) :
-      f.status.replace(/^Task \d+ of \d+: /, '').replace(/^./, c => c.toUpperCase());
+      f.why && cur === main ? '' : f.status.replace(/^Task \d+ of \d+: /, '').replace(/^./, c => c.toUpperCase());
     $('cur-eta').textContent = s.mode === 'running' && !s.frozen ? f.eta : '';
   }
   $('list-note').textContent = !f.tasks.length ? 'The list is empty.' : !f.on ? 'The list is switched off.' :
@@ -268,7 +268,7 @@ function say(text, bad) {
 function drawList(f) {
   list = f;
   if (f.rev !== drawn) open = -1;                       // another list than the one you were looking at
-  const key = open + '/' + f.tasks.findIndex(t => t.meanwhile);
+  const key = open + '/' + f.tasks.findIndex(t => t.meanwhile) + !!f.why;
   if (f.rev === drawn && key === $('tasks').dataset.key) return;
   drawn = f.rev;
   $('tasks').dataset.key = key;
@@ -279,7 +279,7 @@ function drawList(f) {
     const li = el('li', t.now ? 'now' : t.mark ? 'over ' + t.mark : ''), b = el('button', 'task');
     b.type = 'button';
     b.setAttribute('aria-expanded', i === open);
-    b.append(el('span', 'n', i + 1), el('span', '', t.title), el('span', 'm', t.meanwhile ? 'meanwhile' : t.now && !f.finished ? f.tasks.some(x => x.meanwhile) ? 'waiting' : 'now' : MARKS[t.mark] || ''));
+    b.append(el('span', 'n', i + 1), el('span', '', t.title), el('span', 'm', t.meanwhile ? 'meanwhile' : t.now && !f.finished ? f.why ? 'waiting' : 'now' : MARKS[t.mark] || ''));
     b.onclick = () => { open = open === i ? -1 : i; drawList(list); $('tasks').children[i].firstChild.focus({ preventScroll: true }); };
     li.append(b);
     if (i === open) li.append(actions(f, i));

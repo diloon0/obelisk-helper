@@ -229,7 +229,7 @@ class Nav:
 
     def floor(self, go=None):
         """The floor the mine is on, from the floor list; with `go`, travel there first if it isn't.
-        The floor's button is only tapped while it's red (another floor). -> the floor, or None."""
+        The floor's button is only tapped while it's red (another floor). -> the floor, 0 if `go` is locked, or None."""
         at = self.go_to("floors")
         if not at:
             return None
@@ -251,9 +251,10 @@ class Nav:
         else:
             return None
         t0 = time.perf_counter()
-        st = self.settled(lambda im, L: readers.floor_state(im, L, go), [self.FLOOR_LIST])
+        st = self.settled(lambda im, L: readers.floor_state(im, L, go) or
+                          ("locked" if (readers.last_floor(im, L, page) or go) < go else None), [self.FLOOR_LIST])
         if st != "other":
-            return go if st == "here" else None
+            return {"here": go, "locked": 0}.get(st)
         x, y = self.L.pt(*readers.floor_spot(go))
         looks = 0
         for tries in range(1, TRIES + 1):
@@ -469,6 +470,15 @@ class Nav:
                            lambda im, L: readers.floor_banner(im, L) == floor, most=1)
                 or self.floor(floor) == floor)
 
+    def deepest(self):
+        """The deepest floor that's unlocked, or None if the floor list can't be read."""
+        at = self.go_to("floors")
+        if not at:
+            return None
+        if at == "floors_w1" and not self.tap("world2", "floors", "floor list page"):
+            return None
+        return self.settled(lambda im, L: readers.last_floor(im, L, 2), [self.FLOOR_LIST])
+
     def stars_now(self):
         """{star: the floor it's on right now} for every floor in the list, or None if it can't be read. The game shows
         nothing of locked floors (after a prestige), nor of the stars on them."""
@@ -485,6 +495,7 @@ class Nav:
                 world = 3 - world
                 if not self.tap(f"world{world}", "floors_w1" if world == 1 else "floors", "floor list page"):
                     return None
+        steps.record(self.procedure, "stars listed", True, 1, 0, 0, 0, " ".join(f"{k}:{v}" for k, v in out.items()))
         return out
 
     def star_floor(self, name):

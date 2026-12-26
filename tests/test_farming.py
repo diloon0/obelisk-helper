@@ -22,7 +22,7 @@ class Pretend:
         self.v = {"level": 174.0, "gold": 1e9, "Lapis": 1e6, "Gemini": 100.0, "Beach Veins": 1000.0, "Tin": 5e6}
         self.rate = {"level": 0, "gold": 1e6, "Lapis": 1000.0, "Gemini": .01, "Beach Veins": 1.0, "Tin": 0}
         self.needs_floor = {"Lapis": 43, "Beach Veins": 50, "Gemini": 60}
-        self.stars = {"Gemini": 60}
+        self.stars, self.last = {"Gemini": 60}, 62        # the deepest unlocked floor
         self.c = {"number": 635, "points": 336, "have": 0.0, "need": 60000.0, "floor": 30}
         self.blind, self.broken, self.takeover, self.menu = set(), set(), 0, False
         self.drones, self.paused = "off", {"drones": False, "chain bombs": False}
@@ -96,10 +96,15 @@ class Pretend:
     def floor(self, go=None):
         if not self.use("floors"):
             return None
+        if go and go > self.last:
+            return 0
         if go and go != self.fl:
             self.fl = go
             self.travels += 1
         return self.fl
+
+    def deepest(self):
+        return None if not self.use("floors") else self.last
 
     def stars_now(self):
         return None if not self.use("floors") else dict(self.stars)
@@ -155,7 +160,7 @@ def run(f, g, secs, until=lambda: False, tick=5.0):
         if g.auto:
             assert g.cherry
         if f.on and f.ready:
-            assert set(g.paused.values()) == {f.task().get("item") == "Valley Veins"}, "drones / chain bombs"
+            assert set(g.paused.values()) == {f.doing().get("item") == "Valley Veins"}, "drones / chain bombs"
             assert g.drones == ("g_rainbow" if f.bombing() == "rainbow" else "off"), "drones pause on the wrong thing"
         if f.contracting() is False and not f.owe_untick:
             assert not g.ticked, "Auto Complete left ticked"
@@ -373,11 +378,63 @@ def another_star_meanwhile():
 
 @test
 def no_star_can_be_reached():
-    f, g = star_list(5000); g.stars = {}
+    f, g = star_list(5000); g.stars = {}; del f.tasks[1], f.marks[1], f.starts[1]
     g.fl = 40
-    run(f, g, 600); assert g.fl == 40 and f.sub is None and f.at == 0 and sum("waiting for the stars" in s for s in f.said) == 1
+    run(f, g, 600); assert g.fl == 40 and f.sub is None and f.at == 0 and sum("waiting until the stars move" in s for s in f.said) == 1
+    assert f.value is None and "Waiting" in f.status() and "the helper waits until the stars move" in f.summary()["why"], f.status()
+    f, g = star_list(5000); g.stars = {}; g.fl = 40             # with a vein in the list: that, then
+    run(f, g, 600); assert (f.sub, g.fl, f.at) == (1, 54, 0) and "farming Beach Veins until the stars move" in "".join(f.said), f.said
     g.stars = {"Virgo": 23}; run(f, g, 1900); assert (f.sub, g.fl) == (3, 23)
     g.stars = {"Virgo": 23, "Aries": 8}; run(f, g, 1900); assert (f.sub, g.fl) == (2, 8)     # the first in the list that can
+
+
+@test
+def the_last_star_cant_be_reached():
+    g = Pretend(); g.v.update(Virgo=5.0, Aries=5.0, Leo=5.0); g.rate.update(Virgo=0, Aries=0, Leo=0)       # Dec 26, 1 AM: stood
+    f = farm([T("star", 1, "Virgo"), T("star", 1, "Aries"), T("star", 20000, "Gemini", count="more")])      # still for 30 min
+    run(f, g, 200, lambda: f.at == 2 and f.value); assert g.fl == 60 and f.starts[2] == 100, (f.at, g.fl, f.starts)
+    g.stars = {"Virgo": 9, "Aries": 12, "Leo": 3}; run(f, g, 1900)
+    s = f.summary(); assert (g.fl, f.at, f.sub, f.star, f.starts[2]) == (12, 2, None, "Aries", 100) and "Meanwhile Aries stars" in f.status()
+    assert s["why"] == "Gemini is probably on a locked floor right now, so Aries stars are collected until the stars move."
+    assert "value" not in s["tasks"][2] and not s["eta"] and s["tasks"][2]["now"] and not any(t.get("meanwhile") for t in s["tasks"])
+    n = len(f.said); f.back_off(); run(f, g, 1000); assert len(f.said) == n
+    g.stars = {"Leo": 3}; run(f, g, 1900); assert (g.fl, f.star) == (3, "Leo")                             # not in the list: better than nothing
+    g.stars = {"Gemini": 29, "Aries": 12}; g.needs_floor["Gemini"] = 29
+    run(f, g, 1900); assert (g.fl, f.star, f.out, f.starts[2]) == (29, None, "", 100) and f.value and not f.summary()["why"]
+    g.stars = {"Aries": 12}; run(f, g, 1900); assert f.star == "Aries"
+    f.set_tasks(f.tasks + [T("gold", 9e12)]); run(f, g, 60); assert f.sub == 3 and f.star is None and f.at == 2      # a task you add goes first
+    f.set_tasks(f.tasks[:3]); run(f, g, 60); assert (f.star, f.sub, f.at) == ("Aries", None, 2)
+    g.broken.add("bombs"); f.back_off(); run(f, g, 200); assert f.at == 2 and f.marks[2] == "" and not f.finished and not f.told
+    g.broken.clear(); run(f, g, 1900); assert f.star == "Aries"
+    f.skip(); run(f, g, 60); assert f.finished and f.out and f.star == "Aries"                             # the end of the list keeps on, too
+
+
+@test
+def locked_floors_wait():
+    def new(*more):
+        g = Pretend(); g.last = 53; g.stars = {"Aries": 8}; g.v.update({"Valley Veins": 92173.0, "Aries": 5.0, "Tin": 5e6, "Cocore": 1.0}); g.rate["Cocore"] = 0; g.rate["Valley Veins"] = 10.0
+        g.needs_floor["Valley Veins"] = 56; g.rate["Aries"] = 0
+        return g, farm([T("vein", 118400, "Valley Veins", bombing="auto", bomb="veinmorpher"), T("contracts", 700, count="number"), *more])
+    g, f = new(T("ore", 9e9, "Cocore"), T("ore", 9e9, "Tin", 18, "auto", "plenty"))       # Dylan, Dec 25: 56 was locked
+    run(f, g, 60); s = f.summary()
+    assert (f.at, f.sub, g.fl, g.auto, g.ticked) == (0, 3, 18, "plenty", False) and not any(g.paused.values()), (f.sub, g.fl, g.auto)
+    assert s["why"] == "Floor 56 is locked right now, so this is farmed until it opens." and s["tasks"][3]["meanwhile"] and s["tasks"][3]["value"]
+    assert "floor 56 is locked. Meanwhile Tin: 5m now" in f.status() and sum("locked" in x for x in f.said) == 1 and not f.told, (f.status(), f.said)
+    n = g.travels; run(f, g, 4000); assert (f.at, f.sub, g.travels, len(f.marks)) == (0, 3, n, 4) and sum("locked" in x for x in f.said) == 1
+    g.last = 57; f.back_off()                                                              # you opened it: noticed as soon as you leave
+    run(f, g, 30, lambda: f.ready); assert (g.fl, f.sub, g.auto, f.out) == (56, None, "veinmorpher", "") and all(g.paused.values())
+    run(f, g, 5000, lambda: f.at == 1); assert f.marks[0] == "done"
+    g, f = new(T("ore", 9e9, "Tin", 18)); run(f, g, 60); g.last = 60; run(f, g, 1000); assert g.fl == 56     # or within 15 minutes
+    g, f = new(); run(f, g, 60); assert (f.star, g.fl, f.at) == ("Aries", 8, 0)              # only Contracts below it: any star
+    g.stars = {"Aries": 26}; run(f, g, 1900); assert g.fl == 26
+    f.skip(); assert (f.at, f.out, f.star, f.shut) == (1, "", None, None)
+    g, f = new(); g.stars = {}; run(f, g, 60); assert "Waiting" in f.status() and f.at == 0 and f.marks[0] == ""
+    g = Pretend(); g.last = 53; f = farm([T("vein", 9e9, "Beach Veins")]); run(f, g, 60)    # floors 49 to 54: the deepest open one
+    assert g.fl == 53 and not f.out and f.ready
+    g = Pretend(); g.last = 48; f = farm([T("vein", 9e9, "Beach Veins"), T("gold", 9e12)]); run(f, g, 60)
+    assert f.sub == 1 and f.value and "every floor with Beach Veins is locked" in f.status() and "Meanwhile Gold" in f.status(), f.status()
+    g.broken.add("floors"); f.back_off(); run(f, g, 90); assert f.at == 0 and not f.told, f.told
+    g.broken.clear(); run(f, g, 1900); assert f.sub == 1 and f.at == 0
 
 
 @test
@@ -393,7 +450,7 @@ def editing_with_a_stand_in():
     f, g = star_list(); run(f, g, 120); a, b, c, d = f.tasks
     f.set_tasks([a, d, c, b]); run(f, g, 60); assert (f.at, f.sub, g.fl) == (0, 1, 23) and f.starts[2] == 337      # Virgo comes first now
     f.set_tasks([a, c, b]); assert f.sub is None; run(f, g, 60); assert (f.sub, g.fl) == (1, 8)
-    f.set_tasks([c, a, b]); run(f, g, 60); assert (f.at, f.sub) == (1, None)      # it's above now: nothing left to stand in
+    f.set_tasks([c, a, b]); run(f, g, 60); assert (f.at, f.sub) == (1, 2)      # it's above now: the vein is all that's left to stand in
     f.switch(False); assert f.bombing() is None and f.status() == "Off" and not any(t.get("meanwhile") for t in f.summary()["tasks"])
     f.rewind(); assert f.starts == [None] * 3
     f, g = star_list(); run(f, g, 120); f.set_tasks([f.tasks[2]]); assert f.sub is None and f.at == 0 and f.task()["item"] == "Aries"

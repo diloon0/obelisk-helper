@@ -271,6 +271,13 @@ def floor_on_page(img, L, world):
     return FIRST[world] + st.index("here") if n == 1 else 0 if n == 0 and st.count("other") >= 5 else None
 
 
+def last_floor(img, L, world):
+    """The deepest floor on the page showing: the game lists the unlocked ones only, without gaps. None = unclear."""
+    st = [floor_state(img, L, n) for n in range(FIRST[world], LAST[world] + 1)]
+    n = st.index(None) if None in st else len(st)
+    return FIRST[world] + n - 1 if n and not any(st[n:]) else None
+
+
 STAR_TILES = os.path.join(HERE, "readers_stars.npz")     # each star's symbol, 10 x 10 (tools_glyphs.py)
 
 

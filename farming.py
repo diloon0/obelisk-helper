@@ -16,6 +16,9 @@ While a task bombs rainbow floors, the drones are set to pause on G.Rainbow floo
 they never pause (nothing would bomb the floor they'd be waiting on). Drones and chain bombs can also be paused
 altogether: that's for the veins in SPECIAL only, and every other task sets both going again.
 
+A task that can't be reached waits: its floor is locked (after a prestige), or its star is on a locked floor. The next
+task below it that can be reached is farmed meanwhile (never Contracts); with none, another star is collected.
+
 Spending doesn't set you back: when a count is lower after you were in the game than before, that much comes off the
 goals for it (spent, lower). Only you can spend, so a count that falls without you in the game changes nothing.
 
@@ -148,7 +151,11 @@ class Farm:
         self.fresh()
         self.load()
 
-    sub = None             # the task that's farmed meanwhile, while the current one's star is on a locked floor
+    out = ""               # why the current task can't be reached right now ("floor 56 is locked"); "" = it can
+    sub = None             # the task that's farmed meanwhile
+    star = None            # or, with no such task, just any star that's collected meanwhile
+    shut = None            # the current task's floors, when they turned out to be locked
+    shut_t = 0.0
     no_sub = 0.0           # no such stand-in before then (the last one didn't work)
 
     @property
@@ -168,7 +175,7 @@ class Farm:
     def fresh(self):
         """Forget what was confirmed: set up and check again, soon."""
         self.ready, self.next, self.fails, self.why = False, 0.0, 0, ""
-        self.sub, self.no_sub = None, 0.0
+        self.sub, self.star, self.out, self.shut, self.no_sub = None, None, "", None, 0.0
         self.forget()
         self.setup_t = None
         self.blocked = None                          # (why, waits for a menu to go): the list can't go on
@@ -184,10 +191,10 @@ class Farm:
         self.counts, self.rate, self.told_eta = [], None, False      # (when, value) of the last checks, for the time left
         self.armed = False                           # rainbow bombing may go: autobomb off, drones pause on G.Rainbow
 
-    def stand_in(self, i):
-        """Farm task `i` meanwhile; None = back to the current task."""
-        if i != self.sub:
-            self.sub = i
+    def stand_in(self, i, star=None, out=""):
+        """Farm task `i`, or collect `star`, meanwhile; neither and no `out` = back to the current task."""
+        if (i, star, out) != (self.sub, self.star, self.out):
+            self.sub, self.star, self.out = i, star, out
             self.forget()
 
     # ---------------------------------------------------------------- saved list
@@ -266,6 +273,7 @@ class Farm:
                     self.sub = there[0]
                 else:
                     self.stand_in(None)
+            if self.out or sub is not now:
                 self.ready, self.next = False, 0.0        # the order may have changed: choose again
         else:
             self.at, self.finished = (at if at < len(tasks) else 0), False
@@ -306,7 +314,17 @@ class Farm:
 
     def doing(self):
         """The task being farmed: the current one, or its stand-in."""
+        if self.star:
+            return {"kind": "star", "item": self.star, "goal": 1, "count": "more"}
         return self.task() if self.sub is None else self.tasks[self.sub]
+
+    def until(self):
+        return "until the stars move" if self.task()["kind"] == "star" else "until it opens"
+
+    def meanwhile(self):
+        """What's farmed instead of the current task, in a word or two; "" when nothing is."""
+        t = self.doing()
+        return f"{self.star} stars" if self.star else "" if self.sub is None else t.get("item") or KINDS[t["kind"]]
 
     def bombing(self):
         """The bombing of the task being farmed, or None when the list isn't running (the floor bomber is yours then)."""
@@ -381,8 +399,8 @@ class Farm:
                 self.notify(f"Farming is waiting: {why}. It carries on by itself once that's closed.")
             return True
         self.fails = 0
-        if self.sub is not None:                                     # only the stand-in's trouble: the current task goes on waiting
-            self.log(f"Farming: couldn't farm \"{title(self.doing())}\" meanwhile: {why}.")
+        if self.meanwhile():                                         # only the stand-in's trouble: the current task goes on waiting
+            self.log(f"Farming: couldn't farm {self.meanwhile()} meanwhile: {why}.")
             self.stand_in(None)
             self.no_sub, self.ready = (now // 1800 + 1) * 1800, False      # the next time the stars move
             return True
@@ -399,11 +417,9 @@ class Farm:
 
     def set_up(self, now, game):
         """Auto Complete, floor and bombing as this task wants them - each only touched if it isn't already."""
-        go = None
-        if self.task()["kind"] == "star":
-            go = self.find_star(now, game)
-            if go is None:
-                return self.again(now, "couldn't read the floor list")
+        go = self.choose(now, game)
+        if go is None:
+            return self.again(now, "couldn't read the floor list")
         t = self.doing()
         pause = SPECIAL.get(t.get("item"), {}).get("paused", False)
         for what in () if pause else readers.PAUSES:
@@ -438,15 +454,27 @@ class Farm:
             if go is None:
                 return self.again(now, "couldn't read which floor the contract needs")
         elif t["kind"] != "star":
-            go = None if t["kind"] == "contracts" else t.get("floor") or SPECIAL.get(t.get("item"), {}).get("floor")
-            has_it = readers.FLOORS.get(t.get("item"))
-            if go is None and has_it:
+            ways = self.floors(t) or [None]
+            go = ways[-1]
+            if len(ways) > 1:
                 now_on = game.floor()
                 if now_on is None:
                     return self.again(now, "couldn't read the floor list")
-                go = now_on if now_on in has_it else has_it[-1]
-        if go and game.floor(go) != go:
-            return self.again(now, f"couldn't get to floor {go}")
+                go = now_on if now_on in ways else go
+        at = game.floor(go) if go else go
+        if at == 0 and go and not c and t["kind"] != "star":         # locked: the deepest of its floors that isn't?
+            deep = game.deepest() if len(ways) > 1 else 0
+            if deep is None:
+                return self.again(now, "couldn't read the floor list")
+            if deep >= ways[0]:
+                go = max(f for f in ways if f <= deep)
+                at = game.floor(go)
+            elif not self.meanwhile():                               # none: it waits, and something else is farmed
+                self.next = now if now - self.shut_t > 60 else now + RETRY
+                self.shut, self.shut_t = ways, now
+                return True
+        if go and at != go:
+            return self.again(now, f"floor {go} is locked" if at == 0 else f"couldn't get to floor {go}")
         if c:
             self.contract = (c["number"], go)
         if t.get("bombing") != "rainbow":
@@ -461,41 +489,84 @@ class Farm:
                 return self.again(now, f"couldn't autobomb with the {readers.BOMB_NAMES[want]} and cherries saved" if want
                                   else "couldn't stop the autobomb")
         if go and go != self.where:
-            self.log(f"Farming: \"{title(t)}\" on floor {go}.")
+            self.log(f"Farming: {self.star} stars on floor {go}." if self.star else f"Farming: \"{title(t)}\" on floor {go}.")
         self.where = go or self.where
         self.ready, self.setup_t, self.fails, self.next, self.nagged, self.blocked = True, now, 0, now, False, None
         self.save()
         return True
 
-    def find_star(self, now, game):
-        """The floor for the current task's star. On none that's in the list (each star is always somewhere: then it's on
-        a locked floor), the next star task that is on one stands in until the stars move. -> 0: none. None: unreadable."""
-        want = self.task()["item"]
-        go = game.star_floor(want)
+    @staticmethod
+    def floors(t):
+        """The floors a task can be farmed on (stars and contracts: they move); None = any floor will do."""
+        f = t.get("floor") or SPECIAL.get(t.get("item"), {}).get("floor")
+        return None if t["kind"] in ("star", "contracts") else [f] if f else readers.FLOORS.get(t.get("item"))
+
+    def choose(self, now, game):
+        """The current task, or what's farmed while it can't be reached (each star is always somewhere: when it's on no
+        floor in the list, it's on a locked one). -> its star's floor; 0: it isn't a star, or there's nothing. None: unreadable."""
+        t = self.task()
+        star, item = t["kind"] == "star", t.get("item") or KINDS[t["kind"]]
+        if star:
+            go = game.star_floor(item)
+        elif self.shut:
+            go = game.deepest()
+            go = go if go is None else int(go >= self.shut[0])
+        else:
+            go = 1                                                   # as far as we know: it shows on the way there
         if go is None:
             return None
+        i = extra = None
+        if not go:
+            got = self.instead(now, game)
+            if got is None:
+                return None
+            i, extra, floor = got
+            if i == self.at:                                         # the stars moved between the two looks
+                go = floor
         if go:
-            if self.sub is not None:
-                self.log(f"Farming: {want} can be reached again.")
+            if self.out:
+                self.log(f"Farming: {item} can be reached again.")
+            self.shut = None
             self.stand_in(None)
-            return go
-        others = [] if self.finished or now < self.no_sub else [
-            i for i, t in enumerate(self.tasks) if i > self.at and t["kind"] == "star" and t["item"] != want]
-        on = game.stars_now() if others else {}
+            return go if star else 0
+        out = f"{item} is probably on a locked floor" if star else (
+            f"floor {self.shut[0]} is locked" if len(self.shut) == 1 else f"every floor with {item} is locked")
+        news = (i, extra, out) != (self.sub, self.star, self.out)
+        self.stand_in(i, extra, out)
+        if news:
+            self.log(f"Farming: {out} right now - " + (f"farming {self.meanwhile()}" if self.meanwhile() else "waiting") + f" {self.until()}.")
+        if not self.meanwhile():
+            self.where = 0
+        return floor
+
+    def instead(self, now, game):
+        """What to farm while the current task can't be reached -> (task or None, star or None, its star's floor), or None
+        if the floor list can't be read. For a star, another star's task goes first."""
+        if now < self.no_sub:
+            return None, None, 0
+        main, on, deep = self.task(), game.stars_now(), None
         if on is None:
             return None
-        if want in on:                                               # the stars moved between the two looks
-            self.stand_in(None)
-            return on[want]
-        i = next((i for i in others if self.tasks[i]["item"] in on), None)
-        if i != self.sub or self.where is None:
-            self.log(f"Farming: {want} is probably on a locked floor right now - " + (
-                "waiting for the stars to move." if i is None else f"farming {self.tasks[i]['item']} until the stars move."))
-        self.stand_in(i)
-        if i is None:
-            self.where = 0
-            return 0
-        return on[self.tasks[i]["item"]]
+        if main["kind"] == "star" and main["item"] in on:
+            return self.at, None, on[main["item"]]
+        below = [] if self.finished else list(range(self.at + 1, len(self.tasks)))
+        if main["kind"] == "star":
+            below.sort(key=lambda i: self.tasks[i]["kind"] != "star")
+        for i in below:
+            t = self.tasks[i]
+            if t["kind"] == "star" and t["item"] in on:
+                return i, None, on[t["item"]]
+            if t["kind"] in ("star", "contracts"):                   # (Contracts: its box would have to be ticked and unticked)
+                continue
+            ways = self.floors(t)
+            deep = game.deepest() if ways and deep is None else deep
+            if ways and deep is None:
+                return None
+            if not ways or ways[0] <= deep:
+                return i, None, 0
+        had = [t["item"] for t in reversed(self.tasks[:self.at]) if t["kind"] == "star"]
+        star = next((s for s in had + readers.STARS if s in on), None)      # the list's own stars first, the latest one before
+        return None, star, on.get(star, 0)
 
     def begin(self, t, value, now):
         """The first good reading of a task sets its starting point. -> True if the goal is already reached."""
@@ -605,9 +676,10 @@ class Farm:
 
     def check(self, now, game):
         t = self.doing()
-        if self.finished:                                            # end of the list: keep its last farming going
-            self.ready, self.next = False, now + SETUP_EVERY         # (still armed: the bombing goes on meanwhile)
-            if t["kind"] == "star":
+        starry = "star" in (t["kind"], self.task()["kind"])
+        if self.finished or (self.out and self.sub is None):         # end of the list: keep its last farming going; or
+            self.ready, self.next = False, now + SETUP_EVERY         # nothing to count (still armed: the bombing goes on)
+            if starry:
                 self.next = min(self.next, self.rotation(now))
             return True
         value, c = self.measure(t, game)
@@ -660,9 +732,9 @@ class Farm:
             self.where = go
         elif c and (not c["auto"] or self.contract is None or c["number"] != self.contract[0]):
             self.ready, self.next = False, now
-        elif now - self.setup_t >= SETUP_EVERY or (t["kind"] == "star" and self.rotation(self.setup_t) <= now):
+        elif now - self.setup_t >= SETUP_EVERY or (starry and self.rotation(self.setup_t) <= now):
             self.ready, self.next = False, now
-        elif t["kind"] == "star":
+        elif starry:
             self.next = min(self.next, self.rotation(now))
         return True
 
@@ -760,7 +832,12 @@ class Farm:
                     todo = t["goal"] if t.get("count") in ("more", "done") else t["goal"] - self.start
                     d["part"] = round(min(1.0, max(0.0, (self.value - self.start) / todo)), 4) if todo > 0 else 1.0
             out.append(d)
-        return {"on": self.on, "repeat": self.repeat, "finished": self.finished, "at": self.at, "status": self.status(),
+        why = ""
+        if self.on and self.out:
+            why = self.out[0].upper() + self.out[1:] + " right now, so " + (
+                "the helper waits" if not self.meanwhile() else "this is farmed" if self.sub is not None else f"{self.star} stars are collected")
+            why += f" {self.until()}."
+        return {"on": self.on, "repeat": self.repeat, "finished": self.finished, "at": self.at, "status": self.status(), "why": why,
                 "eta": self.estimate(), "tasks": out}
 
     def status(self):
@@ -774,9 +851,9 @@ class Farm:
             return f"Task {self.at + 1} of {len(self.tasks)}: waits until you leave the game"
         if self.fails:
             return f"Task {self.at + 1} of {len(self.tasks)}: {self.why} - trying again"
-        if self.sub is not None:
+        if self.out:
             s = self.doing()
-            return (f"Task {self.at + 1} of {len(self.tasks)}: {t['item']} can't be reached. Meanwhile {s['item']}"
+            return (f"Task {self.at + 1} of {len(self.tasks)}: {self.out}. " + (f"Meanwhile {self.meanwhile()}" if self.meanwhile() else "Waiting")
                     + ("" if self.value is None else f": {short(self.value)} now, {short(max(0, self.left(s, self.value)))} to go"))
         if self.value is None:
             return f"Task {self.at + 1} of {len(self.tasks)}: getting set up"

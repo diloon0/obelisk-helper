@@ -70,4 +70,17 @@ for start in (1, 2):                                       # both pages at once
     n.go_to = lambda s: turn(start)
     n.tap = lambda b, e, step=None: turn(int(b[-1]))
     assert n.stars_now() == {**W1, **W2}
+# floors locked after a prestige: the list ends early
+last = [53]
+readers.floor_state = lambda im, L, f: None if time.perf_counter() - t0[0] < .05 or f > last[0] else "here" if f == 44 else "other"
+for start in (1, 2):
+    for last[0], go, want in ((53, 56, 0), (53, 54, 0), (53, 44, 44), (44, 62, 0)):
+        n = navigate.Nav(None, 1, ec.Layout((0, 0, 1.0)), lambda: False, "test")
+        n.go_to = lambda s: turn(start)
+        n.tap = lambda b, e, step=None: turn(int(b[-1]))
+        t = time.perf_counter()
+        assert n.floor(go) == want and n.deepest() == last[0] and time.perf_counter() - t < 1.5, (start, go, last)
+readers.floor_state = lambda im, L, f: None if f in (50, 60) or f > 61 else "other"       # something covers a button: not locked, unclear
+n.settled = lambda fn, boxes, patience=0: fn(None, None)
+assert n.floor(60) is None and n.deepest() is None
 print("a star's floor: all right")
