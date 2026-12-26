@@ -347,6 +347,9 @@ function kindChanged(t = {}) {
   const k = choices.kinds.find(x => x.id === $('f-kind').value);
   $('l-item').hidden = !k.items.length;
   $('l-floor').hidden = !k.floor;
+  $('l-count').hidden = k.counts.length < 2;
+  $('f-until').textContent = k.id === 'climb' ? 'Floor to climb to' : 'Until';
+  $('f-goal').placeholder = k.id === 'climb' ? '1 to ' + choices.last_floor : 'like 500, 200m or 1.5b';
   fill($('f-item'), k.items.map(n => [n, n]), t.item);
   fill($('f-count'), k.counts, t.count);
 }

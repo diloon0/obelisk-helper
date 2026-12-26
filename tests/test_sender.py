@@ -29,8 +29,8 @@ for kind, name in S.KINDS.items():                      # every kind, item, way 
     w.kind_changed()
     bombs = itertools.cycle(S.BOMB_CHOICES)
     for item, (count, text) in itertools.product(S.ITEMS.get(kind) or [""], w.counts()):
-        for floor in ("", "54") if kind not in ("star", "contracts") else ("",):
-            for k, v in (("item", item), ("count", text), ("goal", "2.5k"), ("floor", floor), ("bombs", next(bombs))):
+        for floor in ("", "54") if kind not in farming.OWN_FLOOR else ("",):
+            for k, v in (("item", item), ("count", text), ("goal", "56" if kind == "climb" else "2.5k"), ("floor", floor), ("bombs", next(bombs))):
                 w.v[k].set(v)
             w.tasks = []
             w.add()
@@ -38,6 +38,7 @@ for kind, name in S.KINDS.items():                      # every kind, item, way 
             got = inbox.parse(json.dumps(d).encode())
             assert not why and got["tasks"] == w.tasks and got["tasks"][0]["count"] == count and S.title(w.tasks[0]), (d, got)
             made += 1
+w.v["kind"].set("Climb to floor"); w.kind_changed(); w.v["goal"].set("63"); w.tasks = []; w.add(); assert not w.tasks
 w.v["goal"].set("lots"); w.tasks = []; w.add(); assert not w.tasks
 w.v["goal"].set("5"); w.v["kind"].set("Ore"); w.kind_changed(); w.v["floor"].set("99"); w.add(); assert not w.tasks
 assert w.message()[0] is None                            # nothing to send

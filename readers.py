@@ -250,6 +250,13 @@ def _is(img, L, spot, dx, dy, want):
 
 
 RED, GREEN = (41, 28, 165), (66, 178, 16)      # the game's button colours
+DIM = (8, 8, 41)                               # a button that can't be used now
+FLOOR_AUTO = (826.7, 645.0)                    # the mine's Auto button, under the floor arrows
+
+
+def floor_auto(img, L):
+    """That button: 'on' (green), 'off' (red), 'dim' (it can only be used on the deepest unlocked floor) or None."""
+    return next((n for n, c in (("on", GREEN), ("off", RED), ("dim", DIM)) if _is(img, L, FLOOR_AUTO, 0, -7.2, c)), None)
 
 
 def floor_state(img, L, floor):
@@ -276,6 +283,14 @@ def last_floor(img, L, world):
     st = [floor_state(img, L, n) for n in range(FIRST[world], LAST[world] + 1)]
     n = st.index(None) if None in st else len(st)
     return FIRST[world] + n - 1 if n and not any(st[n:]) else None
+
+
+WORLD_2 = (639.7, 178.5)
+
+
+def world_2_locked(img, L):
+    """Is the floor list's button for world 2 dark?"""
+    return _is(img, L, WORLD_2, -10, 0, DIM) and _is(img, L, WORLD_2, 9, 0, DIM)
 
 
 STAR_TILES = os.path.join(HERE, "readers_stars.npz")     # each star's symbol, 10 x 10 (tools_glyphs.py)

@@ -9,11 +9,13 @@ BOMB_CHOICES = [NO_BOMBS, RAINBOW] + [AUTO + n for n in readers.BOMB_NAMES.value
 MARK = {"done": "✓", "skipped": "–", "stuck": "!", "": " "}
 COUNTS = {"contracts": [("done", "more contracts completed"), ("number", "contract number reached"),
                         ("points", "contract points in total")],
-          "level": [("total", "reached")]}
+          "climb": [("total", "reached")], "level": [("total", "reached")]}
 COUNTS_ELSE = [("total", "in total"), ("more", "more than now")]
 HELP = {"star": "Finds the star's floor by itself and follows it when the stars move.",
         "contracts": "Goes to each contract's floor by itself, and looks at Contracts after every rainbow bombing. Ticks Auto Complete to begin with, and unticks it when "
-                     "the goal is reached. It never presses Complete."}
+                     "the goal is reached. It never presses Complete.",
+        "climb": "Farms on the deepest floor you've unlocked with the game's Auto button (under the floor arrows) on, until this floor is unlocked. "
+                 "Then it switches Auto off again. Until: the floor's number, 1 to " + f"{readers.LAST[2]}."}
 
 
 class FarmTab:
@@ -97,7 +99,7 @@ class FarmTab:
         self.w["count"].configure(values=names)
         if self.v["count"].get() not in names:
             self.v["count"].set(names[0])
-        own = k in ("star", "contracts")
+        own = k in farming.OWN_FLOOR
         self.w["floor"].configure(state="disabled" if own else "normal")
         if own:
             self.v["floor"].set("")

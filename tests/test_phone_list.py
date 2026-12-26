@@ -186,6 +186,6 @@ for k in c["kinds"]:
         for count, _ in k["counts"]:
             for b, _ in c["bombs"]:
                 bombing, _, bomb = b.partition(":")
-                inbox.task({"kind": k["id"], "item": item, "goal": "500", "count": count, "floor": 5 if k["floor"] else None, "bombing": bombing, "bomb": bomb or None}); n += 1
+                inbox.task({"kind": k["id"], "item": item, "goal": "56" if k["id"] == "climb" else "500", "count": count, "floor": 5 if k["floor"] else None, "bombing": bombing, "bomb": bomb or None}); n += 1
 assert c["last_floor"] >= 62
 print(f"the list from the phone: all right ({n} different tasks from its form)")

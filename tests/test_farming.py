@@ -23,6 +23,7 @@ class Pretend:
         self.rate = {"level": 0, "gold": 1e6, "Lapis": 1000.0, "Gemini": .01, "Beach Veins": 1.0, "Tin": 0}
         self.needs_floor = {"Lapis": 43, "Beach Veins": 50, "Gemini": 60}
         self.stars, self.last = {"Gemini": 60}, 62        # the deepest unlocked floor
+        self.floor_auto, self.offered, self.dug = False, True, 0.0       # its Auto button; s farmed on the deepest floor
         self.c = {"number": 635, "points": 336, "have": 0.0, "need": 60000.0, "floor": 30}
         self.blind, self.broken, self.takeover, self.menu = set(), set(), 0, False
         self.drones, self.paused = "off", {"drones": False, "chain bombs": False}
@@ -30,6 +31,11 @@ class Pretend:
 
     def pass_time(self, s):
         self.t += s
+        if self.fl == self.last < 62:
+            self.dug += s
+            if self.dug >= 300:
+                self.last, self.dug = self.last + 1, 0.0
+                self.fl += self.floor_auto
         for k, r in self.rate.items():
             if self.needs_floor.get(k, self.fl) == self.fl:
                 self.v[k] += r * s
@@ -116,6 +122,13 @@ class Pretend:
         if not self.use("pauses"):
             return False
         self.paused[what] = want
+        return True
+
+    def set_floor_auto(self, want):
+        if not self.use("floor auto"):
+            return False
+        if self.offered and self.fl == self.last:             # elsewhere the game doesn't offer it
+            self.floor_auto = want
         return True
 
     def set_drones(self, mode):
@@ -435,6 +448,42 @@ def locked_floors_wait():
     assert f.sub == 1 and f.value and "every floor with Beach Veins is locked" in f.status() and "Meanwhile Gold" in f.status(), f.status()
     g.broken.add("floors"); f.back_off(); run(f, g, 90); assert f.at == 0 and not f.told, f.told
     g.broken.clear(); run(f, g, 1900); assert f.sub == 1 and f.at == 0
+
+
+@test
+def climbing():
+    def new(goal=56, *more, bombing="auto"):
+        g = Pretend(); g.last = 53; g.fl = 18; g.v.update({"Valley Veins": 9e4, "Tin": 5e6}); g.needs_floor["Valley Veins"] = 56
+        f = farm([T("climb", goal, bombing=bombing, bomb="veinmorpher" if bombing == "auto" else None), *more]); f.done = []
+        f.on_done = lambda *a: f.done.append(a)
+        return g, f
+    g, f = new(56, T("ore", 9e9, "Tin", 18))
+    run(f, g, 60); assert (g.fl, g.floor_auto, g.auto, f.climbing, f.starts[0]) == (53, True, "veinmorpher", True, 53) and "on floor 53" in f.said[-1]
+    assert f.summary()["tasks"][0]["left"] == "3" and farming.title(f.tasks[0]) == "Climb to floor 56, autobomb Veinmorpher"
+    run(f, g, 400); assert g.fl == 54 and "on floor 54" in f.said[-1] and f.summary()["tasks"][0]["part"] == .3333 and "per hour" in f.estimate(g.t)
+    f2 = farming.Farm(f.said.append, f.told.append, f.path); assert f2.climbing and f2.start == 53             # restarted meanwhile
+    run(f, g, 900, lambda: f.at == 1); assert g.last == 56 and f.done == [("Climb to floor 56, autobomb Veinmorpher", "Next: Tin ores: reach 9b, floor 18")]
+    run(f, g, 30); assert g.fl == 18 and not g.floor_auto and not f.climbing and f.ready                          # off before it leaves
+    g, f = new(53, T("gold", 9e12)); run(f, g, 30); assert f.marks[0] == "done" and not g.floor_auto and g.fl == 18    # there already
+    g, f = new(54); run(f, g, 600); assert f.finished and g.fl == 54 and not g.floor_auto and not f.climbing      # the last task: it stays there
+    run(f, g, 4000); assert g.fl == 54 and not g.floor_auto and g.last > 54
+    g, f = new(60); g.offered = False; run(f, g, 1250); assert f.at == 0 and g.fl == g.last > 54 and not f.told and f.ready       # no Auto: it goes down by itself
+    g, f = new(56, T("gold", 9e12)); run(f, g, 60); f.skip(); run(f, g, 60)                                        # skipped: Auto goes off, too
+    assert g.fl == 53 and not g.floor_auto and f.ready and g.auto is None
+    g, f = new(bombing="rainbow"); run(f, g, 60); assert g.drones == "g_rainbow" and g.auto is None and g.floor_auto
+    g, f = new(); run(f, g, 60); g.fl, g.floor_auto = 20, False; f.back_off(); run(f, g, 30); assert (g.fl, g.floor_auto) == (53, True)
+    g, f = new(); g.broken.add("floor auto"); run(f, g, 60); assert f.at == 0 and "Auto button on" in f.status(), f.status()
+    g, f = new(60); g.rate["level"] = 0; f.tasks[0]; g.dug = -9e9; run(f, g, 11 * 3600, tick=20.0); assert f.at == 0 and not f.finished
+    run(f, g, 2 * 3600, tick=20.0); assert f.marks[0] == "stuck" and f.told
+    # a locked floor, with a climb below it: it climbs meanwhile, and goes back by itself
+    g = Pretend(); g.last = g.fl = 53; g.v["Valley Veins"] = 9e4; g.needs_floor["Valley Veins"] = 56; g.rate["Valley Veins"] = 1.0
+    f = farm([T("vein", 2e5, "Valley Veins"), T("climb", 58)]); run(f, g, 60)
+    assert f.sub == 1 and g.floor_auto and "Meanwhile the climb to floor 58: 53 now, 5 to go" in f.status(), f.status()
+    run(f, g, 1000); assert (f.at, f.sub, g.fl, g.floor_auto, f.climbing, f.ready) == (0, None, 56, False, False, True), (f.sub, g.fl, g.last)
+    g = Pretend(); g.stars = {"Aries": 62}; g.v["Aries"] = 1.0; g.rate["Aries"] = 0; g.floor_auto = True              # you left it on: it would wander off
+    f = farm([T("star", 9999, "Aries")]); run(f, g, 60); assert g.fl == 62 and not g.floor_auto
+    for goal, bad in ((0, 1), (1, 0), (62, 0), (63, 1), (5.5, 1)):
+        assert bool(farming.problem(dict(kind="climb", goal=goal, bombing="none"))) == bool(bad), goal
 
 
 @test

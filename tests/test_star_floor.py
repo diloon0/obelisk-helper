@@ -73,6 +73,11 @@ for start in (1, 2):                                       # both pages at once
 # floors locked after a prestige: the list ends early
 last = [53]
 readers.floor_state = lambda im, L, f: None if time.perf_counter() - t0[0] < .05 or f > last[0] else "here" if f == 44 else "other"
+readers.world_2_locked = lambda im, L: last[0] < 43          # (its page can't be opened then)
+for last[0] in (30, 42):
+    n = navigate.Nav(None, 1, ec.Layout((0, 0, 1.0)), lambda: False, "test")
+    n.go_to, n.tap = lambda s: turn(1), None
+    assert n.deepest() == last[0]
 for start in (1, 2):
     for last[0], go, want in ((53, 56, 0), (53, 54, 0), (53, 44, 44), (44, 62, 0)):
         n = navigate.Nav(None, 1, ec.Layout((0, 0, 1.0)), lambda: False, "test")

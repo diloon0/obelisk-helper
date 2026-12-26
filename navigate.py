@@ -394,6 +394,22 @@ class Nav:
                                           lambda im, L: readers.paused(im, L, what) is (not want),
                                           lambda im, L: readers.paused(im, L, what) is want)
 
+    def set_floor_auto(self, want):
+        """The Auto button under the floor arrows: the mine then moves on by itself as soon as the next floor is unlocked.
+        Off the deepest floor the game doesn't offer it. -> True if it's as asked, or not offered now."""
+        if not self.home():
+            return False
+        x, y = readers.FLOOR_AUTO
+        mine, b = menus.SCREENS["mine"], [(x - 20, y - 14, x + 20, y + 14)]
+        have = self.read(readers.floor_auto, b)
+        if have is None:
+            return False
+        b.append((*mine.xy.min(0), *mine.xy.max(0)))              # in the very frame before the tap, so it can't land elsewhere
+        now, new = ("off", "on") if want else ("on", "off")
+        return have != now or self.press("floor auto " + new, (x, y), b,
+                                         lambda im, L: mine.ok(im, L) and readers.floor_auto(im, L) == now,
+                                         lambda im, L: readers.floor_auto(im, L) == new)
+
     TICK_BOX = (*readers.S(920, 150), *readers.S(960, 192))
 
     def set_auto_complete(self, want):
@@ -475,8 +491,14 @@ class Nav:
         at = self.go_to("floors")
         if not at:
             return None
-        if at == "floors_w1" and not self.tap("world2", "floors", "floor list page"):
-            return None
+        if at == "floors_w1":
+            box = (*(v - 14 for v in readers.WORLD_2), *(v + 14 for v in readers.WORLD_2))
+            n, locked = self.settled(lambda im, L: (readers.last_floor(im, L, 1), readers.world_2_locked(im, L)),
+                                     [self.FLOOR_LIST, box]) or (None, True)
+            if locked:
+                return n
+            if not self.tap("world2", "floors", "floor list page"):
+                return None
         return self.settled(lambda im, L: readers.last_floor(im, L, 2), [self.FLOOR_LIST])
 
     def stars_now(self):

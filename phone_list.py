@@ -21,7 +21,7 @@ def rev(farm):
 def choices():
     """What the form offers: the same as the Farming tab."""
     return {"kinds": [{"id": k, "name": n, "items": farming.items(k), "counts": farmtab.COUNTS.get(k, farmtab.COUNTS_ELSE),
-                       "floor": k not in ("star", "contracts")} for k, n in farming.KINDS.items()],
+                       "floor": k not in farming.OWN_FLOOR} for k, n in farming.KINDS.items()],
             "bombs": [["none", farmtab.NO_BOMBS], ["rainbow", farmtab.RAINBOW]]
             + [["auto:" + b, farmtab.AUTO + n] for b, n in readers.BOMB_NAMES.items()], "last_floor": readers.LAST[2]}
 

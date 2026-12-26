@@ -1,13 +1,13 @@
 """The farming task list: farm, check, and either keep farming or go on to the next task.
 
 A task is a small dict:
-  kind     level | gold | ore | bar | vein | star | contracts
+  kind     level | gold | ore | bar | vein | star | contracts | climb
   item     the ore, bar, vein or star (not for level, gold and contracts)
   floor    where to farm; None = it finds the floor itself: an ore, bar or vein's own floors (it stays put if
            the mine is already on one, else goes to the deepest), a star's, a contract's. Level and gold: stays
   bombing  none | auto | rainbow       (one choice: autobombing and rainbow bombing never run together)
   bomb     which bomb to autobomb with (a key of readers.BOMB_NAMES)
-  goal     the number to reach
+  goal     the number to reach (climb: the floor to unlock)
   count    total = have this many in all; more = this many more than when the task started
            (contracts: done = this many more contracts completed; number = reaching this contract's number;
            points = contract points in all)
@@ -15,6 +15,10 @@ A task is a small dict:
 While a task bombs rainbow floors, the drones are set to pause on G.Rainbow floors; in every other task
 they never pause (nothing would bomb the floor they'd be waiting on). Drones and chain bombs can also be paused
 altogether: that's for the veins in SPECIAL only, and every other task sets both going again.
+
+Climbing: it farms on the deepest unlocked floor with the Auto button under the floor arrows switched on, so the mine
+moves on by itself, until the goal floor is unlocked. Auto is switched off again before anything else is farmed, and
+wherever a task needs the mine to stay on a floor.
 
 A task that can't be reached waits: its floor is locked (after a prestige), or its star is on a locked floor. The next
 task below it that can be reached is farmed meanwhile (never Contracts); with none, another star is collected.
@@ -32,12 +36,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(HERE, "data", "farm_tasks.json")
 SPECIAL = {"Valley Veins": {"floor": 56, "paused": True}}      # Dylan, Dec 24: this floor, drones and chain bombs paused
 KINDS = {"level": "Player Level", "gold": "Gold", "ore": "Ore", "bar": "Bar", "vein": "Vein", "star": "Star",
-         "contracts": "Contracts"}
+         "contracts": "Contracts", "climb": "Climb to floor"}
+OWN_FLOOR = ("star", "contracts", "climb")           # these find their floor themselves, always
 BOMBING = {"none": "No bombing", "auto": "Autobomb", "rainbow": "Rainbow floors"}
 UNIT = {"k": 1e3, "m": 1e6, "b": 1e9, "t": 1e12}
 CHEAP = ("level", "gold")            # read from the mining screen, nothing to open
 
 STAR_LOOKS = (5, 12, 25, 60, 150, 1805)      # s past :00 and :30 to look at the stars' floors
+CLIMB_EVERY = 30.0                   # s between looks at which floor is the deepest while climbing
 FAST, SETUP_EVERY = 15.0, 900.0      # s between looks at level/gold; between checks that the setup still holds
 CONTRACT_EVERY = 30.0                # s between looks at the contract number, when no rainbow floor was bombed
 CONTRACT_AGAIN = 0.5                 # s that Contracts is closed when its bar filled up; twice as long each time it didn't help
@@ -45,7 +51,7 @@ CONTRACT_WATCH = 8.0                 # s after a rainbow bombing that Contracts 
 GAP_ELSE = (15.0, 60.0)              # the same for goals read in Resources (open for about 0.3 s each time)
 RETRY_LOST = 60.0                    # the same while the game shows something unknown: for as long as it takes
 RETRY, TRIES = 20.0, 6               # a step that didn't work or couldn't be read: again after 20 s, 6 times
-IDLE_LIMIT = {"star": 6 * 3600.0, "contracts": 12 * 3600.0}    # no change at all for this long = stuck (never for level and gold)
+IDLE_LIMIT = {"star": 6 * 3600.0, "contracts": 12 * 3600.0, "climb": 12 * 3600.0}    # no change at all for this long = stuck (never for level and gold)
 IDLE_ELSE = 3 * 3600.0
 PACE, PACE_SLOW = 600.0, 3600.0      # the time left is worked out from the last 10 min; 1 h for what comes one at a time
 SPENT_GAP = 900.0                    # s of farming at the usual pace that are counted in when working out what you spent
@@ -103,6 +109,8 @@ def problem(t):
         return "choose which " + KINDS[t["kind"]].lower()
     if not isinstance(t.get("goal"), (int, float)) or t["goal"] <= 0:
         return "enter a goal number"
+    if t["kind"] == "climb" and not (isinstance(t["goal"], int) and t["goal"] <= readers.LAST[2]):
+        return f"the floor to climb to must be 1 to {readers.LAST[2]}"
     f = t.get("floor")
     if f is not None and not (isinstance(f, int) and 1 <= f <= readers.LAST[2]):
         return f"the floor must be 1 to {readers.LAST[2]}"
@@ -119,12 +127,14 @@ def title(t):
     if k == "contracts":
         s = {"done": f"Contracts: complete {g} more", "number": f"Contracts: reach contract {g}"}.get(
             t.get("count"), f"Contracts: reach {g} points")
+    elif k == "climb":
+        s = f"{KINDS[k]} {g}"
     elif k in CHEAP:
         s = f"{KINDS[k]}: " + (f"{g} more" if t.get("count") == "more" else f"reach {g}")
     else:
         s = f"{t['item']} {KINDS[k].lower() + 's' if k != 'vein' else ''}".rstrip() + ": " + (
             f"{g} more" if t.get("count") == "more" else f"reach {g}")
-    if k not in ("star", "contracts"):
+    if k not in OWN_FLOOR:
         s += f", floor {t['floor']}" if t.get("floor") else "" if t.get("item") in readers.FLOORS else ", current floor"
     b = t.get("bombing", "none")
     return s + ("" if b == "none" else ", rainbow bombing" if b == "rainbow" else f", autobomb {readers.BOMB_NAMES[t['bomb']]}")
@@ -139,6 +149,7 @@ class Farm:
         self.orders = queue.SimpleQueue()    # what you clicked in the window, done by the helper's own thread
         self.on, self.repeat, self.tasks, self.marks = False, False, [], []
         self.at, self.finished = 0, False
+        self.climbing = False            # we switched the floors' Auto button on, and not off again yet
         self.owe_untick = False          # we ticked Auto Complete and haven't unticked it yet
         self.have = {}                   # the last count of what the list needs: key -> [count, when, your level (for gold)]
         self.drops = {}                  # lower than before, seen once: key -> (count, how much was spent)
@@ -198,7 +209,7 @@ class Farm:
             self.forget()
 
     # ---------------------------------------------------------------- saved list
-    KEEP = ("on", "repeat", "tasks", "marks", "at", "finished", "owe_untick", "starts", "worked", "have")
+    KEEP = ("on", "repeat", "tasks", "marks", "at", "finished", "owe_untick", "climbing", "starts", "worked", "have")
 
     def load(self):
         try:
@@ -324,7 +335,8 @@ class Farm:
     def meanwhile(self):
         """What's farmed instead of the current task, in a word or two; "" when nothing is."""
         t = self.doing()
-        return f"{self.star} stars" if self.star else "" if self.sub is None else t.get("item") or KINDS[t["kind"]]
+        return (f"{self.star} stars" if self.star else "" if self.sub is None else f"the climb to floor {t['goal']}"
+                if t["kind"] == "climb" else t.get("item") or KINDS[t["kind"]])
 
     def bombing(self):
         """The bombing of the task being farmed, or None when the list isn't running (the floor bomber is yours then)."""
@@ -421,6 +433,12 @@ class Farm:
         if go is None:
             return self.again(now, "couldn't read the floor list")
         t = self.doing()
+        climb = t["kind"] == "climb"
+        if self.climbing and (not climb or self.finished):           # first: off the deepest floor it can't be used
+            if not game.set_floor_auto(False):
+                return self.again(now, "couldn't switch the floors' Auto button off")
+            self.climbing = False
+            self.save()
         pause = SPECIAL.get(t.get("item"), {}).get("paused", False)
         for what in () if pause else readers.PAUSES:
             if not game.set_paused(what, False):
@@ -455,6 +473,13 @@ class Farm:
                 return self.again(now, "couldn't read which floor the contract needs")
         elif t["kind"] != "star":
             ways = self.floors(t) or [None]
+            if climb:
+                deep = t["goal"] if self.finished else game.deepest()
+                if deep is None:
+                    return self.again(now, "couldn't read the floor list")
+                if not self.finished and self.begin(t, deep, now):
+                    return True                                      # it's unlocked already
+                ways = [deep]
             go = ways[-1]
             if len(ways) > 1:
                 now_on = game.floor()
@@ -488,6 +513,14 @@ class Farm:
             if not game.set_autobomb(want):
                 return self.again(now, f"couldn't autobomb with the {readers.BOMB_NAMES[want]} and cherries saved" if want
                                   else "couldn't stop the autobomb")
+        if climb and not self.finished:
+            if not game.set_floor_auto(True):
+                return self.again(now, "couldn't switch the floors' Auto button on")
+            if not self.climbing:
+                self.climbing = True
+                self.save()
+        elif go:                                                     # you left it on? The mine would wander off. (Not worth a
+            game.set_floor_auto(False)                               # retry: it's looked at again with the next set-up)
         if go and go != self.where:
             self.log(f"Farming: {self.star} stars on floor {go}." if self.star else f"Farming: \"{title(t)}\" on floor {go}.")
         self.where = go or self.where
@@ -497,9 +530,9 @@ class Farm:
 
     @staticmethod
     def floors(t):
-        """The floors a task can be farmed on (stars and contracts: they move); None = any floor will do."""
+        """The floors a task can be farmed on; None = any floor will do, or it finds its own."""
         f = t.get("floor") or SPECIAL.get(t.get("item"), {}).get("floor")
-        return None if t["kind"] in ("star", "contracts") else [f] if f else readers.FLOORS.get(t.get("item"))
+        return None if t["kind"] in OWN_FLOOR else [f] if f else readers.FLOORS.get(t.get("item"))
 
     def choose(self, now, game):
         """The current task, or what's farmed while it can't be reached (each star is always somewhere: when it's on no
@@ -583,7 +616,7 @@ class Farm:
     @staticmethod
     def key(t):
         """What a task counts, if that can be spent, else None."""
-        if t["kind"] == "level" or (t["kind"] == "contracts" and t.get("count") in ("done", "number")):
+        if t["kind"] in ("level", "climb") or (t["kind"] == "contracts" and t.get("count") in ("done", "number")):
             return None
         return f"{t['kind']}/{t.get('item') or ''}"
 
@@ -663,6 +696,8 @@ class Farm:
         if k == "contracts":
             c = game.contract(self.contract and self.contract[0], self.stayed and self.now - self.clear < 2)
             return (None if c is None else c["number" if t.get("count") in ("done", "number") else "points"]), c
+        if k == "climb":
+            return game.deepest(), None
         if k in ("vein", "star"):
             return game.resource("bag" if k == "vein" else "star", t["item"]), None
         return game.resource("w1" if t["item"] in readers.ORES[1] else "w2", t["item"], k), None
@@ -732,6 +767,8 @@ class Farm:
             self.where = go
         elif c and (not c["auto"] or self.contract is None or c["number"] != self.contract[0]):
             self.ready, self.next = False, now
+        elif t["kind"] == "climb" and (value != self.where or not game.set_floor_auto(True)):
+            self.ready, self.next = False, now                       # one floor deeper: there it goes on (or back to the waiting task)
         elif now - self.setup_t >= SETUP_EVERY or (starry and self.rotation(self.setup_t) <= now):
             self.ready, self.next = False, now
         elif starry:
@@ -745,7 +782,7 @@ class Farm:
         if c and value < c[-1][1]:                                   # some was spent: count anew
             c.clear()
         c.append((now, value))
-        while len(c) > 2 and c[1][0] <= now - (PACE_SLOW if t["kind"] in ("star", "contracts", "level") else PACE):
+        while len(c) > 2 and c[1][0] <= now - (PACE_SLOW if t["kind"] in ("star", "contracts", "level", "climb") else PACE):
             c.pop(0)
         took, got = now - c[0][0], value - c[0][1]
         self.rate = got / took if took >= PACE_MIN and got > 0 else None
@@ -771,6 +808,8 @@ class Farm:
         """How long until the next look: half the time that's left at the rate seen so far."""
         if t["kind"] in CHEAP:
             return FAST
+        if t["kind"] == "climb":
+            return CLIMB_EVERY
         if t["kind"] == "contracts":
             return CONTRACT_EVERY
         lo, hi = GAP_ELSE

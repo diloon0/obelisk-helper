@@ -37,12 +37,12 @@ FLOORS = {"Tin": [1, 2], "Copper": [1, 4], "Stone Veins": [1, 8], "Mithril": [3,
 LAST_FLOOR = 62
 
 KINDS = {"level": "Player Level", "gold": "Gold", "ore": "Ore", "bar": "Bar", "vein": "Vein", "star": "Star",
-         "contracts": "Contracts"}
+         "contracts": "Contracts", "climb": "Climb to floor"}
 ITEMS = {"ore": ORES, "bar": ORES, "vein": VEINS, "star": STARS}
 UNIT = {"k": 1e3, "m": 1e6, "b": 1e9, "t": 1e12}
 COUNTS = {"contracts": [("done", "more contracts completed"), ("number", "contract number reached"),
                         ("points", "contract points in total")],
-          "level": [("total", "reached")]}
+          "climb": [("total", "reached")], "level": [("total", "reached")]}
 COUNTS_ELSE = [("total", "in total"), ("more", "more than now")]
 NO_BOMBS, RAINBOW, AUTO = "No bombing", "Bomb rainbow floors", "Autobomb: "
 BOMB_CHOICES = [NO_BOMBS, RAINBOW] + [AUTO + n for n in BOMBS.values()]
@@ -73,7 +73,7 @@ def short(v):
 def title(t):
     """One line describing a task."""
     what = " ".join(x for x in (t["item"], KINDS[t["kind"]] if t["kind"] in ("bar", "star") or not t["item"] else "") if x)
-    s = f"{what}: {short(t['goal'])} {dict(COUNTS.get(t['kind'], COUNTS_ELSE))[t['count']]}"
+    s = f"{what} {t['goal']}" if t["kind"] == "climb" else f"{what}: {short(t['goal'])} {dict(COUNTS.get(t['kind'], COUNTS_ELSE))[t['count']]}"
     s += f", floor {t['floor']}" if t["floor"] else ""
     return s + {"none": "", "rainbow": ", rainbow bombing"}.get(t["bombing"], f", autobomb {BOMBS.get(t['bomb'])}")
 
@@ -200,12 +200,13 @@ class Window:
         self.w["count"].configure(values=names)
         if self.v["count"].get() not in names:
             self.v["count"].set(names[0])
-        own = k in ("star", "contracts")
+        own = k in ("star", "contracts", "climb")
         self.w["floor"].configure(state="disabled" if own else "normal")
         if own:
             self.v["floor"].set("")
         fl = FLOORS.get(self.v["item"].get())
-        self.help.configure(text=("The helper finds the floor by itself." if own else
+        self.help.configure(text=f"Farms on the deepest floor with the game's Auto button on, until this floor (1 to {LAST_FLOOR}) is "
+                                 "unlocked. Until: the floor's number." if k == "climb" else ("The helper finds the floor by itself." if own else
                                   f"Found on floors {fl[0]} to {fl[1]}. Leave Floor empty and the helper picks one." if fl else
                                   "Leave Floor empty to farm wherever the mine is.") + " Numbers can be written like 200m or 1.5b.")
 
@@ -215,6 +216,8 @@ class Window:
         goal = number(self.v["goal"].get())
         if goal is None:
             return None, "Enter a goal number in \"Until\"."
+        if k == "climb" and goal > LAST_FLOOR:
+            return None, f"The floor to climb to must be 1 to {LAST_FLOOR}."
         if fl and not (fl.isascii() and fl.isdigit() and 1 <= int(fl) <= LAST_FLOOR):
             return None, f"The floor must be 1 to {LAST_FLOOR}, or empty."
         auto = {n: c for c, n in BOMBS.items()}.get(b[len(AUTO):]) if b.startswith(AUTO) else None

@@ -26,7 +26,7 @@ PATTERN = "obelisk_farm*.json"
 EVERY = 5.0                       # s between looks
 MAX_BYTES, MAX_TASKS = 64_000, 50
 WHERE = ("end", "next", "replace")
-COUNTS = {"contracts": ("done", "number", "points"), "level": ("total",)}
+COUNTS = {"contracts": ("done", "number", "points"), "level": ("total",), "climb": ("total",)}
 COUNTS_ELSE = ("total", "more")
 
 
@@ -67,7 +67,7 @@ def task(d):
         raise Bad("a floor isn't a whole number")
     t = {"kind": kind, "item": _pick(d.get("item"), its, farming.KINDS[kind].lower()) if its else None, "goal": goal,
          "count": _pick(d.get("count") or counts[0], counts, "way of counting"),
-         "floor": None if kind in ("star", "contracts") else floor, "bombing": bombing,
+         "floor": None if kind in farming.OWN_FLOOR else floor, "bombing": bombing,
          "bomb": _pick(d.get("bomb"), readers.BOMB_NAMES, "bomb") if bombing == "auto" else None}
     why = farming.problem(t)
     if why:
