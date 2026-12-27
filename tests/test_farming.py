@@ -1,6 +1,6 @@
 """The farming task list against a pretend game. Touches neither the real game nor data/.
 python tests/test_farming.py"""
-import os, sys, tempfile
+import json, os, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.argv = [sys.argv[0], "--no-lock"]
 sys.path.insert(0, HERE)
@@ -507,7 +507,6 @@ def editing_with_a_stand_in():
 
 @test
 def old_saved_list():
-    import json
     f = farm([T("vein", 9e9, "Beach Veins"), T("star", 5, "Aries", count="more")]); f.at = 1; f.save()
     d = json.load(open(f.path)); del d["starts"]; d["start"] = 330; json.dump(d, open(f.path, "w"))
     assert farming.Farm(print, print, f.path).starts == [None, 330]
@@ -912,6 +911,38 @@ def finished_or_done_tasks_keep_their_goal():
     g.v["Gemini"] = 3000.0; f = farm([T("star", 5000, "Virgo"), T("star", 2727, "Gemini")]); g.stars["Virgo"] = 60; g.v["Virgo"] = 0.0
     run(f, g, 60); visit(f, g, spend={"Gemini": 2900}); run(f, g, 60)          # more than its goal: still done when its turn comes
     assert f.tasks[1]["goal"] == 1
+
+
+@test
+def more_goals_keep_their_progress():
+    left = lambda f: f.left(f.doing(), f.value)      # noqa: E731
+    new = lambda *a: farm([T("star", 20000, "Gemini", count="more"), T("vein", 9e9, "Beach Veins"), *a])      # noqa: E731
+    g = Pretend(); f = new(); g.rate["Gemini"] = 0
+    run(f, g, 60); g.v["Gemini"] += 900; run(f, g, 120); assert left(f) == 19100
+    a, b = f.tasks                                           # only its bombing changed: it goes on
+    f.set_tasks([dict(a, bombing="auto", bomb="exp"), b]); run(f, g, 60)
+    assert f.at == 0 and g.auto == "exp" and left(f) == 19100, left(f)
+    g.v["Gemini"] += 100; run(f, g, 120); assert left(f) == 19000
+    f.skip(); assert f.got == [1000, 0] and f.starts[0] is None and f.marks[0] == "skipped"
+    run(f, g, 60); g.v["Gemini"] -= 1050                      # spent while something else is farmed: makes no difference
+    f = farming.Farm(f.said.append if hasattr(f, "said") else print, print, f.path)       # nor does a restart
+    a, b = f.tasks; f.set_tasks([b, a]); assert f.got == [0, 1000] and f.at == 0          # moved to right after the current task
+    run(f, g, 60); f.skip(); run(f, g, 60); assert f.at == 1 and left(f) == 19000, (f.at, left(f))
+    a = f.tasks[1]; f.set_tasks([f.tasks[0], dict(a, goal=5000)]); run(f, g, 60); assert left(f) == 5000     # another goal: from the start
+    g.v["Gemini"] += 300; run(f, g, 120); assert left(f) == 4700
+    a = f.tasks[1]; f.set_tasks([f.tasks[0], dict(a, item="Virgo")]); g.stars["Virgo"], g.v["Virgo"] = 60, 7.0
+    run(f, g, 60); assert left(f) == 5000                      # another star, too
+    f.rewind(); assert f.got == [0, 0] and f.starts == [None, None]
+
+
+@test
+def finished_more_goals_start_anew():
+    g = Pretend(); g.rate["Gemini"] = 0; f = farm([T("star", 50, "Gemini", count="more"), T("vein", 9e9, "Beach Veins")])
+    run(f, g, 60); g.v["Gemini"] += 20; run(f, g, 120); f.skip(); assert f.got == [20, 0]
+    a, b = f.tasks; f.set_tasks([b, a]); run(f, g, 30); f.skip(); run(f, g, 60)
+    g.v["Gemini"] += 30; run(f, g, 120); assert f.finished and f.got == [0, 0] and f.marks == ["skipped", "done"], (f.got, f.marks)
+    d = json.load(open(f.path)); del d["got"]; json.dump(d, open(f.path, "w"))          # a list saved by an older version
+    assert farming.Farm(print, print, f.path).got == [0, 0]
 
 
 def main():

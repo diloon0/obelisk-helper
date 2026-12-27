@@ -155,6 +155,7 @@ class Farm:
         self.drops = {}                  # lower than before, seen once: key -> (count, how much was spent)
         self.used, self.born, self.audit_t, self.saved_t = 0.0, time.time(), 0.0, 0.0      # you were last in the game; this started; others last looked at
         self.starts = []                 # for each task: the value when it began (None = not begun)
+        self.got = []                    # for each "more" task: how much it had when it was left unfinished
         self.worked = False              # something was farmed since the top of the list
         self.nagged = False              # you've been told it can't do its part
         self.game = None
@@ -209,7 +210,7 @@ class Farm:
             self.forget()
 
     # ---------------------------------------------------------------- saved list
-    KEEP = ("on", "repeat", "tasks", "marks", "at", "finished", "owe_untick", "climbing", "starts", "worked", "have")
+    KEEP = ("on", "repeat", "tasks", "marks", "at", "finished", "owe_untick", "climbing", "starts", "got", "worked", "have")
 
     def load(self):
         try:
@@ -230,6 +231,8 @@ class Farm:
         if len(self.starts) != len(tasks):                           # saved before December 24, 7 PM: only the current task's
             self.starts = [None] * len(tasks)
             self.start = d.get("start")
+        if len(self.got) != len(tasks):                              # saved before December 26, 9 PM
+            self.got = [0] * len(tasks)
 
     def save(self):
         if not tracker.WRITE:
@@ -264,11 +267,18 @@ class Farm:
         now, at, sub = self.task(), self.at, self.doing()
         began = {id(t): s for t, s in zip(self.tasks, self.starts)}
         old = {id(t): m for t, m in zip(self.tasks, self.marks)}
+        got = {id(t): n for t, n in zip(self.tasks, self.got)}
+        new, kept = [t for t in tasks if id(t) not in old], {id(t) for t in tasks}
+        gone, same = [t for t in self.tasks if id(t) not in kept], None
+        if len(new) == len(gone) == 1 and all(new[0].get(k) == gone[0].get(k) for k in ("kind", "item", "goal", "count")):
+            same = new[0]                                 # only its floor or bombing was changed: its progress stays
+            began[id(same)], got[id(same)] = began[id(gone[0])], got[id(gone[0])]
         self.tasks = list(tasks)
         self.marks = [old.get(id(t), "") for t in tasks]
         self.starts = [began.get(id(t)) for t in tasks]
+        self.got = [got.get(id(t), 0) for t in tasks]
         for t in tasks:
-            if id(t) not in old:                          # a goal you just typed already allows for what you've spent
+            if id(t) not in old and t is not same:                          # a goal you just typed already allows for what you've spent
                 self.have.pop(self.key(t), None)
                 self.drops.pop(self.key(t), None)
         self.audit_t = 0.0
@@ -297,7 +307,7 @@ class Farm:
 
     def rewind(self):
         self.at, self.marks, self.finished = 0, [""] * len(self.tasks), False
-        self.starts, self.worked = [None] * len(self.tasks), False
+        self.starts, self.got, self.worked = [None] * len(self.tasks), [0] * len(self.tasks), False
         self.fresh()
         self.save()
 
@@ -604,8 +614,8 @@ class Farm:
     def begin(self, t, value, now):
         """The first good reading of a task sets its starting point. -> True if the goal is already reached."""
         self.spent(t, value, now)
-        if self.start is None:
-            self.start = value
+        if self.start is None:                                       # (skipped before? Then it goes on from there)
+            self.start = value - (self.got[self.at if self.sub is None else self.sub] if t.get("count") in ("more", "done") else 0)
             self.save()
         if self.left(t, value) <= 0:
             self.reached(t, value)
@@ -827,7 +837,7 @@ class Farm:
         if self.sub is not None:                                     # a stand-in: it goes above the current task, with what's over
             i, at = self.sub, self.at
             self.stand_in(None)
-            for name, new in (("tasks", t), ("marks", "done"), ("starts", None)):
+            for name, new in (("tasks", t), ("marks", "done"), ("starts", None), ("got", 0)):
                 row = list(getattr(self, name))
                 del row[i]
                 row.insert(at, new)
@@ -842,7 +852,13 @@ class Farm:
 
     def leave(self, mark):
         """On to the next task (or the end of the list)."""
+        t = self.task()
+        had = self.have.get(self.key(t)) or [None if self.out else self.value]        # its last count
         self.stand_in(None)
+        if mark == "done":
+            self.got[self.at] = 0
+        elif t.get("count") in ("more", "done") and self.start is not None and had[0] is not None:
+            self.got[self.at] = max(0, had[0] - self.start)          # what you spend until it's back doesn't matter
         self.marks[self.at] = mark
         self.start = None
         self.fresh()
@@ -850,7 +866,7 @@ class Farm:
             self.at += 1
             self.log(f"Farming: next, \"{title(self.task())}\".")
         elif self.repeat and self.worked:
-            self.at, self.marks, self.worked = 0, [""] * len(self.tasks), False
+            self.at, self.marks, self.got, self.worked = 0, [""] * len(self.tasks), [0] * len(self.tasks), False
             self.log("Farming: list finished - starting again from the top.")
         else:
             self.finished, self.have, self.drops = True, {}, {}

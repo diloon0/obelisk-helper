@@ -123,7 +123,11 @@ class Nav:
         for _ in range(3):
             w = self.where()
             if w == "home":
-                return True
+                time.sleep(0.03)                     # sure? (Dec 26: one wrong look, and the Resources window stayed open)
+                if self.where() == "home":
+                    return True
+                steps.record(self.procedure, "home after all?", False, 1, 0, 0, 2)
+                continue
             if w is None:                            # a popup or something unknown: nothing to tap, except the
                 if (self.see([menus.BUTTONS["menu_x"][1]])[0] >= menus.SURE      # X that closes every menu (one that's
                         and self.tap("menu_x", "home", "close unknown menu")):   # scrolled down shows nothing else known)

@@ -883,7 +883,12 @@ class Engine(threading.Thread):
     def at_mine(self, img, L):
         """Home, the plain mining screen: the mine is in view with no menu open beside it (the right
         side then shows the main menu, which is the only panel without a red X under it)."""
-        return bool(self.mine_showing(img, L) and not chores.menu_x(img, L) and chores.stargazing_button(img, L))
+        return bool(self.mine_showing(img, L) and not self.any_x(img, L) and chores.stargazing_button(img, L))
+
+    def any_x(self, img, L):
+        """Where to tap the red X of whatever is open, or None: a menu, or the Resources window or floor list. (Those two
+        leave the main menu and the floor arrows in view - Dec 26: so a forgotten one passed for the plain mining screen.)"""
+        return chores.menu_x(img, L) or menus.button(img, L, "resources_x") or menus.button(img, L, "floors_x")
 
     def back_to_mine(self, top, L=None):
         """Close whatever menu is open beside the mine (the Store, Contracts, Stargazing, ...) with the
@@ -897,13 +902,13 @@ class Engine(threading.Thread):
                 return False
             if self.at_mine(img, L):
                 return True
-            x = chores.menu_x(img, L)
+            x = self.any_x(img, L)
             if not x:                               # maybe still sliding shut: one more look
                 time.sleep(0.8)
                 img, L = self._frame_keep(top, L)
                 if img is None:
                     return False
-                x = chores.menu_x(img, L)
+                x = self.any_x(img, L)
                 if not x:
                     return self.at_mine(img, L)
             self.ptr.release()
@@ -925,7 +930,7 @@ class Engine(threading.Thread):
                 or self.dry_run or "--no-lock" in sys.argv):
             return False
         self.next_return_try = now + 60.0       # don't keep trying on a screen we can't handle
-        if not chores.menu_x(img, L):
+        if not self.any_x(img, L):
             if not getattr(self, "said_cant_return", False):
                 self.log("The game isn't on the plain mining screen, but I can't see a menu's X button "
                          "(a popup is open?), so I'm leaving it alone.")
