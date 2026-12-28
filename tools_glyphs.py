@@ -73,6 +73,8 @@ if __name__ == "__main__":
     for pic, f in STARS_IN.items():
         im = cv2.imread(os.path.join(ARGS[0], pic + ".png"))
         stars.update({n: readers.star_tile(im, ec.Layout(ec._find_mauve(im)), k) for n, k in f.items()})
+    im = cv2.imread(os.path.join(ARGS[0], "floors_w1@cancer39.png"))       # squares hidden under the "please update" notice
+    stars.update({f"_{f}": readers.star_tile(im, ec.Layout(ec._find_mauve(im)), f) for f in (25, 27)})
     np.savez_compressed(readers.STAR_TILES, **stars)
     a, c = atlas(samples(ARGS[0], sizes=(1.0,))[0])
     # two different characters that look alike mean a wrong known value: say so instead of learning it

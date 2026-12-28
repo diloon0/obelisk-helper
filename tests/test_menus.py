@@ -59,10 +59,17 @@ check("the same after they moved", [readers.star_floors(*pic(p), w) for p, w in 
       [{"Capricorn": 2, "Taurus": 9, "Aquarius": 12, "Virgo": 17, "Aries": 19, "Scorpio": 27, "Gemini": 29, "Cancer": 39, "Libra": 42},
        {"Leo": 43, "Sagittarius": 59}])
 with np.load(readers.STAR_TILES) as z:      # (Dec 27: Cancer's symbol was missing, so it "was on a locked floor" for ever)
-    check("every star's symbol is known", sorted(z.files), sorted(readers.STARS[1:]))
+    check("every star's symbol is known", sorted([k for k in z.files if k[0] != "_"]), sorted(readers.STARS[1:]))
 check("autobomb", (readers.autobomb_on(*pic("home")), readers.cherry_saved(*pic("home"))), (True, True))
 check("auto complete", tuple(readers.auto_complete(*pic(p)) for p in ("contracts", "contracts@ticked", "craft", "home", "sell", "store", "upgrades", "cloud", "floors", "resources")),
       (False, True) + (None,) * 8)
+seen = [f(*pic(p), w) for p, w in (("floors_w1@cancer39", 1), ("floors@63", 2)) for f in (readers.star_floors, readers.star_covered)]
+check("Cancer on 39 (Dec 28: overlooked), and the update notice over 25 and 27", seen,
+      [{"Capricorn": 2, "Taurus": 9, "Aquarius": 12, "Virgo": 17, "Aries": 19, "Gemini": 29, "Cancer": 39, "Libra": 42}, [25, 27], {"Leo": 43, "Sagittarius": 59}, []])
+check("nothing covered", [readers.star_covered(*pic(p), 1) for p in ("floors_w1", "floors_w1@cancer", "floors_w1@stars1628", "floors_w1@stars2030")], [[]] * 4)
+for p in names:                                                     # every star that's seen is on one of its five floors
+    if p.startswith("floors"):
+        check(p + " stars' floors", [k for k, f in readers.star_floors(*pic(p), 1 if "_w1" in p else 2).items() if f not in readers.STAR_AT[k]], [])
 check("stars spilling over", [readers.star_floors(*pic(p), w) for p, w in (("floors_w1@stars1628", 1), ("floors@stars1628", 2))],
       [{"Taurus": 6, "Aries": 8, "Libra": 13, "Sagittarius": 17, "Virgo": 23, "Gemini": 40}, {"Leo": 58, "Scorpio": 59}])
 im, L = pic("contracts")                    # another contract: every changing part of the menu looks different

@@ -306,20 +306,40 @@ def star_tile(img, L, floor):
     return cv2.resize(img[y0:y1, x0:x1], (10, 10), interpolation=cv2.INTER_AREA)
 
 
-_stars = [None]
+_stars = [None, None]
+# The five floors each star moves between (from its card in the Stargazing menu, Dec 28)
+STAR_AT = {"Aries": (8, 12, 19, 22, 26), "Taurus": (3, 6, 9, 27, 36), "Gemini": (9, 18, 29, 40, 60), "Cancer": (4, 28, 39, 41, 47),
+           "Leo": (5, 13, 26, 43, 58), "Virgo": (12, 17, 23, 41, 58), "Libra": (4, 13, 17, 39, 42), "Scorpio": (21, 27, 36, 44, 59),
+           "Sagittarius": (7, 17, 21, 46, 59), "Capricorn": (2, 5, 30, 54, 57), "Aquarius": (12, 17, 29, 34, 51)}
+
+
+def star_covered(img, L, world):
+    """The floors whose star square is hidden under the game's "please update" notice."""
+    if _stars[1] is None:
+        with np.load(STAR_TILES) as z:
+            _stars[1] = {int(k[1:]): z[k].astype(np.int16) for k in z.files if k[0] == "_"}
+    return [f for f, t in _stars[1].items() if world_of(f) == world and np.abs(t - star_tile(img, L, f)).mean() < 15]
+
+
+def star_deduced(name, covered, last):
+    """Where a star must be that's nowhere to be seen -> the one covered floor of its five; 0 = it can also be on a locked floor
+    (or on two covered ones); None = all its floors are there to see, so it was overlooked."""
+    hid, locked = [f for f in STAR_AT[name] if f in covered], not last or max(STAR_AT[name]) > last
+    return 0 if locked or len(hid) > 1 else hid[0] if hid else None
 
 
 def star_floors(img, L, world):
     """{star name: the floor it's on right now}, for the world page showing."""
     if _stars[0] is None:
         with np.load(STAR_TILES) as z:
-            _stars[0] = (list(z.files), np.array([z[k] for k in z.files], np.int16))
+            ks = [k for k in z.files if k[0] != "_"]
+            _stars[0] = (ks, np.array([z[k] for k in ks], np.int16))
     names, T = _stars[0]
     out = {}
     for f in range(FIRST[world], LAST[world] + 1):
         e = np.abs(T - star_tile(img, L, f).astype(np.int16)).mean((1, 2, 3))
         a, b = np.sort(e)[:2]
-        if a < 24 and b > 1.5 * a:             # clearly this star's symbol (some spill onto the scenery a little)
+        if a < 40 and b > 1.7 * a:             # clearly this star's symbol: 2.0 or more, an empty square 1.4 at most (Dec 28)
             out[names[int(e.argmin())]] = f
     return out
 

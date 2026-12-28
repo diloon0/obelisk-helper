@@ -30,6 +30,9 @@ def look(h, read, boxes=None):
 
 ec.look = look
 readers.star_floors = lambda im, L, w: showing()
+hidden, last_one = [], [62]
+readers.star_covered, real_last = lambda im, L, w: [f for f in hidden if readers.world_of(f) == w], readers.last_floor
+readers.last_floor = lambda im, L, w: last_one[0]
 for start in (1, 2):
     for name, want in (("Aries", 26), ("Libra", 4), ("Gemini", 60), ("Virgo", 0)):
         n = navigate.Nav(None, 1, ec.Layout((0, 0, 1.0)), lambda: False, "test")
@@ -70,6 +73,13 @@ for start in (1, 2):                                       # both pages at once
     n.go_to = lambda s: turn(start)
     n.tap = lambda b, e, step=None: turn(int(b[-1]))
     assert n.stars_now() == {**W1, **W2}
+    # a star that isn't seen: under the update notice if one of its floors is there, unless it can also be on a locked floor
+    for hidden[:], last_one[0], scorpio, taurus in (([25, 27], 62, 27, 27), ([25, 27], 58, 0, 27), ([27, 36], 62, 0, 0), ([], 62, 0, 0), ([25, 27], None, 0, 0)):
+        assert n.star_floor("Scorpio") == scorpio and n.star_floor("Taurus") == taurus, (hidden, last_one)
+        on = n.stars_now(); assert on.get("Scorpio", 0) == scorpio and on["Aries"] == 26 and on["Gemini"] == 60, on
+    hidden[:], last_one[0] = [], 62
+readers.last_floor = real_last
+assert readers.star_deduced("Cancer", [], 62) is None and readers.star_deduced("Cancer", [], 46) == 0
 # floors locked after a prestige: the list ends early
 last = [53]
 readers.floor_state = lambda im, L, f: None if time.perf_counter() - t0[0] < .05 or f > last[0] else "here" if f == 44 else "other"

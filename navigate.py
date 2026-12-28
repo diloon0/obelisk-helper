@@ -538,42 +538,59 @@ class Nav:
                 return None
         return self.settled(lambda im, L: readers.last_floor(im, L, 2), [self.FLOOR_LIST])
 
+    def star_page(self, im, L, world):
+        return readers.star_floors(im, L, world), readers.star_covered(im, L, world), readers.last_floor(im, L, world)
+
+    def deduced(self, name, covered, last):
+        f = readers.star_deduced(name, covered, last)
+        if f is None:
+            steps.record(self.procedure, "star overlooked", False, 1, 0, 0, 0, name)
+            steps.picture(self.top, "star_overlooked")
+        return f or 0
+
     def stars_now(self):
         """{star: the floor it's on right now} for every floor in the list, or None if it can't be read. The game shows
         nothing of locked floors (after a prestige), nor of the stars on them."""
-        at, out = self.go_to("floors"), {}
+        at, out, covered, last = self.go_to("floors"), {}, [], None
         if not at:
             return None
         world = 1 if at == "floors_w1" else 2
         for turn in range(2):
-            got = self.settled(lambda im, L: readers.star_floors(im, L, world), [self.FLOOR_LIST])
+            got = self.settled(lambda im, L: self.star_page(im, L, world), [self.FLOOR_LIST])
             if got is None:
                 return None
-            out.update(got)
+            out.update(got[0])
+            covered += got[1]
+            last = got[2] if world == 2 else last
             if turn == 0:
                 world = 3 - world
                 if not self.tap(f"world{world}", "floors_w1" if world == 1 else "floors", "floor list page"):
                     return None
+        for name in readers.STAR_AT:
+            if name not in out and (f := self.deduced(name, covered, last)):
+                out[name] = f
         steps.record(self.procedure, "stars listed", True, 1, 0, 0, 0, " ".join(f"{k}:{v}" for k, v in out.items()))
         return out
 
     def star_floor(self, name):
         """The floor a star is on right now, 0 if it's on none of them, None if the list can't be read."""
-        at = self.go_to("floors")
+        at, covered, last = self.go_to("floors"), [], None
         if not at:
             return None
         world = 1 if at == "floors_w1" else 2
         for turn in range(2):
-            got = self.settled(lambda im, L: readers.star_floors(im, L, world), [self.FLOOR_LIST])
+            got = self.settled(lambda im, L: self.star_page(im, L, world), [self.FLOOR_LIST])
             if got is None:
                 return None
-            if name in got:
-                return got[name]
+            if name in got[0]:
+                return got[0][name]
+            covered += got[1]
+            last = got[2] if world == 2 else last
             if turn == 0:
                 world = 3 - world
                 if not self.tap(f"world{world}", "floors_w1" if world == 1 else "floors", "floor list page"):
                     return None
-        return 0
+        return self.deduced(name, covered, last)
 
     def top_bar(self, name):
         """'level' or 'gold', read from the mining screen with nothing opened."""
