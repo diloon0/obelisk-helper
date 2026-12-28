@@ -264,7 +264,11 @@ class Engine(threading.Thread):
         try:
             if top:
                 self.emit("leaving", "Closing the game…")
-                gone = keepgame.close(top)
+                gone = keepgame.close(top, lambda top: bool(ec.find_windows()[0]))
+                if gone:
+                    time.sleep(2)                        # the game's own goodbye
+                if not keepgame.quit_player():
+                    self.log("Kaitlin's button: Google Play Games didn't quit, so it still uses memory.")
         except Exception as e:
             gone = False
             self.log(f"Couldn't close the game: {e!r}")

@@ -9,6 +9,7 @@ TMP = tempfile.mkdtemp()
 import farming      # noqa: E402
 farming.FILE = os.path.join(TMP, "farm_tasks.json")
 import app, keepgame, navigate, waiting      # noqa: E402
+real_sleep = time.sleep
 app.SETTINGS, waiting.STATE = os.path.join(TMP, "settings.json"), os.path.join(TMP, "closed.json")
 app.Engine.start = lambda self: None
 app.save_settings = lambda s: None
@@ -35,7 +36,9 @@ app.ec.find_windows = lambda: (11, 12)
 app.ec.capture = lambda top: "img"
 app.ec.find_canvas = lambda img: (369, 45, 2.04)
 app.keepgame.restore = lambda top: False
-app.keepgame.close = lambda top: did.append("close") or True
+app.keepgame.close = lambda top, there: did.append("close") or True
+app.keepgame.quit_player = lambda: did.append("quit") or True
+app.time.sleep = lambda s: None
 result = [("done", 90000.0, True)]
 
 
@@ -65,15 +68,15 @@ def leave():
     return [x for x in ev if x[0] == "left"], [x[1] for x in ev if x[0] == "log"]
 
 
-assert leave()[0] == [("left", "done", True, True)] and did == ["upload", "home", "close"]
-result[0] = ("unread", None, None); assert leave()[0] == [("left", "unread", None, True)] and did[-1] == "close"
+assert leave()[0] == [("left", "done", True, True)] and did == ["upload", "home", "close", "quit"]
+result[0] = ("unread", None, None); assert leave()[0] == [("left", "unread", None, True)] and did[-2:] == ["close", "quit"]
 result[0] = ("done", 1.0, False); assert leave()[0][0][2] is False
-result[0] = navigate.Stop(); assert leave()[0] == [("left", "late", None, True)] and did[-1] == "close"
-result[0] = RuntimeError("x"); assert leave()[0] == [("left", "error", None, True)] and did[-1] == "close"
+result[0] = navigate.Stop(); assert leave()[0] == [("left", "late", None, True)] and did[-2:] == ["close", "quit"]
+result[0] = RuntimeError("x"); assert leave()[0] == [("left", "error", None, True)] and did[-2:] == ["close", "quit"]
 e.savecheck.held = True                                           # maybe the wrong save: never uploaded
-assert leave()[0] == [("left", "other save", None, True)] and did == ["close"]
+assert leave()[0] == [("left", "other save", None, True)] and did == ["close", "quit"]
 e.savecheck.held = False
-app.keepgame.close = lambda top: 1 / 0
+app.keepgame.close = lambda top, there: 1 / 0
 assert leave()[0][0][3] is False
 app.ec.find_windows = lambda: (None, None)
 assert leave()[0] == [("left", "no game", None, True)] and not did
@@ -86,7 +89,7 @@ e.worklock = e.phone.publish = lambda *a: None
 app.replay.start_obs = lambda: None
 e.TICK_PERIOD = 0
 naps = [0]
-real_sleep = time.sleep
+time.sleep = real_sleep
 
 
 def nap(s):

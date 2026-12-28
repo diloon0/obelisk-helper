@@ -115,8 +115,8 @@ the laptop.
 
 ## Sharing the computer: Kaitlin's button
 Kaitlin uses this computer for games too and may close everything at any time with the pink button at the top of the helper
-(two clicks). It uploads the save to the cloud (30 s at most; `Nav.upload`), closes the game the way its X does, sends one
-notification, and closes the helper. If the upload fails it closes all the same. Nothing else restarts the helper.
+(two clicks). It uploads the save to the cloud (30 s at most; `Nav.upload`), closes the game the way its X does, asks Google Play Games to quit
+(`keepgame.quit_player`: only then are its ~4 GB of memory free), sends one notification, and closes the helper. If the upload fails it closes all the same. Nothing else restarts the helper.
 
 - **Waiting** (`waiting.py`): the small program left running until the helper is open again. It opens the helper after 2 hours
   without mouse, keyboard, controller or a full-screen program in front (first a 2-minute countdown with "Not now"), or when

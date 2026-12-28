@@ -10,7 +10,9 @@ Off unless "Keep the game open" is ticked (settings: keep_game_open). Then, when
     the number reader is tuned for a maximised window. It never minimises it.
 It never clicks anything. A game you close yourself is started again too: pause the helper first (Dec 23)."""
 import ctypes
+import ctypes.wintypes as wt
 import os
+import subprocess
 import time
 
 LAUNCH_URL = "googleplaygames://launch/?id=com.checkbox.minershminer&lid=1&pid=1"
@@ -45,9 +47,10 @@ def restore(top):
     return True
 
 
-def close(top, there=lambda top: bool(u.IsWindow(top)), ask=lambda top: u.PostMessageW(top, 0x0010, 0, 0),      # WM_CLOSE
+def close(top, there, ask=lambda top: u.PostMessageW(top, 0x0010, 0, 0),      # WM_CLOSE
           sleep=time.sleep, wait=20.0):
-    """Closes the game the way its X does, for the pink button. -> True once its window is gone."""
+    """Closes the game the way its X does, for the pink button. -> True once there() no longer finds the game. (The window
+    itself stays: Play Games shows its library in it then. quit_player() closes that.)"""
     for n in range(int(wait / 0.25)):
         if not there(top):
             return True
@@ -55,6 +58,42 @@ def close(top, there=lambda top: bool(u.IsWindow(top)), ask=lambda top: u.PostMe
             ask(top)
         sleep(0.25)
     return not there(top)
+
+
+PLAYER = "c:\\program files\\google\\play games\\"
+
+
+class _Unique(ctypes.Structure):
+    _fields_ = [("pid", wt.DWORD), ("start", wt.FILETIME)]
+
+
+def quit_player():
+    """Asks Google Play Games to quit, the polite way installers ask a program to (Windows' Restart Manager, without force).
+    Only then does its Android engine end: that keeps ~4 GB of memory, and installs game updates while the game is closed
+    (Dec 28). The next start of the game starts it all again. -> True if it isn't running any more."""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype, k.OpenProcess.argtypes = wt.HANDLE, [wt.DWORD, wt.BOOL, wt.DWORD]
+    out = subprocess.run(["tasklist", "/fo", "csv", "/nh", "/fi", "IMAGENAME eq Service.exe"], capture_output=True, text=True,
+                         creationflags=0x08000000, timeout=20).stdout
+    found = []
+    for line in out.splitlines():
+        h = k.OpenProcess(0x1000, False, int(line.split('","')[1])) if line.startswith('"') else None
+        if h:
+            name, n, t = ctypes.create_unicode_buffer(600), wt.DWORD(600), [wt.FILETIME() for _ in range(4)]
+            k.QueryFullProcessImageNameW(wt.HANDLE(h), 0, name, ctypes.byref(n))
+            k.GetProcessTimes(wt.HANDLE(h), *map(ctypes.byref, t))
+            if name.value.lower().startswith(PLAYER):            # any program could be called Service.exe
+                found.append(_Unique(int(line.split('","')[1]), t[0]))
+            k.CloseHandle(wt.HANDLE(h))
+    if not found:
+        return True
+    r, s = ctypes.WinDLL("rstrtmgr"), wt.DWORD()
+    if r.RmStartSession(ctypes.byref(s), 0, ctypes.create_unicode_buffer(33)):
+        return False
+    try:
+        return not r.RmRegisterResources(s, 0, None, len(found), (_Unique * len(found))(*found), 0, None) and not r.RmShutdown(s, 0, None)
+    finally:
+        r.RmEndSession(s)
 
 
 class Keeper:
