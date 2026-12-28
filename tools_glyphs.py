@@ -9,7 +9,7 @@ import readers      # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STARS_IN = {"floors_w1": {"Libra": 4, "Sagittarius": 7, "Leo": 13, "Scorpio": 21, "Aries": 26, "Taurus": 36, "Virgo": 41},
-            "floors": {"Gemini": 60}}      # which star was beside which floor when the pictures were taken
+            "floors": {"Gemini": 60}, "floors_w1@cancer": {"Cancer": 4}}      # which star was beside which floor when the pictures were taken
 
 
 def fields():
