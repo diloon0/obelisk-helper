@@ -20,6 +20,12 @@ WANT = {t: readers.rows(P[t], L, t) for t in FILES}
 # --- the numbers (checked by eye against the pictures, Dec 24)
 assert WANT["star"] == {"Super Stars": ["29"], "Aries": ["36"], "Taurus": ["85"], "Gemini": ["851"], "Leo": ["233"], "Virgo": ["7"], "Libra": ["0"],
                         "Scorpio": ["37"], "Sagittarius": ["713"]}         # (Cancer: an empty row, not discovered)
+new = cv2.imread(os.path.join(PICS, "resources_star@twelve.png"))           # Dec 27: with Cancer, Capricorn and Aquarius
+for k in (1, .8, 1.5):
+    im = cv2.resize(new, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
+    assert readers.rows(im, ec.Layout(tuple(v * k for v in ec._find_mauve(new))), "star") == {
+        "Super Stars": ["71"], "Aries": ["86"], "Taurus": ["322"], "Gemini": ["12"], "Cancer": ["54"], "Leo": ["253"], "Virgo": ["10"],
+        "Libra": ["264"], "Scorpio": ["333"], "Sagittarius": ["264"], "Capricorn": ["82"], "Aquarius": ["0"]}, k
 assert len(WANT["bag"]) == 15 and WANT["bag"]["Divine Chests"] == ["0"] and WANT["bag"]["Drone Points"] == ["2.179m"] and WANT["bag"]["Valley Veins"] == ["73870"]
 assert len(WANT["w1"]) == 26 and WANT["w1"]["Tin"] == ["10.80m", "17.59m"] and WANT["w1"]["Cranium"] == ["21.09m", "3.717m"]
 assert len(WANT["w2"]) == 14 and WANT["w2"]["Sandcasium"] == ["280", "226.1m"] and WANT["w2"]["Cocore"] == ["6.906m", "47.06m"]

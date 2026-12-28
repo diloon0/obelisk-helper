@@ -20,7 +20,7 @@ ORES = ["Tin", "Copper", "Mithril", "Adamant", "Runite", "Citrine", "Amethyst", 
     "Frostbite", "Icebloom", "Pinguinus", "Macawrock", "Cocore"]
 VEINS = ["Stone Veins", "Magma Veins", "Virtual Veins", "Space Veins", "Cloud Veins", "Atomic Veins", "Deepsea Veins",
     "Beach Veins", "Valley Veins"]
-STARS = ["Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius"]
+STARS = ["Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius"]
 BOMBS = {"gem": "Gem Bomb", "cherry": "Cherry Bomb", "battery": "Battery Bomb", "d20": "D20 Bomb", "veinmorpher":
     "Veinmorpher", "basic": "Basic Bomb", "chain": "Chain Bomb", "plenty": "Bomb Of Plenty", "exp": "Exp Bomb",
     "mega": "MEGABOMB", "purple": "Infinity Bomb", "transmuter": "Transmuter Bomb"}

@@ -35,7 +35,8 @@ ORES = {1: ["Tin", "Copper", "Mithril", "Adamant", "Runite", "Citrine", "Amethys
             "Halium", "Blasphemite", "Angelite", "Elysium", "Enemite", "Beepboopium", "Radion-73", "Cranium"],
         2: ["Lapis", "Quartz", "Glacialite", "Twinklestone", "Sandcasium", "Clamite", "Thunderstone", "Crabrock",
             "Hailstone", "Frostbite", "Icebloom", "Pinguinus", "Macawrock", "Cocore"]}
-STARS = ["Super Stars", "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius"]
+STARS = ["Super Stars", "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius",
+         "Capricorn", "Aquarius"]          # in the order of the Resources window
 VEINS = ["Item Chests", "Relic Chests", "Mythic Chests", "Divine Chests", "Drone Points", "Skill Points", "Stone Veins",
          "Magma Veins", "Virtual Veins", "Space Veins", "Cloud Veins", "Atomic Veins", "Deepsea Veins", "Beach Veins", "Valley Veins"]
 

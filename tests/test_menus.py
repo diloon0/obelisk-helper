@@ -52,8 +52,12 @@ check("floor", readers.current_floor(*pic("floors"), 2), 46)
 check("floor, other world", readers.current_floor(*pic("floors_w1"), 1), None)
 check("stars", readers.star_floors(*pic("floors_w1"), 1),
       {"Libra": 4, "Sagittarius": 7, "Leo": 13, "Scorpio": 21, "Aries": 26, "Taurus": 36, "Virgo": 41})
-check("stars, with Cancer", readers.star_floors(*pic("floors_w1@cancer"), 1),
-      {"Cancer": 4, "Leo": 5, "Aries": 12, "Gemini": 18, "Sagittarius": 21, "Taurus": 27, "Libra": 39})
+check("stars, with Cancer and later ones", [readers.star_floors(*pic(p), w) for p, w in (("floors_w1@cancer", 1), ("floors@capricorn", 2))],
+      [{"Cancer": 4, "Leo": 5, "Aries": 12, "Gemini": 18, "Sagittarius": 21, "Taurus": 27, "Aquarius": 34, "Libra": 39},
+       {"Scorpio": 44, "Capricorn": 57, "Virgo": 58}])
+check("the same after they moved", [readers.star_floors(*pic(p), w) for p, w in (("floors_w1@stars2030", 1), ("floors@stars2030", 2))],
+      [{"Capricorn": 2, "Taurus": 9, "Aquarius": 12, "Virgo": 17, "Aries": 19, "Scorpio": 27, "Gemini": 29, "Cancer": 39, "Libra": 42},
+       {"Leo": 43, "Sagittarius": 59}])
 with np.load(readers.STAR_TILES) as z:      # (Dec 27: Cancer's symbol was missing, so it "was on a locked floor" for ever)
     check("every star's symbol is known", sorted(z.files), sorted(readers.STARS[1:]))
 check("autobomb", (readers.autobomb_on(*pic("home")), readers.cherry_saved(*pic("home"))), (True, True))
