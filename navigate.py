@@ -261,8 +261,11 @@ class Nav:
         else:
             return None
         t0 = time.perf_counter()
-        st = self.settled(lambda im, L: readers.floor_state(im, L, go) or
-                          ("locked" if (readers.last_floor(im, L, page) or go) < go else None), [self.FLOOR_LIST])
+        def state(im, L):
+            st, last = readers.floor_state(im, L, go), readers.last_floor(im, L, page)
+            return st or ("locked" if last is not None and last < go else None)
+
+        st = self.settled(state, [self.FLOOR_LIST])
         if st != "other":
             return {"here": go, "locked": 0}.get(st)
         x, y = self.L.pt(*readers.floor_spot(go))
@@ -538,11 +541,16 @@ class Nav:
             box = (*(v - 14 for v in readers.WORLD_2), *(v + 14 for v in readers.WORLD_2))
             n, locked = self.settled(lambda im, L: (readers.last_floor(im, L, 1), readers.world_2_locked(im, L)),
                                      [self.FLOOR_LIST, box]) or (None, True)
-            if locked:
+            if locked or n and n < readers.LAST[1]:               # (world 2 opens after its last floor)
                 return n
             if not self.tap("world2", "floors", "floor list page"):
                 return None
-        return self.settled(lambda im, L: readers.last_floor(im, L, 2), [self.FLOOR_LIST])
+        n = self.settled(lambda im, L: readers.last_floor(im, L, 2), [self.FLOOR_LIST])
+        if n != 0:
+            return n
+        if not self.tap("world1", "floors_w1", "floor list page"):      # empty after a prestige: it's on the first page
+            return None
+        return self.settled(lambda im, L: readers.last_floor(im, L, 1), [self.FLOOR_LIST])
 
     def star_page(self, im, L, world):
         return readers.star_floors(im, L, world), readers.star_covered(im, L, world), readers.last_floor(im, L, world)

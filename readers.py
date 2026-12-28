@@ -295,17 +295,31 @@ def current_floor(img, L, world):
 
 
 def floor_on_page(img, L, world):
-    """Like current_floor, but 0 when the page clearly shows floors and the mine is on none of them."""
+    """Like current_floor, but 0 when the page clearly shows floors and the mine is on none of them (or it's empty)."""
     st = [floor_state(img, L, n) for n in range(FIRST[world], LAST[world] + 1)]
     n = st.count("here")
-    return FIRST[world] + st.index("here") if n == 1 else 0 if n == 0 and st.count("other") >= 5 else None
+    return (FIRST[world] + st.index("here") if n == 1 else
+            0 if n == 0 and (st.count("other") >= 5 or world == 2 and world_2_empty(img, L)) else None)
 
 
 def last_floor(img, L, world):
-    """The deepest floor on the page showing: the game lists the unlocked ones only, without gaps. None = unclear."""
+    """The deepest floor on the page showing: the game lists the unlocked ones only, without gaps.
+    0: world 2's page is open, but empty. None = unclear."""
     st = [floor_state(img, L, n) for n in range(FIRST[world], LAST[world] + 1)]
     n = st.index(None) if None in st else len(st)
-    return FIRST[world] + n - 1 if n and not any(st[n:]) else None
+    if not n:
+        return 0 if world == 2 and not any(st) and world_2_empty(img, L) else None
+    return FIRST[world] + n - 1 if not any(st[n:]) else None
+
+
+PANEL, NOTICE = (81, 79, 104), (23, 18, 8)      # the floor list's plain background; the dark box behind a line of text
+
+
+def world_2_empty(img, L):
+    """World 2's page after a prestige (Dec 28): its button works, but the page only says "Clear Floor 42 To Proceed".
+    True = that box is there (over the places of floors 45 and 46) and there's bare background where the others would be."""
+    return (all(_is(img, L, (x, 231.9), 0, 0, NOTICE) for x in (361.5, 369.7, 647.5, 654.3))
+            and all(_is(img, L, floor_spot(f), -22, 0, PANEL) for f in range(FIRST[2], LAST[2] + 1) if f not in (45, 46)))
 
 
 WORLD_2 = (639.7, 178.5)
