@@ -7,7 +7,7 @@ Every step is timed silently (steps.py).
 """
 import time
 import event_collector as ec
-import menus, readers, steps
+import bombs, menus, readers, steps
 
 RETRY = 0.7            # s without any sign of the new screen before the tap is repeated
 TRIES = 3
@@ -319,6 +319,24 @@ class Nav:
 
     BOMB_PANEL = (*readers.S(250, 545), *readers.S(620, 775))      # autobomb box, bomb grid, selected bomb
 
+    BOMB_POT = (798.6, 888.2)          # the button that opens and closes the mine's bomb menu
+
+    def open_bombs(self):
+        """The switches below are all in the mine's bomb menu, which is closed whenever the game has just been started
+        (Dec 28: two tasks were given up on). -> True if it was closed and has been opened; False: it wasn't closed, or no luck."""
+        state, box = lambda im, L: bombs.menu_button(im, L)[1], [bombs.MENU_BTN_AREA]
+        return (self.read(state, box, keep=False) == "closed"
+                and self.press("open bomb menu", self.BOMB_POT, box + [self.BOMB_PANEL], lambda im, L: state(im, L) == "closed",
+                               lambda im, L: state(im, L) == "open" and readers.autobomb_on(im, L) is not None))
+
+    def switch(self, fn, boxes):
+        """read() for something in the bomb menu, which is opened first if that's why it can't be read."""
+        v = self.read(fn, boxes, keep=False)
+        if v is None:
+            self.open_bombs()
+            v = self.read(fn, boxes)
+        return v
+
     def bombs(self):
         """-> (autobomb on?, cherries saved?, bomb in its box, selected bomb) from the mine, or None."""
         def look(im, L):
@@ -327,11 +345,13 @@ class Nav:
                 return None
             return (on, cherry, readers.bomb_at(im, L, readers.BOMB_AUTO) if on else None,
                     readers.bomb_at(im, L, readers.BOMB_SHOWN))
+        got = self.switch(look, [self.BOMB_PANEL])
         end = time.perf_counter() + 3.0            # the game's "Auto-Bomb" tooltip covers the box for a moment
         while True:
-            got = self.read(look, [self.BOMB_PANEL])
+            got = got or self.read(look, [self.BOMB_PANEL])
             if (got and (not got[0] or got[2])) or time.perf_counter() > end:
                 return got
+            got = None
             if self.stop():
                 raise Stop
 
@@ -377,7 +397,7 @@ class Nav:
         if not self.home():
             return False
         for _ in range(len(readers.DRONES)):
-            now = self.read(readers.drone_mode, [self.DRONE_BOX])
+            now = self.switch(readers.drone_mode, [self.DRONE_BOX])
             if now is None or now == mode:
                 return now == mode
             new = readers.DRONES[(readers.DRONES.index(now) + 1) % len(readers.DRONES)]
@@ -391,7 +411,7 @@ class Nav:
         if not self.home():
             return False
         spot, box = readers.PAUSES[what]
-        have = self.read(lambda im, L: readers.paused(im, L, what), [box])
+        have = self.switch(lambda im, L: readers.paused(im, L, what), [box])
         if have is None:
             return False
         return have == want or self.press(what + (" paused" if want else " going"), spot, [box],
