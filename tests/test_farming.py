@@ -737,6 +737,27 @@ def an_unknown_screen_costs_no_task():
 
 
 @test
+def a_menu_that_wont_close_costs_no_task():
+    """Dec 28: the floor list's X did nothing for 7 minutes, and Cancer, the last task, was given up."""
+    g = Pretend(); g.broken.update(("floors", "resources", "bombs", "drones", "pauses")); g.wont_close = True
+    f = farm([T("star", 20000, "Gemini")])
+    run(f, g, 420)
+    assert f.at == 0 and f.marks == [""] and not f.finished and len(f.told) == 1 and "won't close" in f.told[0], (f.marks, f.told)
+    g.broken.clear(); g.wont_close = False
+    run(f, g, 61); assert f.ready and not f.fails
+
+
+@test
+def a_finished_list_never_misses_the_stars_moving():
+    g = Pretend(); g.rate["Gemini"] = 1.0
+    f = farm([T("star", 150, "Gemini")])
+    run(f, g, 200); assert f.finished
+    g.broken.update(("floors", "drones", "pauses")); f.ready, f.next = False, 0.0
+    run(f, g, 200)
+    assert f.finished and f.next <= farming.Farm.rotation(g.t), (f.next - g.t)
+
+
+@test
 def numbers_and_words():
     P = farming.parse
     assert [P(x) for x in ("200m", "1.5B", "1,500", "2 t", "", "abc", "-5", "0", "nan", "m")] == [200_000_000, 1_500_000_000, 1500, 2 * 10**12] + [None] * 6

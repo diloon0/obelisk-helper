@@ -65,6 +65,7 @@ class Phone:
         self.watch = phone_push.Watch(self.push)
         self.farm, self.page = None, page_version()
         self.todo = None                                     # the to-do list (todo.Todo)
+        self.closed, self.open_asked = None, False           # waiting.py: closed with the pink button, {"since", "used", "opening"}
         self.window = None                                   # hands a job to the window's thread: job(app)
         self.res_ask, self.res_error, self.res = 0.0, "", {"at": 0, "tabs": {}}       # the Resources window, read when asked
         self.res_file = os.path.join(folder, "phone_resources.json")
@@ -192,6 +193,8 @@ class Phone:
     def status(self, now):
         if self.locked(now):
             return {"lockdown": True}
+        if self.closed is not None:
+            return {"closed": self.closed, "now": now, "page": self.page}
         c = self.copy
         if not c:
             return {"starting": True}
@@ -209,6 +212,11 @@ class Phone:
         """What the page may send. -> (code, answer)"""
         if self.locked(now):
             return 200, {"lockdown": True}
+        if path == "/open":
+            self.open_asked = self.closed is not None        # (already open: nothing to do)
+            return 200, {"ok": True}
+        if self.closed is not None and path in ("/list", "/todo", "/control", "/resources"):
+            return 200, {"error": "The helper is closed."}
         if path == "/list":
             return 200, self.change(d)
         if path == "/todo":

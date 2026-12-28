@@ -113,6 +113,18 @@ the laptop.
 4. **Remote shopping test:** from the laptop, open Parsec, connect, buy something small. While you
    click, the helper says it's backing off.
 
+## Sharing the computer: Kaitlin's button
+Kaitlin uses this computer for games too and may close everything at any time with the pink button at the top of the helper
+(two clicks). It uploads the save to the cloud (30 s at most; `Nav.upload`), closes the game the way its X does, sends one
+notification, and closes the helper. If the upload fails it closes all the same. Nothing else restarts the helper.
+
+- **Waiting** (`waiting.py`): the small program left running until the helper is open again. It opens the helper after 2 hours
+  without mouse, keyboard, controller or a full-screen program in front (first a 2-minute countdown with "Not now"), or when
+  "Open the helper" is tapped twice in the phone app. By hand works as always. A restart of Windows opens everything.
+- The upload happens only if both play times in the Cloud menu can be read and this computer's isn't the shorter one, and the
+  save check isn't holding. Only Upload is ever tapped there. To save at any time: an empty file `upload_now.flag` in the helper's folder.
+- Before a restart, a test that opens windows or anything heavy: check that nobody is using the computer.
+
 ## The phone app
 A private page that shows how the helper is getting on, on an iPhone. `phone.py` serves it on this PC only
 (127.0.0.1:47821); Tailscale brings it to the phone. It's never on the public internet: use `tailscale serve`,

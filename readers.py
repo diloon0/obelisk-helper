@@ -157,6 +157,28 @@ def number(s):
     return int(m[3]) if m[3] else round(float(m[1]) * UNITS[m[2]])
 
 
+PLAYED = {"cloud": (1111, 400.5, 1300, 418), "local": (1111, 601.4, 1300, 618.8)}     # the Cloud menu's two saves
+
+
+def played(img, L, which):
+    """How long a save has been played, in seconds: '25d 19h 05m 50s'. None if any digit is unclear. The unit letters are
+    only counted, not read: the patterns don't have all of them, and their places are fixed."""
+    c = cells(img, L, PLAYED[which])
+    if not 12 <= len(c) <= 14:
+        return None
+    n = len(c)
+    d = ""
+    for i, x in enumerate(c):
+        if n - i in (1, 4, 7, 10):
+            continue
+        ch, sure = character(x)
+        if sure < CLEAR or not ch.isdigit():
+            return None
+        d += ch
+    days, h, m, s = int(d[:-6]), int(d[-6:-4]), int(d[-4:-2]), int(d[-2:])
+    return None if h > 23 or m > 59 or s > 59 else ((days * 24 + h) * 60 + m) * 60 + s
+
+
 def field(img, L, name):
     return number(text(img, L, FIELDS[name]))
 

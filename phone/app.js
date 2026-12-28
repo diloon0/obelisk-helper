@@ -27,8 +27,30 @@ function cover(title, text) {
   for (const id of ['tasks', 'events', 'warnings']) $(id).replaceChildren();
   $('cover-title').textContent = title;
   $('cover-text').textContent = text;
+  $('reopen').hidden = $('reopen-no').hidden = true;
   $('cover').hidden = false;
 }
+
+// ---------------------------------------------------------------- closed with the pink button (waiting.py)
+let reallyOpen = false, opening = 0;
+function closed(c, now) {
+  if (c.opening || Date.now() - opening < 60000) return cover('Opening the helper…', 'This takes a minute. The game opens a little later.');
+  cover('Closed by Kaitlin', `Since ${when(c.since, now)}.\nThe computer was last used ${ago(now - c.used)}.` +
+    (reallyOpen ? '\n\nThis also opens the game. Is Kaitlin done with the computer?' : ''));
+  $('reopen').hidden = false;
+  $('reopen-no').hidden = !reallyOpen;
+  $('reopen').textContent = reallyOpen ? 'Yes, open it' : 'Open the helper';
+  $('reopen').className = reallyOpen ? 'sure' : '';
+}
+$('reopen').onclick = async () => {
+  if (!reallyOpen) { reallyOpen = true; load(); return; }
+  reallyOpen = false;
+  $('reopen').disabled = true;
+  try { const r = await ask('/open', {}); if (r.ok) opening = Date.now(); } catch { /* the next look tells */ }
+  $('reopen').disabled = false;
+  load();
+};
+$('reopen-no').onclick = () => { reallyOpen = false; load(); };
 
 async function ask(path, body, late = LATE) {
   const stop = new AbortController(), t = setTimeout(() => stop.abort(), late);
@@ -253,9 +275,10 @@ async function load() {
   } else {
     failed = 0;
     if (s.lockdown) { key = null; cover("It's lockdown time", 'Nothing to see until it’s over.'); }
+    else if (s.closed) closed(s.closed, s.now);
     else if (s.starting) cover('Obelisk Helper', 'The helper is starting…');
     else if (page && s.page !== page && !$('form').open && !$('hand').open && !/^(text|select-one)$/.test(document.activeElement.type)) { location.reload(); return; }      // a new version was installed
-    else { page = page || s.page; show(s); pushes(); }
+    else { page = page || s.page; opening = 0; reallyOpen = false; show(s); pushes(); }
   }
   timer = setTimeout(load, s && (s.res && s.res.asked || s.todo && s.todo.asked) ? 1000 : EVERY);
 }

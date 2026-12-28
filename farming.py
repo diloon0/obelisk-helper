@@ -411,7 +411,9 @@ class Farm:
         lost = getattr(self.game, "unknown", False)
         if lost:                                                     # no task's fault, and the next one would fail too:
             why = "the game shows a menu or popup I don't know"       # stay on this one until it's gone (Dec 23: a menu left
-        self.fails, self.why = self.fails + 1, why                   # open and scrolled down cost the whole list)
+        elif getattr(self.game, "wont_close", False):                      # open and scrolled down cost the whole list; Dec 28: so
+            lost, why = True, "a menu in the game won't close"        # did the floor list, whose X did nothing for 7 minutes)
+        self.fails, self.why = self.fails + 1, why
         self.next = now + RETRY
         if self.fails < TRIES:
             return True
@@ -429,6 +431,8 @@ class Farm:
             return True
         if not self.on or self.finished or not self.task() or (self.owe_untick and not self.contracting()):
             self.next = now + 900                                    # nothing to skip: ask for help once, keep trying
+            if self.doing() and "star" in (self.doing()["kind"], self.task()["kind"]):
+                self.next = min(self.next, self.rotation(now))       # never miss the stars moving (Dec 28: 10 min late)
             self.blocked = (why, False) if self.on else None
             if not self.nagged:
                 self.nagged = True

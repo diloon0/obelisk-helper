@@ -1,6 +1,6 @@
 """The phone app: what it shows, who may look, lockdown, and exactly when it sends a notification.
 Pretend helper and pretend Apple; everything written goes to a scratch folder."""
-import base64, http.client, json, os, sys, tempfile, threading, time, types
+import base64, http.client, json, os, re, sys, tempfile, threading, time, types
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.argv = [sys.argv[0], "--no-lock"]
 sys.path[:0] = [HERE, os.path.join(HERE, "tests")]
@@ -307,6 +307,9 @@ def ask(path, headers=OK, method="GET", body=None):
     return out
 
 
+names = re.findall(r"^(?:async )?(?:function|const|let) (.+?)(?:\(| =>|;?$)", open(os.path.join(HERE, "phone", "app.js"), encoding="utf-8").read(), re.M)
+names = [m for d in names for m in (re.findall(r"(?:^|, )([A-Za-z]\w*)(?= = |$)", d))]
+assert len(names) > 40 and len(names) == len(set(names)), [n for n in names if names.count(n) > 1]      # one name twice: the page is dead
 for path in ("/", "/app.js", "/style.css", "/sw.js", "/manifest.webmanifest", "/icon-180.png", "/icon-192.png", "/icon-512.png", "/?x=1"):
     code, body, h = ask(path)
     assert code == 200 and body and h["Cache-Control"] == "no-store" and "default-src 'self'" in h["Content-Security-Policy"], path

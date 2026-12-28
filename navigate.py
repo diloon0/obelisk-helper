@@ -32,6 +32,7 @@ class Nav:
         self.ptr, self.top, self.L, self.stop, self.procedure = ptr, top, L, stop, procedure
         self.lost = False                  # a screen stayed unclear: this errand won't wait for one again
         self.unknown = False               # the last look didn't tell where the game is
+        self.wont_close = False                  # a menu wouldn't close: its X did nothing (Dec 28: for 7 minutes)
 
     def see(self, prints):
         """Scores of several fingerprints on one and the same new frame. -> list (0 when unseen)."""
@@ -120,6 +121,11 @@ class Nav:
 
     def home(self):
         """Close whatever is open. -> True on the plain mining screen."""
+        done = self._home()
+        self.wont_close = not done and not self.unknown
+        return done
+
+    def _home(self):
         for _ in range(3):
             w = self.where()
             if w == "home":
@@ -683,6 +689,47 @@ class Nav:
                     if c["name"] == name and None not in (c["level"], c["price"], c["most"]):
                         return c
         return None
+
+    def upload(self):
+        """Save the game to the cloud: Upload, and once more while it's orange. Only if both saves' play times can be read and
+        this computer's isn't the shorter one (a fresh save must never replace yours). Nothing else in there is tapped.
+        -> (what happened, the cloud's play time in s, is the game's own auto-save on?): "done"; "closed" = the menu didn't open,
+        "unread", "older" = not tapped; "unsure" = tapped, but the cloud's play time didn't change."""
+        if self.go_to("cloud") != "cloud":
+            return "closed", None, None
+        boxes, t0 = list(readers.PLAYED.values()), time.perf_counter()
+        red, ask, auto = (menus.BUTTONS[n][1] for n in ("cloud_upload", "cloud_confirm", "cloud_auto"))
+        cloud = self.read(lambda im, L: readers.played(im, L, "cloud"), boxes, 12)
+        local = self.read(lambda im, L: readers.played(im, L, "local"), boxes, 12)
+        if cloud is None or local is None:
+            steps.picture(self.top, "cloud_unread")
+            return "unread", cloud, None
+        ticked = self.see([auto])[0] >= menus.SURE
+        if local < cloud:
+            return "older", cloud, ticked
+        spot, orange, confirmed, tap = self.L.pt(*menus.BUTTONS["cloud_upload"][0]), None, False, None
+        while time.perf_counter() - (tap or t0) < (15 if confirmed else 4):
+            if self.stop():
+                raise Stop
+            r, a = self.see([red, ask])
+            now = time.perf_counter()
+            if tap is None:
+                if r >= menus.SURE:
+                    self.ptr.tap(*spot)
+                    tap = now
+            elif not confirmed:
+                orange = (orange or now) if a >= menus.SURE else None
+                if orange and now - orange > self.ORANGE:
+                    self.ptr.tap(*spot)
+                    confirmed, tap = True, now
+            else:
+                new = self.read(lambda im, L: readers.played(im, L, "cloud"), boxes, 3)
+                if new is not None and local <= new <= local + 600:
+                    steps.record(self.procedure, "upload", True, 1, 1e3 * (now - t0), 1e3 * (time.perf_counter() - tap), 0, "")
+                    return "done", new, ticked
+        steps.record(self.procedure, "upload", False, 1, 0, 1e3 * (time.perf_counter() - t0), 0, "confirmed" if confirmed else "tapped" if tap else "no button")
+        steps.picture(self.top, "upload")
+        return "unsure" if confirmed else "closed", cloud, ticked
 
     def buy(self, name, level):
         """Buy the one level that takes `name` to `level`. A star's card buys on the first tap, so there's never a second one.

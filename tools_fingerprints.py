@@ -1,6 +1,6 @@
 """Makes menus_fp.json from saved pictures of the menus (hits/menu_catalog_*). Developer tool.
 
-    python tools_fingerprints.py <picture folder> [screen ...]      (only these screens anew; else everything)
+    python tools_fingerprints.py <picture folder> [name ...]      (only these screens and buttons anew; else everything)
 
 Pictures are named <screen>.png or <screen>@<anything>.png: several pictures of a screen make sure only
 pixels that stay the same are used. A pixel is a candidate when a small patch around it is one flat
@@ -31,12 +31,16 @@ ZONES = {"home": [MAIN], "mine": [MINE], "store": [HEAD, (*S(1300, 200), *S(1458
 B = 21                              # half size of a button's fingerprint area, reference px
 
 
+FILES = {}                          # screen -> the names of its pictures, in the order of pictures()
+
+
 def pictures(folder):
     out = {}
     for f in sorted(glob.glob(os.path.join(folder, "*.png"))):
         if "@parsec" in f:                 # another size: only for testing
             continue
         im = cv2.imread(f)
+        FILES.setdefault(os.path.basename(f)[:-4].split("@")[0], []).append(os.path.basename(f)[:-4])
         cv = ec._find_mauve(im) or (369, 45, 2.041994750656168)
         out.setdefault(os.path.basename(f)[:-4].split("@")[0], []).append((im, ec.Layout(cv)))
     return out
@@ -65,6 +69,8 @@ def candidates(pics, zones):
 
 def pick(pics, zones, rivals, n=N):
     """-> (points in reference coordinates + colour, the share of them the closest rival matches)."""
+    size = pics[0][0].shape                                   # pictures of another size can't be laid over these
+    pics, rivals = [p for p in pics if p[0].shape == size], [im for im in rivals if im.shape == size]
     pts, col = candidates(pics, zones)
     L = pics[0][1]
     if len(pts) < n:
@@ -90,7 +96,7 @@ def main():
     P = pictures(ARGS[0])
     d, bad = {"screens": {}, "buttons": {}}, []
     only = ARGS[1:]
-    for n in only or P:
+    for n in [n for n in only if n in P] or ([] if only else P):
         rivals = [im for m in P if m not in (n, "mine") for im, _ in P[m]]
         if n in ("home", "mine"):          # the windows over the mine leave the Main menu showing beside them
             rivals = [im for m in P if m.startswith(("floors", "resources")) == (n == "mine") and m not in ("home", "mine") for im, _ in P[m]]
@@ -105,11 +111,12 @@ def main():
         with open(os.path.join(HERE, "menus_fp.json"), encoding="utf-8") as f:
             old = json.load(f)
         d = {"screens": {**old["screens"], **d["screens"]}, "buttons": old["buttons"]}
-        return save(d, bad, P)
     im, L = P["home"][0]
     any_other = [i for m in P if m != "home" and not m.startswith(("floors", "resources")) for i, _ in P[m]]
 
     def but(name, pics, x, y, half=B, n=12, rivals=None):
+        if only and name not in only:
+            return
         cx, cy = S(x, y)
         fp, _ = pick(pics, [(cx - half, cy - half, cx + half, cy + half)], rivals or [np.zeros_like(im)], n)
         if fp is None:
@@ -130,6 +137,14 @@ def main():
     but("world2", P["floors_w1"], 563, 118, 9, 8, rivals=[i for i, _ in P["floors"]])
     for n, x, src in (("res_bag", 366, "resources_w1"), ("res_w1", 412, "resources"), ("res_w2", 457, "resources"), ("res_star", 593, "resources")):
         but(n, P[src], x, 136, 13, 10, rivals=[i for i, _ in P[{"res_bag": "resources", "res_w1": "resources_w1", "res_w2": "resources_w2", "res_star": "resources_star"}[n]]])
+    # Cloud: Upload is red, orange while it asks, dark while it's busy
+    but("cloud", P["home"], 898.8, 698.9, rivals=any_other)
+    C = {n: [p for p, f in zip(P["cloud"], FILES["cloud"]) if (n in f)] for n in ("asking", "auto_off")}
+    red = [p for p, f in zip(P["cloud"], FILES["cloud"]) if "asking" not in f]
+    ticked = [p for p, f in zip(P["cloud"], FILES["cloud"]) if f in ("cloud", "cloud@auto_on")]
+    but("cloud_upload", red, 1221.4, 509.9, rivals=[i for i, _ in C["asking"]])
+    but("cloud_confirm", C["asking"], 1221.4, 509.9, rivals=[i for i, _ in red])
+    but("cloud_auto", ticked, 984.5, 586.3, 13, 10, rivals=[i for i, _ in C["auto_off"]])
     save(d, bad, P)
 
 

@@ -10,7 +10,7 @@ was taken out on Dec 23 2026; it's kept under the git tag christmas-event-2026.
 
 Keep the game window maximized (the picture recognition is tuned for that size).
 """
-import ctypes, ctypes.wintypes as wt, math, os, sys, json, time, threading, queue, collections, datetime, winsound
+import ctypes, ctypes.wintypes as wt, math, os, subprocess, sys, json, time, threading, queue, collections, datetime, winsound
 import tkinter as tk
 from tkinter import ttk, messagebox
 import numpy as np
@@ -36,7 +36,7 @@ import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
 import menus                      # noqa: E402
-import farming, farmtab, gifts, inbox, navigate, phone, readers, todo      # noqa: E402
+import farming, farmtab, gifts, inbox, navigate, phone, readers, todo, waiting      # noqa: E402
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
 
@@ -140,6 +140,8 @@ class Engine(threading.Thread):
         self.running = False             # Start/Pause (UI button / F8)
         self.dry_run = False
         self.stop_flag = False
+        self.leaving = ""                # the pink button: "asked", then "going"
+        self.upload_ask = False          # save the game to the cloud at the next chance
         self.rp_templates = rp.load_templates()
         self.ptr = ec.Pointer()
         self.star_tracker, self.last_star_scan, self.stars_caught = stars.StarTracker(), 0.0, 0
@@ -213,6 +215,11 @@ class Engine(threading.Thread):
             # as before ticks got faster, so the time saved is CPU saved rather than extra captures
             time.sleep(max(0.06, self.TICK_PERIOD - (time.time() - last)))
             now = last = time.time()
+            if self.leaving:                             # Kaitlin's button: nothing else happens from now on
+                if self.leaving == "asked":
+                    self.leaving = "going"
+                    self.leave()
+                continue
             key = bool(u.GetAsyncKeyState(0x77) & 0x8000)          # F8
             if key and not key_was and "--no-lock" not in sys.argv:
                 self.set_running(not self.running)
@@ -236,6 +243,67 @@ class Engine(threading.Thread):
                     self.said_phone = True
                     self.log(f"Phone: couldn't pass on the status: {e!r}")
         self.ptr.release()
+
+    # ---------------------------------------------------------- the pink button: save, close the game, close the helper
+    UPLOAD_S = 30.0       # s at most for the cloud save: Kaitlin is waiting
+
+    def leave(self):
+        """Upload the save, close the game. Whatever fails, it goes on to the end."""
+        self.ptr.release()
+        save, auto, gone, top = "no game", None, True, None
+        try:
+            top, child = ec.find_windows()
+            if top and child:
+                self.emit("leaving", "Saving the game to the cloud…")
+                self.ptr.top, self.ptr.child = top, child
+                save, auto = self.cloud_save(top, time.time() + self.UPLOAD_S)
+        except Exception as e:
+            self.ptr.release()
+            save = "error"
+            self.log(f"Cloud save: {e!r}")
+        try:
+            if top:
+                self.emit("leaving", "Closing the game…")
+                gone = keepgame.close(top)
+        except Exception as e:
+            gone = False
+            self.log(f"Couldn't close the game: {e!r}")
+        self.emit("left", save, auto, gone)
+
+    CLOUD = {"done": "Cloud save: uploaded.", "closed": "Cloud save: not uploaded, the Cloud menu or its button didn't respond.",
+             "unread": "Cloud save: not uploaded, the saves' play times couldn't be read.",
+             "older": "Cloud save: not uploaded, the save in the cloud has been played longer than this one.",
+             "unsure": "Cloud save: tapped Upload, but the cloud's save didn't change.",
+             "other save": "Cloud save: not uploaded, the game may be on a different save.",
+             "no picture": "Cloud save: not uploaded, the game couldn't be seen.", "late": "Cloud save: not uploaded in time."}
+
+    def cloud_save(self, top, until):
+        """-> (what happened: a key of CLOUD, is the game's own auto-save on or None)"""
+        word, auto, t = "no picture", None, None
+        if self.savecheck.blocking():
+            word = "other save"
+        else:
+            if keepgame.restore(top):
+                time.sleep(0.5)
+            L = None
+            while not L and time.time() < until - 20:
+                img = ec.capture(top)
+                cv = ec.find_canvas(img) if img is not None else None
+                L = ec.Layout(cv) if cv else None
+                if not L:
+                    time.sleep(0.3)
+            L = L or getattr(self, "last_L", None)       # (the Stargazing menu hides what the place is found by)
+            if L:
+                nav = navigate.Nav(self.ptr, top, L, lambda: time.time() > until, "cloud save")
+                try:
+                    word, t, auto = nav.upload()
+                    nav.home()
+                except navigate.Stop:
+                    word = "late" if word == "no picture" else word
+        self.log(self.CLOUD[word] + (f" Play time {t / 3600:,.1f} h." if word == "done" else ""))
+        if auto is False:
+            self.log("Cloud save: the game's own Cloud Auto-Save is switched off.")
+        return word, auto
 
     STAR_GAP = 1.5        # s without a look for stars (while they're switched on) worth a diagnostic line
 
@@ -369,7 +437,7 @@ class Engine(threading.Thread):
         if not cv:
             self.replay.add_frame(img)               # so an F9 replay shows what it was looking at
             self.ptr.release(); self.set_status("Can't find the game area"); time.sleep(0.5); return
-        L = ec.Layout(cv)
+        L = self.last_L = ec.Layout(cv)
         ec.DRY = self.dry_run
         self.touching = self.clicks.touching()          # the game is the window in front
         left = self.clicks.left_in_front()
@@ -409,6 +477,11 @@ class Engine(threading.Thread):
             return
         self.tick_stage = "resources"
         if self.phone.res_ask and self.phone_resources(now, top, img, L):
+            return
+        if self.upload_ask and not self.touching and not TESTING:
+            self.upload_ask = False
+            self.ptr.release()
+            self.cloud_save(top, now + self.UPLOAD_S)
             return
         self.tick_stage = "to-do list"
         if self.todo_step(now, top, img, L):
@@ -2009,6 +2082,14 @@ class App:
         outer = ttk.Frame(r, padding=12)
         outer.pack(fill="both", expand=True)
 
+        # --- Kaitlin's button (Dec 28): both of them use this computer
+        self.pink_state, self.pink_t = "", 0.0
+        self.pink = tk.Button(outer, text=self.PINK_TEXT, command=self.pink_clicked, bg=waiting.PINK, fg=waiting.INK, relief="flat",
+                              activebackground=waiting.PINKER, activeforeground=waiting.INK, disabledforeground=waiting.INK, cursor="hand2",
+                              font=("Segoe UI Semibold", 15), pady=12, wraplength=560)
+        self.pink.pack(fill="x", pady=(0, 12))
+        self.pink.bind("<Configure>", lambda e: self.pink.configure(wraplength=max(200, e.width - 30)))
+
         # --- top: status + controls
         top = ttk.Frame(outer)
         top.pack(fill="x")
@@ -2432,6 +2513,13 @@ class App:
                     self.claim_now()
                 except Exception:
                     pass
+            flag = os.path.join(HERE, "upload_now.flag")         # the same for a cloud save
+            if os.path.exists(flag):
+                try:
+                    os.remove(flag)
+                    self.engine.upload_ask = True
+                except OSError:
+                    pass
         while not self.phone_jobs.empty():
             try:
                 self.phone_jobs.get()(self)
@@ -2475,6 +2563,10 @@ class App:
             self.update_running(ev[1])
         elif kind == "gems":
             self.on_gems(ev[1], ev[2], ev[3] if len(ev) > 3 else False)
+        elif kind == "leaving":
+            self.pink.configure(text=ev[1])
+        elif kind == "left":
+            self.left(*ev[1:])
         elif kind == "rainbow":
             self.chime("floors", "Rainbow floor spotted!")
             self.notify("floors", "Rainbow floor spotted!", "A rainbow-type floor is showing in the mine.")
@@ -2520,6 +2612,49 @@ class App:
                 f.write(line)
         except Exception:
             pass
+
+    # ---------------------------------------------------------- Kaitlin's button
+    PINK_TEXT = "Kaitlin has permission to click this button to close the game and the helper"
+
+    def pink_clicked(self):
+        now = time.time()
+        if self.pink_state == "":
+            self.pink_state, self.pink_t = "sure?", now
+            self.pink.configure(text="Click again to confirm", bg=waiting.PINKER)
+            self.root.after(10000, lambda: self.pink_back(now))
+        elif self.pink_state == "sure?" and now - self.pink_t > 0.5:      # (a double-click isn't a yes)
+            if TESTING:
+                return self.pink_back(self.pink_t)
+            self.pink_state = "leaving"
+            self.pink.configure(text="Closing…", state="disabled")
+            self.log("Kaitlin's button: closing the game and the helper.")
+            self.engine.leaving = "asked"
+            self.root.after(75000, lambda: self.left("late", None, False))        # if the helper's own thread hangs
+
+    def pink_back(self, t):
+        if self.pink_state == "sure?" and self.pink_t == t:
+            self.pink_state = ""
+            self.pink.configure(text=self.PINK_TEXT, bg=waiting.PINK)
+
+    def left(self, save, auto, gone):
+        """The game is closed (or won't): leave the waiting program behind and go."""
+        if self.pink_state != "leaving":
+            return
+        self.pink_state = "left"
+        if not gone:
+            self.log("Kaitlin's button: the game's window didn't close.")
+        try:
+            with open(waiting.STATE, "w", encoding="utf-8") as f:
+                json.dump({"t": time.time(), "save": save, "auto": auto, "gone": gone}, f)
+            self.start_waiting()
+        except OSError as e:
+            self.log(f"Couldn't start the waiting program: {e!r}")
+        self.on_close()
+
+    @staticmethod
+    def start_waiting():
+        subprocess.Popen([sys.executable, os.path.join(HERE, "waiting.py")], cwd=HERE, close_fds=True,
+                         creationflags=0x00000008 | 0x00000200)               # on its own: it outlives the helper
 
     def on_close(self):
         self.engine.stop_flag = True
@@ -2630,6 +2765,10 @@ def main():
     if k32.GetLastError() == 183 and not testing:
         messagebox.showinfo("Obelisk Helper", "Obelisk Helper is already running.")
         return
+    for _ in range(50):                        # the waiting program sees this one within a second and ends
+        if testing or not waiting.running(waiting.WAITING):
+            break
+        time.sleep(0.1)
     # Block the old standalone scripts while the app runs (they'd fight over the game)
     others = []
     for name, label in [("Local\\RainbowPingIdleObeliskMiner", "Rainbow Ping")]:

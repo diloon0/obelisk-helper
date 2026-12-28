@@ -11,6 +11,7 @@ Off unless "Keep the game open" is ticked (settings: keep_game_open). Then, when
 It never clicks anything. A game you close yourself is started again too: pause the helper first (Dec 23)."""
 import ctypes
 import os
+import time
 
 LAUNCH_URL = "googleplaygames://launch/?id=com.checkbox.minershminer&lid=1&pid=1"
 GONE_S = 120          # the window has to be missing this long before a start
@@ -42,6 +43,18 @@ def restore(top):
         return False
     u.ShowWindow(top, SW_SHOWNOACTIVATE)
     return True
+
+
+def close(top, there=lambda top: bool(u.IsWindow(top)), ask=lambda top: u.PostMessageW(top, 0x0010, 0, 0),      # WM_CLOSE
+          sleep=time.sleep, wait=20.0):
+    """Closes the game the way its X does, for the pink button. -> True once its window is gone."""
+    for n in range(int(wait / 0.25)):
+        if not there(top):
+            return True
+        if n in (0, int(wait / 0.5)):        # asked again once, halfway
+            ask(top)
+        sleep(0.25)
+    return not there(top)
 
 
 class Keeper:
