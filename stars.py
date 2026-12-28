@@ -45,13 +45,26 @@ def find_stars(img, L):
     if f.size == 0:
         return []
     hsv = cv2.cvtColor(f, cv2.COLOR_BGR2HSV)
-    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
     lemon = cv2.inRange(hsv, (23, 70, 215), (36, 200, 255)) & 1
     # the symbol: dark and coloured, any hue except the star's own gold/brown outline
-    sym = ((s >= 90) & (v >= 40) & (v <= 170) & ~((h >= 12) & (h <= 40))).astype(np.uint8)
+    sym = cv2.inRange(hsv, (0, 90, 40), (11, 255, 170)) | cv2.inRange(hsv, (41, 90, 40), (180, 255, 170))
+    # Capricorn's is slate grey (HSV 106,54,156), and so big that it cuts the lemon gold into separate arms, each too
+    # small to count: most of its stars were overlooked (Dec 28). So where there's slate, look again with it joining them.
+    slate = cv2.inRange(hsv, (100, 40, 90), (125, 89, 175)) & 1
+    sym = (sym & 1) | slate
     k = L.s / REF_S
+    out = _stars_in(lemon, lemon, sym, k, x0, y0)
+    if cv2.countNonZero(slate) >= 150 * k * k:
+        for x, y, size in _stars_in(lemon | slate, lemon, sym, k, x0, y0):
+            if all(math.hypot(x - a, y - b) > 40 * k for a, b, _ in out):
+                out.append((x, y, size))
+    return out
+
+
+def _stars_in(joined, lemon, sym, k, x0, y0):
+    """The stars among the connected pieces of `joined`."""
     k2 = k * k
-    m = cv2.dilate(lemon, np.ones((9, 9), np.uint8))
+    m = cv2.dilate(joined, np.ones((9, 9), np.uint8))
     n, lab, st, cen = cv2.connectedComponentsWithStats(m, 8)
     out = []
     for i in range(1, n):
