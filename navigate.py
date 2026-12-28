@@ -326,8 +326,19 @@ class Nav:
         (Dec 28: two tasks were given up on). -> True if it was closed and has been opened; False: it wasn't closed, or no luck."""
         state, box = lambda im, L: bombs.menu_button(im, L)[1], [bombs.MENU_BTN_AREA]
         return (self.read(state, box, keep=False) == "closed"
-                and self.press("open bomb menu", self.BOMB_POT, box + [self.BOMB_PANEL], lambda im, L: state(im, L) == "closed",
-                               lambda im, L: state(im, L) == "open" and readers.autobomb_on(im, L) is not None))
+                and self.press("open bomb menu", self.BOMB_POT, box + [self.DRONE_BOX], lambda im, L: state(im, L) == "closed",
+                               lambda im, L: state(im, L) == "open" and readers.drone_mode(im, L) is not None))
+
+    def select_any(self):
+        """After a start of the game no bomb is selected either, and then the autobomb's box is missing. Selecting one
+        brings it back, and fires nothing. -> True if that was it, and it's back."""
+        def none(im, L):
+            return (bombs.menu_button(im, L)[1] == "open" and readers.autobomb_on(im, L) is None
+                    and readers.bomb_at(im, L, readers.BOMB_SHOWN) is None and readers.bomb_in_slot(im, L, "veinmorpher"))
+        p = [bombs.MENU_BTN_AREA, self.BOMB_PANEL]
+        return bool(self.read(none, p, keep=False)
+                    and self.press("select a bomb", readers.BOMB_SLOTS["veinmorpher"], p, none,
+                                   lambda im, L: readers.autobomb_on(im, L) is not None))
 
     def switch(self, fn, boxes):
         """read() for something in the bomb menu, which is opened first if that's why it can't be read."""
@@ -346,6 +357,8 @@ class Nav:
             return (on, cherry, readers.bomb_at(im, L, readers.BOMB_AUTO) if on else None,
                     readers.bomb_at(im, L, readers.BOMB_SHOWN))
         got = self.switch(look, [self.BOMB_PANEL])
+        if got is None and self.select_any():
+            got = self.read(look, [self.BOMB_PANEL])
         end = time.perf_counter() + 3.0            # the game's "Auto-Bomb" tooltip covers the box for a moment
         while True:
             got = got or self.read(look, [self.BOMB_PANEL])
