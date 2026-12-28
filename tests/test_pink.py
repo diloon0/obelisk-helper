@@ -9,7 +9,7 @@ TMP = tempfile.mkdtemp()
 import farming      # noqa: E402
 farming.FILE = os.path.join(TMP, "farm_tasks.json")
 import app, keepgame, navigate, waiting      # noqa: E402
-real_sleep = time.sleep
+real_sleep, real_quit = time.sleep, keepgame.quit_player
 app.SETTINGS, waiting.STATE = os.path.join(TMP, "settings.json"), os.path.join(TMP, "closed.json")
 app.Engine.start = lambda self: None
 app.save_settings = lambda s: None
@@ -68,18 +68,21 @@ def leave():
     return [x for x in ev if x[0] == "left"], [x[1] for x in ev if x[0] == "log"]
 
 
-assert leave()[0] == [("left", "done", True, True)] and did == ["upload", "home", "close", "quit"]
-result[0] = ("unread", None, None); assert leave()[0] == [("left", "unread", None, True)] and did[-2:] == ["close", "quit"]
+assert leave()[0] == [("left", "done", True, True)] and did == ["upload", "home", "close", "quit", "quit"]
+result[0] = ("unread", None, None); assert leave()[0] == [("left", "unread", None, True)] and did[-3:] == ["close", "quit", "quit"]
 result[0] = ("done", 1.0, False); assert leave()[0][0][2] is False
-result[0] = navigate.Stop(); assert leave()[0] == [("left", "late", None, True)] and did[-2:] == ["close", "quit"]
-result[0] = RuntimeError("x"); assert leave()[0] == [("left", "error", None, True)] and did[-2:] == ["close", "quit"]
+result[0] = navigate.Stop(); assert leave()[0] == [("left", "late", None, True)] and did[-3:] == ["close", "quit", "quit"]
+result[0] = RuntimeError("x"); assert leave()[0] == [("left", "error", None, True)] and did[-3:] == ["close", "quit", "quit"]
 e.savecheck.held = True                                           # maybe the wrong save: never uploaded
-assert leave()[0] == [("left", "other save", None, True)] and did == ["close", "quit"]
+assert leave()[0] == [("left", "other save", None, True)] and did == ["close", "quit", "quit"]
 e.savecheck.held = False
 app.keepgame.close = lambda top, there: 1 / 0
 assert leave()[0][0][3] is False
 app.ec.find_windows = lambda: (None, None)
-assert leave()[0] == [("left", "no game", None, True)] and not did
+assert leave()[0] == [("left", "no game", None, True)] and did == ["quit", "quit"]       # it may be on its way up
+up, asked = [["it"]], []
+assert real_quit(lambda: up[0], lambda f: (asked.append(f), up.__setitem__(0, []))) and asked == [["it"]]
+assert not real_quit(lambda: ["it"], lambda f: None) and real_quit(lambda: [], lambda f: 1 / 0)
 
 # ---- once it's asked for, the engine does nothing else, and doesn't open the game again
 ticks = []

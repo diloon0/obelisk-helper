@@ -67,10 +67,8 @@ class _Unique(ctypes.Structure):
     _fields_ = [("pid", wt.DWORD), ("start", wt.FILETIME)]
 
 
-def quit_player():
-    """Asks Google Play Games to quit, the polite way installers ask a program to (Windows' Restart Manager, without force).
-    Only then does its Android engine end: that keeps ~4 GB of memory, and installs game updates while the game is closed
-    (Dec 28). The next start of the game starts it all again. -> True if it isn't running any more."""
+def _players():
+    """Google Play Games' own service, as the Restart Manager wants it named."""
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.OpenProcess.restype, k.OpenProcess.argtypes = wt.HANDLE, [wt.DWORD, wt.BOOL, wt.DWORD]
     out = subprocess.run(["tasklist", "/fo", "csv", "/nh", "/fi", "IMAGENAME eq Service.exe"], capture_output=True, text=True,
@@ -85,15 +83,28 @@ def quit_player():
             if name.value.lower().startswith(PLAYER):            # any program could be called Service.exe
                 found.append(_Unique(int(line.split('","')[1]), t[0]))
             k.CloseHandle(wt.HANDLE(h))
-    if not found:
-        return True
+    return found
+
+
+def _ask_to_quit(found):
     r, s = ctypes.WinDLL("rstrtmgr"), wt.DWORD()
     if r.RmStartSession(ctypes.byref(s), 0, ctypes.create_unicode_buffer(33)):
-        return False
+        return
     try:
-        return not r.RmRegisterResources(s, 0, None, len(found), (_Unique * len(found))(*found), 0, None) and not r.RmShutdown(s, 0, None)
+        if not r.RmRegisterResources(s, 0, None, len(found), (_Unique * len(found))(*found), 0, None):
+            r.RmShutdown(s, 0, None)              # (its answer isn't to be trusted: Dec 28 it said no, and everything had ended)
     finally:
         r.RmEndSession(s)
+
+
+def quit_player(players=_players, ask=_ask_to_quit):
+    """Asks Google Play Games to quit, the polite way installers ask a program to (Windows' Restart Manager, without force).
+    Only then does its Android engine end: that keeps ~4 GB of memory, and installs game updates while the game is closed
+    (Dec 28). The next start of the game starts it all again. -> True if it isn't running any more."""
+    found = players()
+    if found:
+        ask(found)
+    return not found or not players()
 
 
 class Keeper:

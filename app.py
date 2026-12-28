@@ -267,8 +267,12 @@ class Engine(threading.Thread):
                 gone = keepgame.close(top, lambda top: bool(ec.find_windows()[0]))
                 if gone:
                     time.sleep(2)                        # the game's own goodbye
-                if not keepgame.quit_player():
-                    self.log("Kaitlin's button: Google Play Games didn't quit, so it still uses memory.")
+            # Always, also without a game window: on Dec 28 the button was pressed while the game was still on its way up, and
+            # it opened behind Kaitlin's own game. A start still under way can bring Play Games back once: so look again.
+            quit_ = keepgame.quit_player()
+            time.sleep(4)
+            if not (keepgame.quit_player() and quit_):
+                self.log("Kaitlin's button: Google Play Games didn't quit, so it still uses memory.")
         except Exception as e:
             gone = False
             self.log(f"Couldn't close the game: {e!r}")
