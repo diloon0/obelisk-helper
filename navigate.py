@@ -599,6 +599,7 @@ class Nav:
     # ---------------------------------------------------------------- the Stargazing menu
     WHEEL = 5                          # notches per scroll: every card is in view whole at least once
     SEE_CARDS = 2.5                    # s for a view to stop moving
+    ORANGE = 0.8                       # s that a button must have been orange before it's confirmed
 
     def star_tab(self, tab):
         """Open Stargazing on `tab` (stars, upgrades). -> did it work?"""
@@ -684,7 +685,9 @@ class Nav:
         return None
 
     def buy(self, name, level):
-        """Buy the one level that takes `name` to `level`. The game buys on the first tap (Dec 28), so there's never a second one.
+        """Buy the one level that takes `name` to `level`. A star's card buys on the first tap, so there's never a second one.
+        On the Upgrades tab the button turns orange and waits for a second tap (both seen Dec 28): it gets that one only while
+        this very card is orange and still shows the old level and the same price.
         -> (what happened, its card): "bought"; "level", "price", "short", "lost" = not tapped: another level or price than
         expected, not enough, card not found; "unsure" = tapped, but the new level didn't show."""
         c = self.find_card(name)
@@ -698,18 +701,30 @@ class Nav:
             return "short", c
         tab, box, t0 = stargaze.TAB[name], [self.L.box(stargaze.AREA)], time.perf_counter()
 
-        def same(im):                                      # the very card, still in its place
-            return next((d for d in stargaze.cards(im, self.L, tab) if d["name"] == name and abs(d["y"] - c["y"]) < 1.5), None)
+        def same(im, asking=False):                        # the very card, still in its place
+            return next((d for d in stargaze.cards(im, self.L, tab, asking) if d["name"] == name and abs(d["y"] - c["y"]) < 1.5), None)
         d = ec.look(self.top, same, box)
         if not d or not d["lit"] or (d["level"], d["price"]) != (c["level"], c["price"]):
             return "lost", c
         if self.stop():
             raise Stop
-        self.ptr.tap(*self.L.pt(stargaze.MIDDLE, c["y"] + stargaze.SPOT[tab]))
-        tap, good = time.perf_counter(), 0
+        spot = self.L.pt(stargaze.MIDDLE, c["y"] + stargaze.SPOT[tab])
+        self.ptr.tap(*spot)
+        tap, good, orange, confirmed = time.perf_counter(), 0, None, tab == "stars"
         while time.perf_counter() - tap < 4:               # (also if you've just opened the game: it must be known what happened)
             d = ec.look(self.top, same, box)
             good = good + 1 if d and d["level"] == level else 0
+            if not confirmed and not d:
+                q = ec.look(self.top, lambda im: same(im, True), box)
+                if not q or (q["level"], q["price"]) != (c["level"], c["price"]):
+                    orange = None
+                elif orange is None:
+                    orange = time.perf_counter()
+                elif time.perf_counter() - orange > self.ORANGE:       # (a star's button only flashes, for 0.5 s)
+                    if self.stop():
+                        raise Stop
+                    self.ptr.tap(*spot)
+                    confirmed, tap = True, time.perf_counter()
             if good >= 2:
                 steps.record(self.procedure, "buy", True, 1, 1e3 * (tap - t0), 1e3 * (time.perf_counter() - tap), 0, f"{name} {level}")
                 return "bought", {**d, "paid": c["price"]}

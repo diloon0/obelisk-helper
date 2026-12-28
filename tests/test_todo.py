@@ -23,6 +23,7 @@ STEP = 8 * g.NOTCH * L.s                                 # how far apart those p
 class Game:
     def __init__(self, tab="stars", at=0.0):
         self.tab, self.at, self.taps, self.change, self.deaf, self.home, self.buys = tab, at, [], {}, False, False, True
+        self.asks, self.asked_t, self.flash = None, 0.0, 9e9            # the orange button on the Upgrades tab, and how long it stays
 
     def img(self):
         ps, y0 = PIC[self.tab], Y0[self.tab]
@@ -50,9 +51,13 @@ class Game:
             if max(abs(a - b) for a, b in zip(L.pt(*menus.BUTTONS["sg_" + tab][0]), (x, y))) < 3:
                 self.tab, self.at = tab, 0
                 return
-        hit = [c for c in seen(self.img(), L, self.tab) if abs(L.pt(0, c["y"] + g.SPOT[self.tab])[1] - y) < 5]
+        hit = [c for c in seen(self.img(), L, self.tab) + seen(self.img(), L, self.tab, True) if abs(L.pt(0, c["y"] + g.SPOT[self.tab])[1] - y) < 5]
         assert len(hit) == 1 and hit[0]["lit"], "tapped beside a button, or on a dark one"
         n, c = hit[0]["name"], hit[0]
+        if self.tab == "upgrades" and self.asks != n:
+            self.asks, self.asked_t = n, time.time()
+            return
+        self.asks = None
         if self.buys:
             self.change[n] = {"level": c["level"] + 1, "price": g.price(n, c["level"] + 2), "have": c["have"] - c["price"]}
 
@@ -60,8 +65,10 @@ class Game:
 real = g.cards
 
 
-def seen(img, l_, tab):
-    return [{**c, **GAME.change.get(c["name"], {})} for c in real(img, l_, tab)]
+def seen(img, l_, tab, asking=False):
+    if GAME.asks and time.time() - GAME.asked_t > GAME.flash:
+        GAME.asks = None
+    return [{**c, **GAME.change.get(c["name"], {})} for c in real(img, l_, tab) if (c["name"] == GAME.asks and tab == "upgrades") == asking]
 
 
 g.cards = seen
@@ -95,7 +102,19 @@ for name, lv in (("Cancer", 3), ("Scorpio", 17)):
     got, c = n.buy(name, lv)
     assert got == "bought" and c["level"] == lv and len(GAME.taps) == 1 and list(GAME.change) == [name], (got, c, GAME.taps)
 n = nav("stars"); got, c = n.buy("Double Star Chance", 10)
-assert got == "bought" and c["paid"] == 25 and len(GAME.taps) == 2 and list(GAME.change) == ["Double Star Chance"], (got, c)
+assert got == "bought" and c["paid"] == 25 and len(GAME.taps) == 3 and list(GAME.change) == ["Double Star Chance"], (got, c)       # (tab, buy, confirm)
+# the orange button: only a flash, another price on it, or you come into the game = no second tap
+n = nav("upgrades", flash=.5); assert n.buy("Double Star Chance", 10)[0] == "unsure" and len(GAME.taps) == 1
+n = nav("upgrades"); tap_ = GAME.tap
+GAME.tap = lambda x, y, hold=.05: [tap_(x, y), GAME.change.update({"Double Star Chance": {"price": 99}})]
+assert n.buy("Double Star Chance", 10)[0] == "unsure" and len(GAME.taps) == 1
+n = nav("upgrades"); tap2 = GAME.tap; GAME.tap = lambda x, y, hold=.05: [tap2(x, y), stop.__setitem__(0, True)]
+try:
+    n.buy("Double Star Chance", 10); raise AssertionError
+except navigate.Stop:
+    assert len(GAME.taps) == 1 and not GAME.change
+stop[0] = False
+n = nav("upgrades", buys=False); assert n.buy("Double Star Chance", 10)[0] == "unsure" and len(GAME.taps) == 2      # never a third
 # not tapped: too little, another level, another price, at its highest, not found, the button goes dark just before the tap
 for name, lv, change, want in (("Aries", 13, {}, "short"), ("Cancer", 4, {}, "level"), ("Cancer", 2, {}, "level"), ("Cancer", 3, {"price": 900}, "price"),
                                ("Cancer", 3, {"most": 2}, "level"), ("Cancer", 3, {"level": None}, "lost"), ("Cancer", 3, {"name": None}, "lost")):

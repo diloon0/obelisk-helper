@@ -137,8 +137,9 @@ On the iPhone:
 - **Resources:** only when asked in the app, the helper opens the Resources window, reads all four tabs (`Nav.table`, `readers.rows`;
   about 2 s) and closes it. Numbers are shown as the game writes them. A row the game leaves empty isn't discovered yet.
 - **To do** (`todo.py`, `stargaze.py`, `Nav.read_cards`, `Nav.buy`): the user's shortlist of upgrades and notes. "Farm it" puts what's missing on the
-  farming list. Items ticked "Buy it for me" are bought one level at a time; stars are ticked from the start, everything else isn't. These cards buy on the
-  **first** tap: name, level, price and a lit button are checked, then there's one tap, never a second. If the result or the price isn't as
+  farming list. Items ticked "Buy it for me" are bought one level at a time; stars are ticked from the start, everything else isn't. A star's card buys on the
+  **first** tap; an upgrade's button turns orange and wants a second one. Name, level, price and a lit button are checked, then there's one tap, and on
+  the Upgrades tab one more while that card is orange with the same price. If the result or the price isn't as
   expected, all buying stops until the user taps "I've looked". Upgrades from other menus can be added by hand (never bought by the helper).
   To have one more menu read, add it to `MENUS` in `todo.py`, with a price book like `stargaze.py`. A newly unlocked card is saved as `hits/new_card_*.png`:
   add the picture as `hits/menu_pictures/stargazing_upgrades@c<n>.png`, its name to `tools_cards.py`, its prices to `stargaze.py`, then run `tools_cards.py`.

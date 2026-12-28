@@ -141,14 +141,17 @@ def text(cs):
     return s or None
 
 
-def tops(img, L, tab):
-    """The top (reference px) of each price button that's in view whole, and whether it's lit -> [(y, lit), ...]"""
+def tops(img, L, tab, asking=False):
+    """The top (reference px) of each price button that's in view whole, and whether it's lit -> [(y, lit), ...]
+    asking: the orange ones instead, that wait for a second tap (only on the Upgrades tab)."""
     x = L.pt(EDGE, 0)[0]
     y0, y1 = L.pt(0, AREA[1])[1], L.pt(0, AREA[3])[1]
     if x + 2 >= img.shape[1] or y1 > img.shape[0]:
         return []
     c = img[y0:y1, x:x + 3].astype(np.int16).mean(1)
     red = (c[:, 2] > 55) & (c[:, 1] < 60) & (c[:, 0] < 70) & (c[:, 2] > 2.2 * np.maximum(c[:, 1], c[:, 0]))
+    if asking:
+        red = (c[:, 2] > 190) & (c[:, 1] > 75) & (c[:, 1] < 160) & (c[:, 0] < 90)
     e = np.flatnonzero(np.diff(np.concatenate([[0], red.astype(np.int8), [0]])))
     out = []
     for a, b in zip(e[::2], e[1::2]):
@@ -166,10 +169,10 @@ def which(cs):
     return e[0][1] if e and e[0][0] < .12 and (len(e) < 2 or e[1][0] > 1.5 * e[0][0]) else None
 
 
-def cards(img, L, tab):
-    """The cards in view whole -> [{name, level, most, have, price, lit, y}, ...]. What's unclear is None."""
+def cards(img, L, tab, asking=False):
+    """The cards in view whole -> [{name, level, most, have, price, lit, y}, ...]. What's unclear is None. (asking: see tops)"""
     out = []
-    for y, lit in tops(img, L, tab):
+    for y, lit in tops(img, L, tab, asking):
         part = {k: (x0, y + m - h, x1, y + m + h) for k, (x0, x1, m, h) in PARTS[tab].items()}
         if part["level"][1] < VIEW[tab][0]:
             continue                                     # partly behind the bar at the top

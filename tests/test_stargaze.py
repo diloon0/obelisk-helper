@@ -44,4 +44,16 @@ assert g.pay("Super Star Spawn Rate", 12) == "Cloud Veins" and g.pay("Star Spawn
 assert g.cost("Scorpio", 14, 18) == {"Scorpio": 4609} and g.cost("Cancer", 2, 9) == {"Cancer": 5653}
 assert g.cost("Star Spawn Rate", 14, 16) == {"Super Stars": 50, "Space Veins": 184741} and g.cost("Scorpio", 16, 18, 1222) == {"Scorpio": 2626}
 assert g.cost("Leo", 1, 9) is None and g.last("Leo", 3) == 3 and g.pay("Leo", 6) is None
+# an upgrade's button after the first tap: orange, waiting for the second
+for k in (1, .85, .677, 1.25):
+    im = cv2.imread(os.path.join(PICS, "stargazing_upgrades@confirm.png"))
+    if k != 1:
+        im = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    x, y, s = tools_cards.CANVAS
+    L = ec.Layout((x * k, y * k, s * k))
+    ask = g.cards(im, L, "upgrades", True)
+    assert [(c["name"], c["level"], c["price"]) for c in ask] == [("Super Star Spawn Rate", 11, 110595)], (k, ask)
+    assert "Super Star Spawn Rate" not in [c["name"] for c in g.cards(im, L, "upgrades")]
+    for p in ("stargazing_stars@c1", "stargazing_upgrades@c1"):
+        assert not k == 1 or not g.cards(cv2.imread(os.path.join(PICS, p + ".png")), L, p.split("_")[1].split("@")[0], True)
 print("stargazing cards and prices: all right")
