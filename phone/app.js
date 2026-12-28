@@ -17,7 +17,9 @@ function el(tag, cls, text) {
 
 function cover(title, text) {
   $('main').hidden = true;
-  if ($('form').open) $('form').close();
+  for (const id of ['form', 'hand']) if ($(id).open) $(id).close();
+  plan = null; planDrawn = ''; planOpen = -1; $('note').value = '';
+  for (const id of ['todo-list', 'todo-menus', 'todo-why', 'todo-at']) $(id).replaceChildren();
   $('res').replaceChildren(); $('res-at').textContent = ''; resAt = 0;
   list = null; drawn = ''; open = -1; say('');
   controls = null; $('controls').replaceChildren(); toast('');
@@ -90,6 +92,8 @@ function show(s) {
 
   resources(s);
   drawControls(s.controls, s.now);
+  if (!s.todo && screenNow === 'todo') screen('status');
+  drawPlan(s.todo, s.now);
   $('cover').hidden = true;
   $('main').hidden = false;
 }
@@ -250,10 +254,10 @@ async function load() {
     failed = 0;
     if (s.lockdown) { key = null; cover("It's lockdown time", 'Nothing to see until it’s over.'); }
     else if (s.starting) cover('Obelisk Helper', 'The helper is starting…');
-    else if (page && s.page !== page && !$('form').open && !/^(text|select-one)$/.test(document.activeElement.type)) { location.reload(); return; }      // a new version was installed
+    else if (page && s.page !== page && !$('form').open && !$('hand').open && !/^(text|select-one)$/.test(document.activeElement.type)) { location.reload(); return; }      // a new version was installed
     else { page = page || s.page; show(s); pushes(); }
   }
-  timer = setTimeout(load, s && s.res && s.res.asked ? 1000 : EVERY);
+  timer = setTimeout(load, s && (s.res && s.res.asked || s.todo && s.todo.asked) ? 1000 : EVERY);
 }
 
 // ---------------------------------------------------------------- the farming list
@@ -402,6 +406,182 @@ $('add').onclick = () => openForm(-1);
 $('on').onchange = e => change({ do: 'switch', on: e.target.checked });
 $('repeat').onchange = e => change({ do: 'repeat', on: e.target.checked });
 sure($('rewind'), () => change({ do: 'rewind' }));
+
+// ---------------------------------------------------------------- the to-do list
+let plan = null, planDrawn = '', planOpen = -1, screenNow = 'status', paid = null, handId = -1;
+const planShown = new Set(['Stars']);                   // the menus you've unfolded
+const num = n => n === null || n === undefined ? '?' : n.toLocaleString();
+
+function screen(name) {
+  screenNow = name;
+  for (const n of ['status', 'todo']) {
+    $('screen-' + n).hidden = n !== name;
+    $('go-' + n).setAttribute('aria-pressed', n === name);
+  }
+  scrollTo(0, 0);
+}
+$('go-status').onclick = () => screen('status');
+$('go-todo').onclick = () => screen('todo');
+
+function button(text, cls, job, twice) {
+  const b = el('button', cls, text);
+  b.type = 'button';
+  if (twice) sure(b, job); else b.onclick = job;
+  return b;
+}
+
+function drawPlan(p, now) {
+  plan = p;
+  $('go-todo').hidden = !p;
+  if (!p) return;
+  $('todo-at').textContent = p.asked ? 'The helper reads them as soon as it has a moment.' : p.error || (p.at ? 'Read ' + ago(now - p.at) + ' (' + when(p.at, now) + ')' :
+    'The helper opens the game’s Stargazing menu for about 10 seconds to read them.');
+  $('todo-at').className = p.error && !p.asked ? 'bad' : 'muted';
+  $('todo-read').disabled = p.asked;
+  $('todo-read').textContent = p.asked ? 'Reading…' : p.at ? 'Read my levels again' : 'Read my levels';
+  const look = JSON.stringify([p.items, p.menus, p.halt, p.strange, planOpen]);
+  if (look === planDrawn) return;
+  planDrawn = look;
+  $('todo-halt').hidden = !p.halt;
+  $('todo-why').textContent = p.halt && '⚠ Buying is stopped. ' + p.halt;
+  $('todo-none').hidden = !!p.items.length;
+  $('todo-list').replaceChildren(...p.items.map(planItem));
+  $('todo-new').hidden = !p.strange;
+  $('todo-new').textContent = p.strange === 1 ? 'There’s 1 new upgrade in the game that the helper can’t read yet. Ask Claude to teach it, or add it by hand.' :
+    `There are ${p.strange} new upgrades in the game that the helper can’t read yet. Ask Claude to teach it, or add them by hand.`;
+  $('todo-menus').replaceChildren(...p.menus.map(m => {
+    const d = el('details');
+    d.open = planShown.has(m.title);
+    d.ontoggle = () => { if (d.isConnected) d.open ? planShown.add(m.title) : planShown.delete(m.title); };
+    d.append(el('summary', '', m.title), ...m.rows.map(menuRow));
+    return d;
+  }));
+}
+
+function menuRow(r) {
+  const row = el('div', 'up'), text = el('div'), on = plan.items.find(i => i.name === r.name), top = r.most !== null && r.level !== null && r.level >= r.most;
+  text.append(el('b', '', r.name), el('span', 'muted', r.level === null ? 'level not read yet' : `level ${r.level} of ${r.most}`));
+  if (r.next) text.append(el('span', 'muted', `next: ${num(r.next.price)} ${r.next.what}` + (r.next.have === null ? '' : `, you have ${num(r.next.have)}`)));
+  const b = button(on ? '+1' : 'Add', 'quiet small', () => planDo({ do: 'add', name: r.name }));
+  b.setAttribute('aria-label', on ? `${r.name}: one level more on the list` : `Add ${r.name} to the list`);
+  b.disabled = r.level === null || top || !!on && on.to >= r.most;
+  row.append(text, top ? el('span', 'good', '✓ full') : b);
+  return row;
+}
+
+function planItem(i, n) {
+  const li = el('li', i.done ? 'done' : ''), b = el('button', 'task'), text = el('span'), hand = i.title !== undefined;
+  b.type = 'button';
+  b.setAttribute('aria-expanded', i.id === planOpen);
+  text.append(el('span', 'what', i.note || i.title || `${i.name} to level ${i.to}`));
+  if (i.menu) text.append(el('span', 'muted', i.menu));
+  if (i.name && i.level !== null && !i.done) text.append(el('span', 'muted', `now ${i.level}` + (i.buy ? ', the helper buys it' : ', you buy it')));
+  for (const c of i.costs) {
+    const enough = c.have !== null && c.have >= c.cost;
+    text.append(el('span', enough ? 'good' : 'muted', `${num(c.cost)} ${c.what}: ` + (enough ? '✓ you have enough' : c.have === null ? 'not counted yet' : `${num(c.cost - c.have)} to go`)));
+  }
+  b.append(el('span', 'n', n + 1), text, el('span', 'm', i.done ? '✓ done' : i.due ? 'buying soon' : ''));
+  b.onclick = () => { planOpen = planOpen === i.id ? -1 : i.id; drawAgain(); $('todo-list').children[n].firstChild.focus({ preventScroll: true }); };
+  li.append(b);
+  if (i.id !== planOpen) return li;
+  const box = el('div', 'acts'), last = plan.items.length - 1, put = (t, d, twice) => box.append(button(t, '', () => planDo({ ...d, id: i.id }), twice));
+  if (i.name && i.level !== null && !i.done) {
+    const step = el('div', 'step'), less = button('−', '', () => planDo({ do: 'to', id: i.id, to: i.to - 1 })), more = button('+', '', () => planDo({ do: 'to', id: i.id, to: i.to + 1 }));
+    less.disabled = i.to <= i.level + 1; less.setAttribute('aria-label', 'One level less');
+    more.disabled = i.to >= i.most; more.setAttribute('aria-label', 'One level more');
+    step.append(less, el('span', '', `to level ${i.to} of ${i.most}`), more);
+    box.append(step);
+    const row = el('label', 'switch'), tick = el('input');
+    tick.type = 'checkbox'; tick.checked = i.buy;
+    tick.onchange = () => planDo({ do: 'buy', id: i.id, on: tick.checked });
+    row.append(el('span', '', 'Buy it for me'), tick);
+    box.append(row);
+  }
+  if (i.costs.some(c => c.farm && !(c.have !== null && c.have >= c.cost))) { put('Farm it next', { do: 'farm', where: 'next' }); put('Farm it last', { do: 'farm', where: 'bottom' }); }
+  if (n > 1) put('Move to the top', { do: 'top' });
+  if (n > 0) put('Move up', { do: 'up' });
+  if (n < last) put('Move down', { do: 'down' });
+  if (hand) box.append(button('Change', '', () => openHand(i)));
+  put(hand ? 'Bought or not needed: remove' : 'Remove', { do: 'remove' }, true);
+  li.append(box);
+  return li;
+}
+
+function drawAgain() { if (plan) { planDrawn = ''; drawPlan(plan, Date.now() / 1000); } }
+
+// Send a change. -> did it work?
+async function planDo(d, tell = toast) {
+  if (sending || !plan) return false;
+  sending = true;
+  round++;
+  clearTimeout(timer);
+  $('main').inert = true;
+  tell('Sending…');
+  let r = {};
+  try { r = await ask('/todo', d, 25000); } catch { r.error = 'Couldn’t reach the helper. Look at the list before you try again.'; }
+  sending = false;
+  $('main').inert = false;
+  if (r.lockdown || document.hidden || !plan) { load(); return false; }
+  if (r.todo) plan = r.todo;
+  drawAgain();                                          // also takes back what was refused
+  if (r.ok) { tell(''); toast(r.ok); } else tell(r.error, true);
+  timer = setTimeout(load, 1200);
+  return !!r.ok;
+}
+
+$('todo-read').onclick = () => planDo({ do: 'read' });
+$('todo-go').onclick = () => planDo({ do: 'resume' });
+
+function handSays(text, bad) {
+  $('h-said').hidden = !text;
+  $('h-said').textContent = text;
+  $('h-said').className = bad ? 'bad' : 'muted';
+}
+
+function costRow(key, value) {
+  const row = el('div', 'cost'), n = el('input'), s = el('select');
+  n.value = value || ''; n.placeholder = 'like 5000 or 1.5b'; n.autocomplete = 'off'; n.setAttribute('aria-label', 'How much');
+  s.setAttribute('aria-label', 'Of what');
+  fill(s, paid, key || 'Space Veins');
+  row.append(n, s);
+  $('h-costs').append(row);
+  $('h-more').hidden = $('h-costs').children.length >= 6;
+}
+
+async function openHand(i) {
+  if (!paid) {
+    const c = await ask('/paid').catch(() => ({}));
+    if (!c.paid) { toast('Couldn’t reach the helper. Please try again.', true); return; }
+    paid = c.paid;
+  }
+  if (!plan || document.hidden) return;
+  handId = i ? i.id : -1;
+  $('h-title').textContent = i ? 'Change the upgrade' : 'Add an upgrade';
+  $('h-ok').textContent = i ? 'Save' : 'Add it';
+  $('h-name').value = i ? i.title : '';
+  $('h-menu').value = i ? i.menu : '';
+  $('h-costs').replaceChildren();
+  if (i) i.costs.forEach(c => costRow(c.key, c.cost)); else costRow();
+  handSays('');
+  $('hand').showModal();
+}
+$('todo-hand').onclick = () => openHand();
+$('h-more').onclick = () => costRow();
+$('h-no').onclick = () => $('hand').close();
+$('h-ok').onclick = async () => {
+  if (!plan || sending) return;
+  const costs = [...$('h-costs').children].map(r => [r.lastChild.value, r.firstChild.value.trim()]).filter(([, v]) => v);
+  const d = { title: $('h-name').value, menu: $('h-menu').value, costs };
+  $('h-ok').disabled = true;
+  const ok = await planDo(handId < 0 ? { do: 'add', ...d } : { do: 'edit', id: handId, ...d }, handSays);
+  $('h-ok').disabled = false;
+  if (ok) $('hand').close();
+};
+$('hand').firstElementChild.onsubmit = e => { e.preventDefault(); $('h-ok').click(); };
+$('todo-note').onsubmit = async e => {
+  e.preventDefault();
+  if (await planDo({ do: 'add', note: $('note').value })) $('note').value = '';
+};
 
 // ---------------------------------------------------------------- notifications
 async function pushes() {

@@ -67,7 +67,7 @@ Two more tabs are blank. Large totals are rounded to four digits (194.5m).
 | Cards | Cards, one locked tab; Card Odds | - | - |
 | Pets | Pets, Skins, Quests | Total pet levels, quest XP | Pet tick boxes, Name, skins, purchases |
 | Construct | Research, Statues, Monuments | Next unlock's progress | Buy |
-| Stargazing | Stars, Upgrades, Super Stars, one locked tab | Rotation timer; each star's floor and count; its up-arrow moves the mine | Upgrades |
+| Stargazing (its star and upgrade cards buy on the **first** tap; only todo.py may tap them) | Stars, Upgrades, Super Stars, one locked tab | Rotation timer; each star's floor and count; its up-arrow moves the mine | Upgrades |
 | Archaeology | Digsite, Upgrades, Idols, one locked tab | Stage, stamina, fragments, stat points | Plus/minus buttons, banked-time buttons, idols |
 | Craft | One page, by world; Quick Jump (World 1, World 2); 1x/5x/50x/500x/Max | Ore and bar totals; each up-arrow should move the mine | Craft, Craft All |
 | Upgrades | One page | Ore/bars and gold owned against each cost | Buy, Buy All |

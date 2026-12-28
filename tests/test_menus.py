@@ -9,7 +9,7 @@ sys.argv = [sys.argv[0], "--no-lock"]
 sys.path.insert(0, HERE)
 import cv2      # noqa: E402
 import numpy as np      # noqa: E402
-import event_collector as ec, menus, readers, tools_glyphs      # noqa: E402
+import event_collector as ec, menus, readers, tools_cards, tools_glyphs      # noqa: E402
 
 ims, bad = {}, []
 
@@ -17,7 +17,7 @@ ims, bad = {}, []
 def pic(name):
     if name not in ims:
         im = cv2.imread(os.path.join(PICS, name + ".png"))
-        x, y, s = ec._find_mauve(im) or (369, 45, 2.041994750656168)
+        x, y, s = ec._find_mauve(im) or (tools_cards.CANVAS if "@c" in name else (369, 45, 2.041994750656168))
         if SIZE != 1:
             im = cv2.resize(im, None, fx=SIZE, fy=SIZE, interpolation=cv2.INTER_AREA)
         ims[name] = im, ec.Layout((x * SIZE, y * SIZE, s * SIZE))

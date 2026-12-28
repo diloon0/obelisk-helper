@@ -33,7 +33,7 @@ MAX_BODY = 4096
 EVENTS = re.compile("|".join([
     r"^Farming: (done|next|skipped|list finished|instructions received|from the phone|you spent)", r"^Farming: .*(stuck on|hasn't moved for)",
     r"^Contract [\d,]+ took ", r"^Collected a gift box", r"^Claimed ", r"^Caught a super star",
-    r"^Helper (started|paused)\.", r"^From the phone: ", r"^The game (was closed|is back|still isn't open)"]))
+    r"^Helper (started|paused)\.", r"^From the phone: ", r"^To do: (bought|.*Nothing more is bought)", r"^The game (was closed|is back|still isn't open)"]))
 
 
 def page_version():
@@ -64,6 +64,7 @@ class Phone:
                                     **({"send": send} if send else {}))
         self.watch = phone_push.Watch(self.push)
         self.farm, self.page = None, page_version()
+        self.todo = None                                     # the to-do list (todo.Todo)
         self.window = None                                   # hands a job to the window's thread: job(app)
         self.res_ask, self.res_error, self.res = 0.0, "", {"at": 0, "tabs": {}}       # the Resources window, read when asked
         self.res_file = os.path.join(folder, "phone_resources.json")
@@ -102,6 +103,8 @@ class Phone:
         if day != self.gem_day:
             self.gem_first, self.gem_day = g, day
         self.gem_now = g
+        if self.todo:
+            self.todo.count("Gems", g)
 
     def line(self, text, now=None):
         """Every log line passes by here; the few worth seeing are kept."""
@@ -119,6 +122,8 @@ class Phone:
     def res_done(self, tabs, error="", now=None):
         """The helper has read the Resources window (or couldn't: then the last numbers stay)."""
         if tabs:
+            if self.todo:
+                self.todo.count_table(tabs)
             self.res = {"at": time.time() if now is None else now, "tabs": tabs}
             if self.write:
                 try:
@@ -145,7 +150,8 @@ class Phone:
         mode = ("stopped" if held else "paused" if not eng.running else "lost" if stage in LOST else
                 "ingame" if eng.touching else "running")
         self.watch.update(now, self.problems(now, eng, stage), eng.running)
-        self.copy = {"beat": now, "mode": mode, "status": eng.status, "farm": self.farm_copy(eng.farm), "controls": self.controls(eng)}
+        self.copy = {"beat": now, "mode": mode, "status": eng.status, "farm": self.farm_copy(eng.farm), "controls": self.controls(eng),
+                     "todo": self.todo.view() if self.todo else None}
 
     @staticmethod
     def controls(eng):
@@ -205,6 +211,8 @@ class Phone:
             return 200, {"lockdown": True}
         if path == "/list":
             return 200, self.change(d)
+        if path == "/todo":
+            return 200, self.plan(d)
         if path == "/control":
             return 200, self.control(d)
         if path == "/resources":
@@ -226,6 +234,12 @@ class Phone:
     def change(self, d):
         """Have the helper's thread change the farming list."""
         return self.hand_over(lambda job: self.farm.order("call", job), phone_list.apply, d, "farm", self.farm_copy, PATIENCE)
+
+    def plan(self, d):
+        """Have the helper's thread change the to-do list."""
+        if not self.todo:
+            return {"error": "The helper is still starting. Please try again."}
+        return self.hand_over(lambda job: self.farm.order("call", job), self.todo.apply, d, "todo", lambda farm: self.todo.view(), PATIENCE)
 
     def control(self, d):
         """Have the window start, pause or change a setting."""
@@ -350,6 +364,8 @@ class Request(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else ph.res)
         if path == "/choices":
             return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else phone_list.choices())
+        if path == "/paid":
+            return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else ph.todo.choices() if ph.todo else {})
         if path == "/controls":
             return self.answer(200, {"lockdown": True} if ph.locked(time.time()) else phone_controls.layout())
         if path == "/key":

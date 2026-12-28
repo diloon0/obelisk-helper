@@ -36,7 +36,7 @@ import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
 import menus                      # noqa: E402
-import farming, farmtab, gifts, inbox, navigate, phone, readers      # noqa: E402
+import farming, farmtab, gifts, inbox, navigate, phone, readers, todo      # noqa: E402
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
 
@@ -170,6 +170,8 @@ class Engine(threading.Thread):
         self.inbox = inbox.Inbox(self.farm, self.log, lambda text: self.emit("needs_you", text))      # and what Augury sends for it
         self.phone = phone.Phone(os.path.join(HERE, "data"), self.log, GEMS_CSV, write=not TESTING)      # the app on the iPhone
         self.farm.on_done, self.phone.farm = self.phone.done, self.farm
+        self.todo = todo.Todo(self.log, write=not TESTING)       # the to-do list on the phone, and what it lets the helper buy
+        self.farm.on_count, self.phone.todo = self.todo.count_farm, self.todo
         # F9: save the last 30 s of frames + what each tick did (hits/replay_*), even if the worker is stuck
         self.replay = replay.Replay(HITS, LOGFILE, self._replay_saved)
         if "--no-lock" not in sys.argv:
@@ -407,6 +409,9 @@ class Engine(threading.Thread):
             return
         self.tick_stage = "resources"
         if self.phone.res_ask and self.phone_resources(now, top, img, L):
+            return
+        self.tick_stage = "to-do list"
+        if self.todo_step(now, top, img, L):
             return
         self.tick_stage = "gift boxes"
         if self.gift_watch(now, top, img, L):
@@ -704,6 +709,33 @@ class Engine(threading.Thread):
             error = "The game was opened while I was reading. Try again later."
         ph.res_done(None if error else tabs, error)
         self.log(f"Phone: {error}" if error else f"Phone: read all the resources ({time.perf_counter() - t0:.1f} s).")
+        return True
+
+    def todo_step(self, now, top, img, L):
+        """The phone's to-do list: read the levels in the Stargazing menu (~8 s), or buy one level that's ticked there (~2 s).
+        Paused: only a look that you asked for, and only from the plain mining screen. -> True if it used the game."""
+        td = self.todo
+        if td.asked and now - td.asked > todo.PATIENCE:
+            td.asked, td.error = 0.0, "The helper didn't get round to it. Please try again."
+        if self.dry_run or TESTING or self.savecheck.blocking() or not (self.running or td.asked):
+            return False
+        if self.touching:
+            if td.asked:
+                td.asked, td.error = 0.0, "The game is in use right now. Try again when it isn't."
+            return False
+        if not td.wants(now, self.farm.used) or self.farm.stay or self.bomb_pending:
+            return False
+        if now - getattr(self, "star_live_t", 0) < 0.6 and not (td.asked and now - td.asked > 20):
+            return False                                 # a star is there to be tapped
+        if not self.running and not self.at_mine(img, L):
+            td.asked, td.error = 0.0, "The helper is paused and a menu is open in the game, so it left that alone."
+            return False
+        self.ptr.release()
+        try:
+            td.step(now, navigate.Nav(self.ptr, top, L, self.clicks.touching, "to-do"), self.farm)
+        except navigate.Stop:
+            self.log("To do: you're using the game - stopped what I was doing.")
+            td.next = now + 30
         return True
 
     bombs_off = False                              # did the last fire_bombs() fire anything?

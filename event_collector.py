@@ -276,6 +276,17 @@ class Pointer:
         time.sleep(hold)
         self.release()
 
+    def wheel(self, x, y, notches):
+        """Mouse wheel over a point (positive = up). Unlike a drag it can't press a button."""
+        if DRY:
+            return
+        r = wt.RECT()
+        u.GetWindowRect(self.top, ctypes.byref(r))
+        lp = (((r.top + y) & 0xFFFF) << 16) | ((r.left + x) & 0xFFFF)
+        for _ in range(abs(notches)):
+            u.PostMessageW(self.child, 0x020A, ((120 if notches > 0 else -120) & 0xFFFF) << 16, lp)
+            time.sleep(0.05)
+
 
 LEFT_ALONE = 300.0       # s without any mouse or keyboard input after which a game left in front is no longer "in use"
 

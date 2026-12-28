@@ -7,7 +7,7 @@ Every step is timed silently (steps.py).
 """
 import time
 import event_collector as ec
-import bombs, menus, readers, steps
+import bombs, menus, readers, stargaze, steps
 
 RETRY = 0.7            # s without any sign of the new screen before the tap is repeated
 TRIES = 3
@@ -578,3 +578,124 @@ class Nav:
     def top_bar(self, name):
         """'level' or 'gold', read from the mining screen with nothing opened."""
         return self.read(lambda im, L: readers.field(im, L, name), [readers.FIELDS[name]])
+
+    # ---------------------------------------------------------------- the Stargazing menu
+    WHEEL = 5                          # notches per scroll: every card is in view whole at least once
+    SEE_CARDS = 2.5                    # s for a view to stop moving
+
+    def star_tab(self, tab):
+        """Open Stargazing on `tab` (stars, upgrades). -> did it work?"""
+        screen = "stargazing_" + tab
+        at = self.go_to("stargazing")
+        if at and at != screen:
+            at = self.tap("sg_" + tab, screen, "stargazing tab")
+        return at == screen
+
+    def scroll(self, notches):
+        if self.stop():
+            raise Stop
+        self.ptr.wheel(*self.L.pt(*stargaze.WHEEL_AT), notches)
+
+    def cards(self, tab):
+        """The cards in view, once they've stopped moving. Only the counts may still go up meanwhile. -> list, or None."""
+        still = lambda cs: [{k: v for k, v in c.items() if k != "have"} for c in cs]      # noqa: E731
+        box, t0, last, since = [self.L.box(stargaze.AREA)], time.perf_counter(), None, 0.0
+        while (now := time.perf_counter()) - t0 < self.SEE_CARDS:
+            if self.stop():
+                raise Stop
+            v = ec.look(self.top, lambda im: stargaze.cards(im, self.L, tab), box)
+            if v is None or last is None or still(v) != still(last):
+                last, since = v, now
+            elif now - since >= self.SETTLE:
+                return v
+        steps.picture(self.top, "cards")
+        return None
+
+    def views(self, tab):
+        """Every view of a tab's cards from its top to the last star or upgrade, one after the other."""
+        first = next(n for n, t in stargaze.TAB.items() if t == tab)
+        for _ in range(12):
+            v = self.cards(tab)
+            if v is None:
+                return
+            if v and v[0]["name"] == first:
+                break
+            self.scroll(12)
+        else:
+            return
+        same, places = 0, None
+        for _ in range(30):                                # to the end of the page, wherever that is: new cards get unlocked
+            same = same + 1 if places == [(c["name"], round(c["y"])) for c in v] else 0
+            if same > 1:
+                return
+            places = [(c["name"], round(c["y"])) for c in v]
+            if not same:
+                yield v
+            self.scroll(-self.WHEEL)
+            v = self.cards(tab)
+            if v is None:
+                return
+
+    def read_cards(self, tab):
+        """All of a tab's cards (the menu is left open: close it with home()) -> {name: card}, or None if nothing could be read.
+        A card nobody has learned yet (newly unlocked) comes as "new 1", with a picture of it for tools_cards.py."""
+        t0, out, new = time.perf_counter(), {}, set()
+        if not self.star_tab(tab):
+            return None
+        for v in self.views(tab):
+            for c in v:
+                if c["name"] is None and None not in (c["level"], c["most"], c["price"]):
+                    if not new:
+                        steps.picture(self.top, "new_card")
+                    new.add((c["level"], c["most"], c["price"]))
+                old = out.get(c["name"])
+                if c["name"] and (not old or None in old.values()):
+                    out[c["name"]] = c
+        new -= {(c["level"], c["most"], c["price"]) for c in out.values()}       # (one that was read well in another view isn't new)
+        for i, k in enumerate(sorted(new), 1):
+            out[f"new {i}"] = {"name": None, "level": k[0], "most": k[1], "price": k[2], "have": None}
+        steps.record(self.procedure, "read " + tab, bool(out), 1, 0, 1e3 * (time.perf_counter() - t0), 0, f"{len(out)} cards")
+        return out or None
+
+    def find_card(self, name):
+        tab = stargaze.TAB[name]
+        if self.star_tab(tab):
+            for v in self.views(tab):
+                for c in v:
+                    if c["name"] == name and None not in (c["level"], c["price"], c["most"]):
+                        return c
+        return None
+
+    def buy(self, name, level):
+        """Buy the one level that takes `name` to `level`. The game buys on the first tap (Dec 28), so there's never a second one.
+        -> (what happened, its card): "bought"; "level", "price", "short", "lost" = not tapped: another level or price than
+        expected, not enough, card not found; "unsure" = tapped, but the new level didn't show."""
+        c = self.find_card(name)
+        if not c:
+            return "lost", None
+        if c["level"] != level - 1 or level > c["most"]:
+            return "level", c
+        if not stargaze.agrees(name, level, c["price"]):
+            return "price", c
+        if not c["lit"]:
+            return "short", c
+        tab, box, t0 = stargaze.TAB[name], [self.L.box(stargaze.AREA)], time.perf_counter()
+
+        def same(im):                                      # the very card, still in its place
+            return next((d for d in stargaze.cards(im, self.L, tab) if d["name"] == name and abs(d["y"] - c["y"]) < 1.5), None)
+        d = ec.look(self.top, same, box)
+        if not d or not d["lit"] or (d["level"], d["price"]) != (c["level"], c["price"]):
+            return "lost", c
+        if self.stop():
+            raise Stop
+        self.ptr.tap(*self.L.pt(stargaze.MIDDLE, c["y"] + stargaze.SPOT[tab]))
+        tap, good = time.perf_counter(), 0
+        while time.perf_counter() - tap < 4:               # (also if you've just opened the game: it must be known what happened)
+            d = ec.look(self.top, same, box)
+            good = good + 1 if d and d["level"] == level else 0
+            if good >= 2:
+                steps.record(self.procedure, "buy", True, 1, 1e3 * (tap - t0), 1e3 * (time.perf_counter() - tap), 0, f"{name} {level}")
+                return "bought", {**d, "paid": c["price"]}
+        steps.record(self.procedure, "buy", False, 1, 1e3 * (tap - t0), 4000, 0, f"{name} {level}")
+        steps.picture(self.top, "buy")
+        return "unsure", c

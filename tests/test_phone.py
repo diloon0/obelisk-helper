@@ -193,7 +193,7 @@ p.publish(T0, helper(), "stars")
 assert "farm" in p.status(T0)
 lock[0] = True
 assert p.status(T0) == {"lockdown": True}
-for path in ("/subscribe", "/test", "/unsubscribe", "/control", "/list", "/x"):
+for path in ("/subscribe", "/test", "/unsubscribe", "/control", "/list", "/todo", "/x"):
     assert p.order(path, SUB, T0) == (200, {"lockdown": True})
 p.done("Aries stars: reach 5", "Next: x"); p.done("Virgo stars: reach 5", "Next: y")
 t, out = run(p, helper(), T0, 1000, "no window")
@@ -221,6 +221,18 @@ p = phone.Phone(tempfile.mkdtemp(), print, send=apple)
 assert "lockdown" not in p.status(at(2026, 12, 28, 10)) and p.status(at(2026, 12, 29, 10)) == {"lockdown": True}
 assert "lockdown" not in p.status(at(2026, 12, 29, 17)) and p.push.ttl(at(2026, 12, 29, 7)) <= 3600
 worklock.days_off = was
+
+# --- the to-do list goes through the helper's own thread, and is in the status
+import farming, threading, todo      # noqa: E402,E401
+p = make(); p.farm = farming.Farm(lambda m: None, path=os.path.join(tempfile.mkdtemp(), "f.json"))
+assert "error" in p.order("/todo", {"do": "read"}, T0)[1]
+p.todo = todo.Todo(lambda m: None, os.path.join(tempfile.mkdtemp(), "t.json"))
+threading.Timer(.2, p.farm.do_orders).start()
+a = p.order("/todo", {"do": "add", "note": "hello"}, T0)[1]
+assert a["ok"] and a["todo"]["items"][0]["note"] == "hello" and p.todo.items[0]["note"] == "hello", a
+threading.Timer(.2, p.farm.do_orders).start()
+a = p.order("/todo", {"do": "add", "name": "Leo"}, T0)[1]; assert "Leo" in a["error"] and len(a["todo"]["items"]) == 1
+p.res_done({"star": {"Leo": ["7"]}}); assert p.todo.counts["Leo"] == 7
 
 # --- sending: a phone that's gone is forgotten, trouble is tried again, only Apple is ever contacted
 p = make(); answer[0] = 410

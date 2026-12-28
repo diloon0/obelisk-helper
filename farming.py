@@ -146,6 +146,7 @@ class Farm:
     def __init__(self, log=print, notify=lambda text: None, path=None):
         self.log, self.notify, self.path = log, notify, path or FILE
         self.on_done = lambda title, then: None      # a task was completed (for the phone)
+        self.on_count = lambda t, value: None        # what a task counts was read (for the to-do list)
         self.orders = queue.SimpleQueue()    # what you clicked in the window, done by the helper's own thread
         self.on, self.repeat, self.tasks, self.marks = False, False, [], []
         self.at, self.finished = 0, False
@@ -641,6 +642,7 @@ class Farm:
     def spent(self, t, value, now):
         """A fresh count. Lower than the last one, and you were in the game in between: you spent some. It has to be seen
         twice, and what was farmed meanwhile is counted in."""
+        self.on_count(t, value)
         key = self.key(t)
         if key is None or self.finished:
             return
@@ -659,7 +661,15 @@ class Farm:
         self.have[key] = [value, now, level]
         self.lower(key, first[1])
 
-    def lower(self, key, n):
+    def bought(self, key, n, now):
+        """The helper itself has just spent exactly n on an upgrade (todo.py)."""
+        if key in self.have:
+            self.have[key] = [max(0, self.have[key][0] - n), now, self.have[key][2]]
+        self.drops.pop(key, None)
+        self.counts = [] if key is not None and key == self.key(self.doing()) else self.counts        # the pace is measured anew
+        self.lower(key, n, "the upgrade took")
+
+    def lower(self, key, n, who="you spent about"):
         """You spent n: that much comes off the goals for it (and off where those tasks started: the progress stays)."""
         t = None
         for i in self.watched().get(key, ()):
@@ -670,7 +680,7 @@ class Farm:
                 self.starts[i] -= n
             what = {"star": f"{t['item']} stars", "vein": t["item"], "gold": "gold", "contracts": "contract points"}.get(
                 t["kind"], f"{t['item']} {t['kind']}s")
-            self.log(f"Farming: you spent about {short(n)} {what}. " + (
+            self.log(f"Farming: {who} {short(n)} {what}. " + (
                 f"They still count for \"{title(t)}\"." if t.get("count") == "more" else f"New goal: \"{title(t)}\"."))
         if t:
             self.save()
