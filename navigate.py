@@ -441,8 +441,8 @@ class Nav:
                                           lambda im, L: readers.paused(im, L, what) is want)
 
     def set_floor_auto(self, want):
-        """The Auto button under the floor arrows: the mine then moves on by itself as soon as the next floor is unlocked.
-        Off the deepest floor the game doesn't offer it. -> True if it's as asked, or not offered now."""
+        """The Auto button under the floor arrows: the mine then goes down by itself, floor by floor, to the deepest unlocked
+        one, and on as soon as the next is unlocked. -> True if it's as asked."""
         if not self.home():
             return False
         x, y = readers.FLOOR_AUTO
@@ -452,7 +452,7 @@ class Nav:
             return False
         b.append((*mine.xy.min(0), *mine.xy.max(0)))              # in the very frame before the tap, so it can't land elsewhere
         now, new = ("off", "on") if want else ("on", "off")
-        return have != now or self.press("floor auto " + new, (x, y), b,
+        return have == new or self.press("floor auto " + new, (x, y), b,
                                          lambda im, L: mine.ok(im, L) and readers.floor_auto(im, L) == now,
                                          lambda im, L: readers.floor_auto(im, L) == new)
 

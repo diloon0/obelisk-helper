@@ -273,13 +273,14 @@ def _is(img, L, spot, dx, dy, want):
 
 
 RED, GREEN = (41, 28, 165), (66, 178, 16)      # the game's button colours
-DIM = (8, 8, 41)                               # a button that can't be used now
+DIM = (8, 8, 41)                               # a dark button
 FLOOR_AUTO = (826.7, 645.0)                    # the mine's Auto button, under the floor arrows
 
 
 def floor_auto(img, L):
-    """That button: 'on' (green), 'off' (red), 'dim' (it can only be used on the deepest unlocked floor) or None."""
-    return next((n for n, c in (("on", GREEN), ("off", RED), ("dim", DIM)) if _is(img, L, FLOOR_AUTO, 0, -7.2, c)), None)
+    """That button: 'on' (green), 'off' (dark, though it can always be tapped: Dec 28) or None. Going to a floor from the
+    floor list switches it off."""
+    return next((n for n, c in (("on", GREEN), ("off", DIM), ("off", RED)) if _is(img, L, FLOOR_AUTO, 0, -7.2, c)), None)
 
 
 def floor_state(img, L, floor):
@@ -295,11 +296,12 @@ def current_floor(img, L, world):
 
 
 def floor_on_page(img, L, world):
-    """Like current_floor, but 0 when the page clearly shows floors and the mine is on none of them (or it's empty)."""
+    """Like current_floor, but 0 when the page clearly shows floors and the mine is on none of them.
+    (World 2's page may have only a few floors open after a prestige, or none.)"""
     st = [floor_state(img, L, n) for n in range(FIRST[world], LAST[world] + 1)]
     n = st.count("here")
     return (FIRST[world] + st.index("here") if n == 1 else
-            0 if n == 0 and (st.count("other") >= 5 or world == 2 and world_2_empty(img, L)) else None)
+            0 if n == 0 and (st.count("other") >= 5 or world == 2 and last_floor(img, L, 2) is not None) else None)
 
 
 def last_floor(img, L, world):

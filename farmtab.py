@@ -14,7 +14,7 @@ COUNTS_ELSE = [("total", "in total"), ("more", "more than now")]
 HELP = {"star": "Finds the star's floor by itself and follows it when the stars move.",
         "contracts": "Goes to each contract's floor by itself, and looks at Contracts after every rainbow bombing. Ticks Auto Complete to begin with, and unticks it when "
                      "the goal is reached. It never presses Complete.",
-        "climb": "Farms on the deepest floor you've unlocked with the game's Auto button (under the floor arrows) on, until this floor is unlocked. "
+        "climb": "Switches the game's Auto button (under the floor arrows) on, which takes the mine down floor by floor, until it's on this floor. "
                  "Then it switches Auto off again. Until: the floor's number, 1 to " + f"{readers.LAST[2]}."}
 
 
