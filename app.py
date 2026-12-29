@@ -2766,6 +2766,9 @@ def main():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ObeliskHelper.App")
     except Exception:
         pass
+    if "--no-lock" not in sys.argv and waiting.instead(time.time()):      # started with Windows, but it's to stay closed for now
+        App.start_waiting()
+        return
     k32.CreateMutexW.restype = wt.HANDLE
     global _mutex
     _mutex = k32.CreateMutexW(None, False, "Local\\ObeliskHelperApp")

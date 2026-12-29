@@ -42,6 +42,30 @@ p = P()
 assert p.step(T + 5, T + 5, True) == "open"                       # the phone doesn't wait
 assert all(P().step(T + s, T + s - 60, False) is None for s in range(0, 50000, 50))        # in use all day
 
+# ---- staying closed until a day
+p = P()
+assert all(p.step(T + s, T, False, True) is None for s in range(0, 500000, 100))
+assert p.step(T + 500000, T, False, False) == "count" and p.step(T + 500001, T, False, True) == "stop"      # over; begun during a countdown
+assert p.step(T + 500002, T, True, True) == "open"
+f = os.path.join(tempfile.mkdtemp(), "stay_closed.json")
+day = time.mktime((2027, 1, 4, 0, 0, 0, 0, 0, -1))
+assert waiting.held(day - 1, f) is None                           # no file
+for text, want in (('{"until": "2027-01-04"}', day), ("{}", None), ("[]", None), ("x", None), ('{"until": "soon"}', None), ('{"until": 5}', None)):
+    with open(f, "w") as o:
+        o.write(text)
+    assert waiting.held(day - 1, f) == want, text
+with open(f, "w") as o:
+    o.write('{"until": "2027-01-04"}')
+assert waiting.held(day, f) is None and waiting.held(day + 9, f) is None
+no, yes = lambda: False, lambda: True      # noqa: E731
+assert waiting.instead(day - 1, f, lambda: 40.0, no)              # started with Windows
+assert not waiting.instead(day - 1, f, lambda: 40.0, yes)         # opened by hand: this program was already there
+assert not waiting.instead(day - 1, f, lambda: 5000.0, no) and not waiting.instead(day - 1, f, lambda: None, no)      # by hand, later
+assert not waiting.instead(day, f, lambda: 40.0, no)              # that day has come
+s = waiting.signed_in_for()
+assert s is not None and 0 < s < 400 * 86400, s                   # the real one answers
+assert waiting.fresh({"t": T}, T + 60) and not waiting.fresh({"t": T}, T + 9000) and not waiting.fresh({}, T)
+
 # ---- the one notification
 m = waiting.message
 assert m({"save": "done", "auto": True, "gone": True}) == ("Kaitlin closed the helper and the game", "The save was uploaded to the cloud first.")
@@ -54,13 +78,13 @@ ph = phone.Phone(tempfile.mkdtemp(), lambda t: None, locked=lambda t: lock[0], s
 now = time.time()
 assert ph.status(now) == {"starting": True} and ph.order("/open", {}, now) == (200, {"ok": True}) and not ph.open_asked      # not closed
 root = tk.Tk(); root.withdraw()
-opened, here, used = [], [False], [now]
+opened, here, used, hold = [], [False], [now], [None]
 use = type("U", (), {"step": lambda self, t: used[0]})()
 waiting.log = lambda t: None
-w = waiting.Waiting(root, ph, {"t": now - 60}, lambda: opened.append(1), use, waiting.Plan(now, 7200, 120), lambda: here[0])
+w = waiting.Waiting(root, ph, {"t": now - 60}, lambda: opened.append(1), use, waiting.Plan(now, 7200, 120), lambda: here[0], lambda t: hold[0])
 w.step()
 s = ph.status(now)
-assert s["closed"] == {"since": now - 60, "used": now, "opening": False} and set(s) == {"closed", "now", "page"}, s
+assert s["closed"] == {"since": now - 60, "used": now, "until": None, "opening": False} and set(s) == {"closed", "now", "page"}, s
 for path in ("/list", "/todo", "/control", "/resources"):
     assert ph.order(path, {}, now)[1] == {"error": "The helper is closed."}
 lock[0] = True                                                    # lockdown: nothing at all, and nothing is done
@@ -81,6 +105,11 @@ w.plan = waiting.Plan(now - 7300, 7200, 120)
 w.step(); assert w.win
 w.plan.until = time.time() - 1
 w.step(); assert opened == [1, 1] and w.win is None               # nobody there: it opens
+hold[0] = now + 86400                                             # staying closed until a day: no countdown, the phone says until when
+w.plan = waiting.Plan(now - 90000, 7200, 120)
+w.step(); assert w.win is None and opened == [1, 1] and ph.status(now)["closed"]["until"] == hold[0]
+assert ph.order("/open", {}, now) == (200, {"ok": True})
+w.step(); assert opened == [1, 1, 1]                              # asked for on the phone: it still opens
 here[0] = True
 w.step(); assert w.done                                           # the helper is open: the program ends
 root.destroy()

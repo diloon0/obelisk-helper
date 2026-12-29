@@ -35,7 +35,8 @@ function cover(title, text) {
 let reallyOpen = false, opening = 0;
 function closed(c, now) {
   if (c.opening || Date.now() - opening < 60000) return cover('Opening the helper…', 'This takes a minute. The game opens a little later.');
-  cover('Closed by Kaitlin', `Since ${when(c.since, now)}.\nThe computer was last used ${ago(now - c.used)}.` +
+  cover(c.until ? 'Closed until ' + new Date(c.until * 1000).toLocaleDateString([], { month: 'long', day: 'numeric' }) : 'Closed by Kaitlin',
+    (c.until ? "It doesn't open by itself before then." : `Since ${when(c.since, now)}.`) + `\nThe computer was last used ${ago(now - c.used)}.` +
     (reallyOpen ? '\n\nThis also opens the game. Is Kaitlin done with the computer?' : ''));
   $('reopen').hidden = false;
   $('reopen-no').hidden = !reallyOpen;
