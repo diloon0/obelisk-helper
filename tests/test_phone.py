@@ -67,7 +67,7 @@ f.set_tasks([T("star", 100, "Aries"), T("vein", 50, "Beach Veins", None, "none",
 f.start, f.value, f.on = 60, 80, True
 s = f.summary()
 assert [t["now"] for t in s["tasks"]] == [True, False, False]
-assert (s["tasks"][0]["value"], s["tasks"][0]["left"], s["tasks"][0]["part"]) == ("80", "20", .5), s
+assert (s["tasks"][0]["value"], s["tasks"][0]["left"], s["tasks"][0]["part"]) == ("80", "20", .8), s
 f.at, f.start, f.value = 1, 1000, 1010
 assert (f.summary()["tasks"][1]["left"], f.summary()["tasks"][1]["part"]) == ("40", .2)
 f.start = None

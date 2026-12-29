@@ -315,7 +315,7 @@ class Todo:
                     to = self.level(name, self.cards[name]["level"] + 1 if name in self.cards else 0)
                     self.items.append({**new, "name": name, "to": to, "buy": name in g.STARS})
                     old = self.items[-1]
-                said = f"{name} to level {old['to']} is on your list."
+                said = f"{name} to level {old['to']} is on your list." + self.farm_goal(farm, old)
         elif do == "farm":
             said = self.farm_it(farm, self.items[self.find(d)], d.get("where") == "next")
         elif do == "edit":
@@ -323,7 +323,7 @@ class Todo:
             if "title" not in self.items[n]:
                 raise Refused("That can't be changed this way.")
             self.items[n] = {"id": self.items[n]["id"], **self.by_hand(d)}
-            said = f"Changed {self.items[n]['title']}."
+            said = f"Changed {self.items[n]['title']}." + self.farm_goal(farm, self.items[n])
         elif do in ("remove", "up", "down", "top", "to", "buy"):
             n = self.find(d)
             i = self.items[n]
@@ -341,7 +341,7 @@ class Todo:
                 raise Refused("The helper can't do that for this one.")
             elif do == "to":
                 i["to"] = self.level(name, d.get("to"))
-                said = f"{name}: to level {i['to']}."
+                said = f"{name}: to level {i['to']}." + self.farm_goal(farm, i)
             else:
                 if type(d.get("on")) is not bool:
                     raise Refused("That didn't say on or off.")
@@ -350,6 +350,28 @@ class Todo:
         else:
             raise Refused("The helper doesn't know that button.")
         self.save()
+        return said
+
+    def goal(self, kind):
+        """How much of something everything on the list still costs together. (Each star's levels are paid with its own stars.)"""
+        return sum((self.costs(i) or {}).get(kind, 0) for i in self.items)
+
+    def farm_task(self, farm, kind):
+        """Where the farming list has a "reach" task for this, from the current one on, or None."""
+        _, k, item = PAID[kind]
+        return None if farm.finished else next((n for n in range(farm.at, len(farm.tasks)) if (
+            farm.tasks[n]["kind"], farm.tasks[n]["item"], farm.tasks[n].get("count")) == (k, item, "total")), None)
+
+    def farm_goal(self, farm, i):
+        """You changed what an item is for: a farming task for it gets the new goal. -> what to add to the answer"""
+        said = ""
+        for k in self.costs(i) or {}:
+            n, v = self.farm_task(farm, k), self.goal(k)
+            if n is not None and farm.tasks[n]["goal"] != v:
+                old = farm.tasks[n]
+                farm.set_tasks([{**t, "goal": v} if t is old else t for t in farm.tasks])
+                said += f" Farming goal: {v:,} {what(k)}."
+                self.log(f"To do: from the phone: changed \"{farming.title(old)}\" to \"{farming.title(farm.tasks[n])}\".")
         return said
 
     def farm_it(self, farm, i, first):
@@ -364,15 +386,15 @@ class Todo:
         if not lack:
             raise Refused("What's still missing can't be farmed on its own." + (" Super Stars come along while any stars are farmed." if g.SS in need else ""))
         ts, new, said = list(farm.tasks), [], []
-        for k, v in lack.items():
-            _, kind, item = PAID[k]
+        for k in lack:
+            (_, kind, item), v = PAID[k], self.goal(k)
             t = {"kind": kind, "item": item, "goal": v, "count": "total", "floor": None,
                  "bombing": "auto" if kind == "vein" else "none", "bomb": "veinmorpher" if kind == "vein" else None}
-            old = next((n for n in range(farm.at, len(ts)) if not farm.finished and (ts[n]["kind"], ts[n]["item"], ts[n].get("count")) == (kind, item, "total")), None)
+            old = self.farm_task(farm, k)
             if old is None:
                 new.append(t)
                 said.append(f"added \"{farming.title(t)}\"")
-            elif ts[old]["goal"] >= v:
+            elif ts[old]["goal"] == v:
                 said.append(f"\"{farming.title(ts[old])}\" is already on it")
             else:
                 ts[old] = {**ts[old], "goal": v}

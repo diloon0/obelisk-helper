@@ -381,6 +381,8 @@ class Farm:
             if all(new[0].get(k) == gone[0].get(k) for k in ("kind", "item", "goal", "count")):
                 same = new[0]                             # only its floor or bombing: its progress stays
                 rows[id(same)] = {**was, "marks": "", "paces": None}
+            elif all(new[0].get(k) == gone[0].get(k) for k in ("kind", "item", "count", "floor", "bombing", "bomb")) and new[0].get("count") not in ("more", "done"):
+                rows[id(new[0])] = {**was, "marks": ""}   # only the number to reach: its pace and time farmed stay
             else:
                 rows[id(new[0])] = {**ROW, "ids": was["ids"]}
         self.tasks = list(tasks)
@@ -1027,8 +1029,8 @@ class Farm:
         self.save()
 
     def progress(self, i):
-        """How far task i is, for the screens: value (its count), got (of a "more" task: how much so far), left, part (0 to 1,
-        since it began), eta (at its pace now, or its last one), span (how long it was farmed). What isn't known is left out."""
+        """How far task i is, for the screens: value (its count), got (of a "more" task: how much so far), left, part (0 to 1:
+        of a "reach" task its count out of the goal), eta (at its pace now, or its last one), span (how long it was farmed). What isn't known is left out."""
         t, d = self.tasks[i], {}
         mine = self.on and i == self.mine() and self.value is not None and not self.finished
         if self.spans[i] >= 60:
@@ -1046,8 +1048,7 @@ class Farm:
                 d["got"] = short(got)
         else:
             left = None if value is None else t["goal"] - value
-            todo = None if start is None else t["goal"] - start
-            part = None if value is None or start is None else (value - start) / todo if todo > 0 else 1.0
+            part = None if value is None else value / t["goal"]
         if value is not None:
             d["value"] = short(value)
         if left is not None:

@@ -378,7 +378,7 @@ def another_star_meanwhile():
     run(f, g, 120)
     s = f.summary()
     assert (g.fl, f.at, f.sub, f.marks) == (8, 0, 2, [""] * 4) and "Scorpio is probably on a locked floor" in f.said[-2]
-    assert s["tasks"][0]["now"] and s["tasks"][0]["value"] == "487" and "part" not in s["tasks"][0] and s["tasks"][2]["meanwhile"] and s["tasks"][2]["value"] == "338", s
+    assert s["tasks"][0]["now"] and s["tasks"][0]["value"] == "487" and s["tasks"][0]["part"] == round(487 / 700, 4) and s["tasks"][2]["meanwhile"] and s["tasks"][2]["value"] == "338", s
     assert "Meanwhile Aries: 338 now, 22 to go" in s["status"] and f.starts == [None, None, 337, None], (s["status"], f.starts)
     n = len(f.said); f.back_off(); run(f, g, 60); assert g.fl == 8 and len(f.said) == n
     g.stars["Scorpio"] = 21                                 # the stars move: back to Scorpio
@@ -821,7 +821,7 @@ def spending_lowers_the_goal():
     visit(f, g, spend={"Gemini": 528})
     run(f, g, 15, tick=1.0)
     assert f.value == 147 and f.task() is same and same["goal"] == 2108 and f.left(same, f.value) == left, (f.value, same)
-    assert f.tasks[1]["goal"] == 9000 - 528 and f.starts[0] == 675 - 528 and f.summary()["tasks"][0]["part"] == part
+    assert f.tasks[1]["goal"] == 9000 - 528 and f.starts[0] == 675 - 528 and part == round(675 / 2636, 4) and f.summary()["tasks"][0]["part"] == round(147 / 2108, 4)
     assert len(lines(f)) == 2 and "spent about 528 Gemini stars" in lines(f)[0] and "reach 2,108" in lines(f)[0], lines(f)
     again = farming.Farm(print, print, f.path)                       # it's saved
     assert again.tasks[0]["goal"] == 2108 and again.have["star/Gemini"][0] == 147
@@ -1090,7 +1090,7 @@ def spending_while_parked():
     g = Pretend(); g.rate["Gemini"] = .5; f = farm([T("star", 2100, "Gemini"), T("ore", 9e9, "Lapis", 43)])
     run(f, g, 1500); part = look(f, "Gemini")["part"]; f.skip(); run(f, g, 60)
     visit(f, g, spend={"Gemini": 400}); run(f, g, 120)
-    assert f.tasks[1]["goal"] == 1700 and abs(look(f, "Gemini")["part"] - part) < .02, (f.tasks[1], part, look(f, "Gemini"))
+    assert f.tasks[1]["goal"] == 1700 and look(f, "Gemini")["part"] == round(450 / 1700, 4) < part, (f.tasks[1], part, look(f, "Gemini"))
 
 
 @test
@@ -1101,7 +1101,7 @@ def lists_saved_before_this():
     path = os.path.join(TMP, "old.json"); json.dump(old, open(path, "w"))
     f = farming.Farm(print, print, path)
     assert f.at == 2 and f.on and f.marks == old["marks"] and f.starts == old["starts"] and f.got == old["got"] and f.ids == [1, 2, 3, 4] and f.skip_to == "next"
-    s = f.summary()["tasks"]; assert s[2]["value"] == "1,317" and s[2]["part"] == .0614 and s[3]["got"] == "34" and s[3]["left"] == "19,966", s
+    s = f.summary()["tasks"]; assert s[2]["value"] == "1,317" and s[2]["part"] == .0659 and s[3]["got"] == "34" and s[3]["left"] == "19,966", s
     f.remove(3); f.set_tasks(f.tasks + [T("gold", 9e12)]); assert f.ids == [1, 2, 3, 5]             # a number is never used again
     f.save(); assert farming.Farm(print, print, path).ids == [1, 2, 3, 5]
 
