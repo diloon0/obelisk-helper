@@ -36,8 +36,8 @@ def words(w):
 
 root = tk.Tk(); root.withdraw()
 a = app.App(root); root.update()
-assert [a.nb.tab(t, "text") for t in a.nb.tabs()] == ["Farming", "Controls"] and a.nb.index("current") == 0
-page = a.nb.nametowidget(a.nb.tabs()[1])
+assert [a.nb.tab(t, "text") for t in a.nb.tabs()] == ["Farming", "To do", "Controls"] and a.nb.index("current") == 0
+page = a.nb.nametowidget(a.nb.tabs()[2])
 heads = [words(w) for w in widgets(page) if str(w.winfo_class()) == "TLabel" and w.cget("style") == "Head.TLabel" and words(w) not in "▼▶"]
 assert heads == ["General", "Shooting stars", "Rainbow bombing", "Chores", "Alerts"], heads
 assert a.s["collapsed"] == ["stars", "alerts"]                 # the alerts start folded, the rest as it was

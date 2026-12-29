@@ -226,6 +226,8 @@ literal explanations. Work through the steps above, doing the parts you can and 
      Videos\Obelisk replays.
 
 ## Paused (F8, since December 24, 2026)
+**The To do tab** in the helper's window is the same to-do list as on the phone, with the same buttons (`todotab.py`; both ask `Todo.apply`, on the helper's thread). Test: `python tests/test_todotab.py`.
+
 **To-do list and farming goals:** changing an item's level on the to-do list (or an upgrade added by hand) also sets the goal of the "reach" task on the farming list that farms for it, up or down, to what everything on the to-do list still costs of that (`Todo.farm_goal`). A "reach" task's percentage is its count out of its goal. Test: `python tests/test_todo_goals.py`.
 
 **Lootbug offers:** in a lootbug's popup the helper presses Buy All for Game Speed 2x and Bomb Recharge 10x only (the user's rule). For about a second the messages of the bug's own loot fly across the Buy All column, so it waits (up to 4 s) until the heading and the button can be seen (`Engine.see_bug_offers`, `chores.lootbug_offers`); if they can't, it buys nothing and the log says so. Test: `python tests/test_lootbug_buy.py`.

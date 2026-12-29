@@ -36,7 +36,7 @@ import savecheck                  # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
 import menus                      # noqa: E402
-import farming, farmtab, gifts, inbox, navigate, phone, readers, todo, waiting      # noqa: E402
+import farming, farmtab, gifts, inbox, navigate, phone, readers, todo, todotab, waiting      # noqa: E402
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
 
@@ -2176,6 +2176,7 @@ class App:
         nb.pack(fill="both", expand=True, pady=(10, 0))
         self.nb = nb
         self.farmtab = farmtab.FarmTab(self, nb, (CARD, FG, MUTED, WARN))
+        self.todotab = todotab.TodoTab(self, nb, (CARD, FG, MUTED, WARN))
         ctl = ttk.Frame(nb, padding=(0, 8))
         nb.add(ctl, text="Controls")
         if not self.s.get("controls_tidied"):            # Dec 24: other sections than before - the alerts start folded

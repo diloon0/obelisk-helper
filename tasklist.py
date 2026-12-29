@@ -59,27 +59,73 @@ def numbers(t):
     return f"{part}{t['value']} now, {t.get('left', '?')} to go" if "value" in t else ""
 
 
-class TaskList(ttk.Frame):
-    """act(d) = do what the phone would ask for (phone_list.apply); form(id) = change that task."""
+class Board(ttk.Frame):
+    """A list that's drawn, with a scrollbar: also the to-do list's (todotab.py)."""
 
-    def __init__(self, parent, colours, act, form):
+    def __init__(self, parent, colours):
         super().__init__(parent, style="Card.TFrame")
         self.card, self.fg, self.muted, self.warn = colours
-        self.act, self.form = act, form
-        self.f, self.live = None, False
-        self.open = self.swiped = self.grab = self.sure = None
-        self.unfold = False
-        self.hot, self.rows, self.slot = [], [], (0, 0)                  # what can be clicked; each row's place; the slot's
+        self.f = self.open = self.sure = None                            # what's shown; the row whose buttons are out; the one you're asked about
+        self.hot, self.rows = [], []                                     # what can be clicked; each row's place
         self.u = self.winfo_fpixels("1i") / 96                           # a pixel at 100% display scaling
         self.c = c = tk.Canvas(self, bg=self.card, highlightthickness=0, height=int(330 * self.u), yscrollincrement=1, takefocus=True)
         bar = ttk.Scrollbar(self, command=c.yview)
         c.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
         c.pack(side="left", fill="both", expand=True)
-        for on, do in (("<Configure>", lambda e: self.draw()), ("<ButtonPress-1>", self.press), ("<B1-Motion>", self.motion), ("<ButtonRelease-1>", self.release),
-                       ("<Motion>", self.hover), ("<MouseWheel>", self.wheel), ("<Escape>", self.escape), ("<Delete>", self.delete_key),
+        c.bind("<Configure>", lambda e: self.draw())
+        c.bind("<MouseWheel>", self.wheel)
+
+    def text(self, x, y, s, w, colour, size=10, bold=False, tags=()):
+        """-> where it ends"""
+        i = self.c.create_text(x, y, text=s, width=w, anchor="nw", fill=colour, font=("Segoe UI Semibold" if bold else "Segoe UI", size), tags=tags)
+        return self.c.bbox(i)[3]
+
+    def button(self, x, y, s, do, colour=LINE, tags=()):
+        """-> its right and lower edge. do = None: it can't be clicked now."""
+        c, p = self.c, 9 * self.u
+        i = c.create_text(x + p, y + p * .55, text=s, anchor="nw", fill=("#6b6e78" if not do else self.fg) if colour == LINE else "#33210a", font=("Segoe UI", 9), tags=tags)
+        b = c.bbox(i)
+        x1, y1 = b[2] + p, b[3] + p * .55
+        c.tag_lower(c.create_rectangle(x, y, x1, y1, fill=colour, width=0, tags=tags), i)
+        if do:
+            self.hot.append((x, y, x1, y1, do))
+        return x1, y1
+
+    def at(self, y):
+        return next((r for r in self.rows if r[0] <= y < r[1]), None)
+
+    def under(self, x, y):
+        """What a click there does, or None."""
+        return next((h[4] for h in self.hot if h[0] <= x < h[2] and h[1] <= y < h[3]), None)
+
+    def wheel(self, e):
+        self.c.yview_scroll(int(-e.delta / 120 * 48 * self.u), "units")
+
+    def ask(self, i):
+        """The "Sure?" button of row i, for 4 s."""
+        self.sure = i
+        self.draw()
+
+        def forget():
+            if self.sure == i:
+                self.sure = None
+                self.draw()
+        self.after(4000, forget)
+
+
+class TaskList(Board):
+    """act(d) = do what the phone would ask for (phone_list.apply); form(id) = change that task."""
+
+    def __init__(self, parent, colours, act, form):
+        super().__init__(parent, colours)
+        self.act, self.form, self.live = act, form, False
+        self.swiped = self.grab = None
+        self.unfold, self.slot = False, (0, 0)                           # the finished ones are shown; the slot's place
+        for on, do in (("<ButtonPress-1>", self.press), ("<B1-Motion>", self.motion), ("<ButtonRelease-1>", self.release),
+                       ("<Motion>", self.hover), ("<Escape>", self.escape), ("<Delete>", self.delete_key),
                        ("<Return>", lambda e: self.open is not None and self.form(self.open)), ("<Up>", lambda e: self.step(-1)), ("<Down>", lambda e: self.step(1))):
-            c.bind(on, do)
+            self.c.bind(on, do)
 
     # ---------------------------------------------------------------- drawing
     def show(self, f, live):
@@ -93,21 +139,6 @@ class TaskList(ttk.Frame):
             self.grab = None
         if not (self.grab and self.grab["mode"]):                        # (never under your mouse: it's drawn when you let go)
             self.draw()
-
-    def text(self, x, y, s, w, colour, size=10, bold=False, tags=()):
-        """-> where it ends"""
-        i = self.c.create_text(x, y, text=s, width=w, anchor="nw", fill=colour, font=("Segoe UI Semibold" if bold else "Segoe UI", size), tags=tags)
-        return self.c.bbox(i)[3]
-
-    def button(self, x, y, s, do, colour=LINE, tags=()):
-        """-> its right and lower edge"""
-        c, p = self.c, 9 * self.u
-        i = c.create_text(x + p, y + p * .55, text=s, anchor="nw", fill=self.fg if colour == LINE else "#33210a", font=("Segoe UI", 9), tags=tags)
-        b = c.bbox(i)
-        x1, y1 = b[2] + p, b[3] + p * .55
-        c.tag_lower(c.create_rectangle(x, y, x1, y1, fill=colour, width=0, tags=tags), i)
-        self.hot.append((x, y, x1, y1, do))
-        return x1, y1
 
     def lines(self, t, place):
         """What a row says -> [(text, colour, size, bold)], None = its bar"""
@@ -247,13 +278,10 @@ class TaskList(ttk.Frame):
         g["drawn"] = g["y"]
 
     # ---------------------------------------------------------------- the mouse and the keyboard
-    def at(self, y):
-        return next((r for r in self.rows if r[0] <= y < r[1]), None)
-
     def press(self, e):
         self.c.focus_set()
         x, y = self.c.canvasx(e.x), self.c.canvasy(e.y)
-        do = next((h[4] for h in self.hot if h[0] <= x < h[2] and h[1] <= y < h[3]), None)
+        do = self.under(x, y)
         if self.swiped is not None and not (do and self.at(y) and self.at(y)[2] == self.swiped):       # a click elsewhere only closes it
             self.swiped = None
             return self.draw()
@@ -337,12 +365,9 @@ class TaskList(ttk.Frame):
 
     def hover(self, e):
         x, y = self.c.canvasx(e.x), self.c.canvasy(e.y)
-        hot = any(h[0] <= x < h[2] and h[1] <= y < h[3] for h in self.hot)
+        hot = self.under(x, y)
         r = self.at(y)
         self.c.configure(cursor="hand2" if hot else "fleur" if r and r[4] and x > self.c.winfo_width() - 44 * self.u else "hand2" if r else "")
-
-    def wheel(self, e):
-        self.c.yview_scroll(int(-e.delta / 120 * 48 * self.u), "units")
 
     def escape(self, e=None):
         self.grab = self.swiped = self.open = None
@@ -377,13 +402,3 @@ class TaskList(ttk.Frame):
 
     def skip(self):
         self.now(skipped(self.f), {"do": "skip", "id": split(self.f)[1]["id"]})
-
-    def ask(self, i):
-        self.sure = i
-        self.draw()
-
-        def forget():
-            if self.sure == i:
-                self.sure = None
-                self.draw()
-        self.after(4000, forget)

@@ -20,13 +20,58 @@ HELP = {"star": "Finds the star's floor by itself and follows it when the stars 
                  "Then it switches Auto off again. Until: the floor's number, 1 to " + f"{readers.LAST[2]}."}
 
 
-class FarmTab:
-    EVERY = .5                                   # s between two looks at the list
+class Tab:
+    """A tab whose list belongs to the helper's thread: this one gets copies of it, and asks for changes. Also the To do tab's."""
+    EVERY, NAME = .5, "Farming"                  # s between two looks at the list; how the log calls it
 
-    def __init__(self, app, nb, colours):
+    def __init__(self, app, colours):
         self.app, self.farm, self.colours = app, app.engine.farm, colours
-        self.answers = queue.SimpleQueue()       # from the helper's thread: (who to tell about a change or None, trouble or "", the list)
+        self.answers = queue.SimpleQueue()       # from the helper's thread: (who to tell about a change or None, trouble or "", what was done, the list)
         self.waiting, self.asked, self.next, self.dialog = 0, False, 0.0, None
+
+    def refresh(self):
+        while not self.answers.empty():
+            tell, trouble, said, f = self.answers.get()
+            if tell:
+                self.waiting -= 1
+                tell(trouble)
+                self.done(trouble, said)
+            else:
+                self.asked = False
+            if f and (trouble or not self.waiting):   # (a copy from before your latest change would undo it on the screen)
+                self.show(f)
+        if not self.asked and time.time() > self.next and self.f.winfo_ismapped():
+            self.asked, self.next = True, time.time() + self.EVERY
+            self.farm.order("call", lambda farm: self.answers.put((None, "", "", self.look(farm))))
+        self.f.after(100, self.refresh)
+
+    def send(self, d, tell=None):
+        """tell(trouble or "") once the helper has done it (or refused to)."""
+        self.waiting += 1
+
+        def job(farm):
+            trouble, said, f = "", "", None
+            try:
+                said = self.apply(farm, d)
+            except phone_list.Refused as e:
+                trouble = str(e)
+            except Exception as e:
+                trouble = "That didn't work. The log says why."
+                farm.log(f"{self.NAME}: couldn't do that: {e!r}")
+            finally:
+                try:
+                    f = self.look(farm)
+                finally:
+                    self.answers.put((tell or self.say, trouble, said, f))
+        self.farm.order("call", job)
+
+    def done(self, trouble, said):
+        """A change was made, or refused."""
+
+
+class FarmTab(Tab):
+    def __init__(self, app, nb, colours):
+        super().__init__(app, colours)
         card, fg, muted, warn = colours
         self.f = f = ttk.Frame(nb, padding=(0, 8))
         nb.add(f, text="Farming")
@@ -50,45 +95,16 @@ class FarmTab:
         self.show(self.look(self.farm))                          # (the helper's thread hasn't started yet)
         self.refresh()
 
-    # ---------------------------------------------------------------- to and from the helper's thread
+    # ---------------------------------------------------------------- on the helper's thread
     @staticmethod
     def look(farm):
         return {**farm.summary(), "rev": phone_list.rev(farm)}
 
-    def refresh(self):
-        while not self.answers.empty():
-            tell, trouble, f = self.answers.get()
-            if tell:
-                self.waiting -= 1
-                tell(trouble)
-            else:
-                self.asked = False
-            if f and (trouble or not self.waiting):   # (a copy from before your latest change would undo it on the screen)
-                self.show(f)
-        if not self.asked and time.time() > self.next:
-            self.asked, self.next = True, time.time() + self.EVERY
-            self.farm.order("call", lambda farm: self.answers.put((None, "", self.look(farm))))
-        self.f.after(100, self.refresh)
+    @staticmethod
+    def apply(farm, d):
+        phone_list.apply(farm, d, "in the window")
 
-    def send(self, d, tell=None):
-        """tell(trouble or "") once the helper has done it (or refused to)."""
-        self.waiting += 1
-
-        def job(farm):
-            trouble, f = "", None
-            try:
-                phone_list.apply(farm, d, "in the window")
-            except phone_list.Refused as e:
-                trouble = str(e)
-            except Exception as e:
-                trouble = "That didn't work. The log says why."
-                farm.log(f"Farming: couldn't do that: {e!r}")
-            finally:
-                try:
-                    f = self.look(farm)
-                finally:
-                    self.answers.put((tell or self.say, trouble, f))
-        self.farm.order("call", job)
+    # ---------------------------------------------------------------- in the window
 
     def show(self, f):
         self.v_on.set(f["on"])

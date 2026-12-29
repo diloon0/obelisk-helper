@@ -1,4 +1,4 @@
-"""The to-do list on the phone: the star levels and upgrades you want next, in your order of importance, and notes.
+"""The to-do list on the phone and in the window (todotab.py): the star levels and upgrades you want next, in your order of importance, and notes.
 
 It's for planning: nothing on it is farmed by itself. "Farm this" puts what's still missing on the farming list. An item that's
 ticked "Buy it for me" is bought by the helper, one level at a time, as soon as there's enough for the next level.
@@ -281,8 +281,11 @@ class Todo:
             raise Refused(f"{name} is at level {c['level']}, and can go up to {last}.")
         return to
 
-    def apply(self, farm, d):
-        """Do what the phone asked. -> one line about it. Raises Refused."""
+    by = "from the phone"
+
+    def apply(self, farm, d, by="from the phone"):
+        """Do what the phone or the window asked. -> one line about it. Raises Refused."""
+        self.by = by
         do = d.get("do")
         if do == "read":
             self.asked, self.error = self.asked or time.time(), ""
@@ -371,7 +374,7 @@ class Todo:
                 old = farm.tasks[n]
                 farm.set_tasks([{**t, "goal": v} if t is old else t for t in farm.tasks])
                 said += f" Farming goal: {v:,} {what(k)}."
-                self.log(f"To do: from the phone: changed \"{farming.title(old)}\" to \"{farming.title(farm.tasks[n])}\".")
+                self.log(f"To do: {self.by}: changed \"{farming.title(old)}\" to \"{farming.title(farm.tasks[n])}\".")
         return said
 
     def farm_it(self, farm, i, first):
@@ -404,5 +407,5 @@ class Todo:
         at = farm.at + 1 if first and ts and not farm.finished else len(ts)
         farm.set_tasks(ts[:at] + new + ts[at:])
         text = "Farming list: " + ", ".join(said) + "."
-        self.log(f"To do: from the phone: {text}")
+        self.log(f"To do: {self.by}: {text}")
         return text
