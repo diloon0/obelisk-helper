@@ -1,8 +1,9 @@
-"""Changing the farming list from the phone.
+"""Changing the farming list, from the phone or the window.
 
-Everything here runs on the helper's own thread, between two rounds (farming.Farm.order -> call). Every change says
-which list it was meant for (rev): if the list moved on since the phone saw it, nothing happens - otherwise "Skip"
-could hit the next task. A task's parts are checked by the same code as instructions from Augury (inbox.task).
+The window's Farming tab uses it, too. Everything here runs on the helper's own thread, between two rounds
+(farming.Farm.order -> call). Every change names its task by id: if that one isn't there or isn't current any more, nothing
+happens - otherwise "Skip" could hit the next task. A changed task also says which list it was meant for (rev). A task's
+parts are checked by the same code as instructions from Augury (inbox.task).
 """
 import json, zlib
 import farming, farmtab, inbox, readers
@@ -15,7 +16,7 @@ class Refused(Exception):
 
 
 def rev(farm):
-    return f"{zlib.crc32(json.dumps([farm.tasks, farm.marks, farm.at, farm.finished, farm.on, farm.repeat]).encode()):08x}"
+    return f"{zlib.crc32(json.dumps([farm.tasks, farm.marks, farm.at, farm.finished, farm.on, farm.repeat, farm.ids, farm.skip_to]).encode()):08x}"
 
 
 def choices():
@@ -33,74 +34,85 @@ def _task(d):
         raise Refused(str(e)[0].upper() + str(e)[1:] + ".") from None
 
 
-def apply(farm, d):
-    """Do what the phone asked. -> one line about it. Raises Refused."""
-    if d.get("rev") != rev(farm):
-        raise Refused(CHANGED)
-    do, ts, at, last = d.get("do"), list(farm.tasks), farm.at, len(farm.tasks) - 1
+def apply(farm, d, who="from the phone"):
+    """Do what the phone or the window asked. -> one line about it. Raises Refused.
+    A task is named by its id, so it's the right one however the list has moved on since."""
+    do, ts, at = d.get("do"), list(farm.tasks), farm.at
+    say = lambda text: note(farm, text, who)      # noqa: E731
     if do in ("switch", "repeat"):
         on = d.get("on")
         if type(on) is not bool:
             raise Refused("That didn't say on or off.")
         if do == "repeat":
             farm.set_repeat(on)
-            return note(farm, f"repeating is {'on' if on else 'off'}")
+            return say(f"repeating is {'on' if on else 'off'}")
         if on and not ts:
             raise Refused("Add a task first.")
         if on != farm.on:
             farm.switch(on)
-        return note(farm, f"the list is {'on' if on else 'off'}")
+        return say(f"the list is {'on' if on else 'off'}")
+    if do == "skip_to":
+        if d.get("to") not in ("next", "bottom"):
+            raise Refused("That didn't say where to.")
+        farm.set_skip_to(d["to"])
+        return say("a skipped task now " + ("goes to the bottom" if farm.skip_to == "bottom" else "comes right after the next one"))
     if do == "rewind":
         if not ts:
             raise Refused("The list is empty.")
         farm.rewind()
-        return note(farm, "started the list over from the top")
+        return say("started the list over from the top")
     if do == "add":
         t = _task(d.get("task"))
         if len(ts) >= inbox.MAX_TASKS:
             raise Refused(f"The list is full ({inbox.MAX_TASKS} tasks).")
-        first = d.get("where") == "next" and ts
-        ts.insert(at + 1 if first else len(ts), t)
+        where = d.get("where") if ts and not farm.finished else "bottom"
+        ts.insert(at + 1 if where in ("next", "now") else len(ts), t)
         farm.set_tasks(ts)
-        return note(farm, f'added "{farming.title(t)}" ' + ("after the current task" if first else "at the bottom"))
+        if where == "now":
+            farm.make_current(at + 1)
+        return say(f'added "{farming.title(t)}" ' + {"now": "as the current task", "next": "as the next task"}.get(where, "at the bottom"))
 
-    i = d.get("i")
-    if type(i) is not int or not 0 <= i <= last:
-        raise Refused(CHANGED)
-    t, name = ts[i], farming.title(ts[i])
+    i = find(farm, d.get("id"))
+    t, name, current = ts[i], farming.title(ts[i]), i == at and not farm.finished
     if do == "skip":
-        if i != at or not farm.on or farm.finished:
+        if not current or not farm.on:
             raise Refused("Only the task that's being farmed can be skipped.")
-        if at == last and not (farm.repeat and farm.worked):
-            raise Refused("It's the last task, so there's nothing to go on to. Move another one below it first.")
-        farm.skip()                                       # (says so in the log itself)
+        if not farm.skip():                               # (says so in the log itself)
+            raise Refused("There's no other task to go on to. Add one first.")
         return f'Skipped "{name}".'
     if do == "remove":
-        if i == at and at == last and last:               # (the list would jump back to its first task)
-            raise Refused("It's the last task, so there's nothing to go on to. Move another one below it first.")
-        del ts[i]
-        farm.set_tasks(ts)
-        return note(farm, f'removed "{name}"')
+        farm.remove(i)
+        return say(f'removed "{name}"')
+    if do == "current":
+        if current:
+            raise Refused("That's the current task already.")
+        farm.make_current(i)
+        return say(f'"{name}" is the current task now')
+    if do == "place":                                     # above another task, or at the bottom
+        j = None if d.get("before") is None else find(farm, d["before"])
+        if j == i or j is not None and j < at + farm.finished:
+            raise Refused(CHANGED)
+        if farm.place(i, j):
+            return say(f'"{farming.title(farm.task())}" is the current task now')
+        return say(f'moved "{name}" ' + ("to the bottom" if j is None else f'above "{farming.title(ts[j])}"'))
     if do == "change":
-        if i < at:
-            raise Refused("That task is over. Move it below the current one first.")
+        if d.get("rev") != rev(farm):                     # (its goal may be another one by now)
+            raise Refused(CHANGED)
+        if i < at or farm.finished:
+            raise Refused("That task is over. Move it back into the list first.")
         ts[i] = new = _task(d.get("task"))
         farm.set_tasks(ts)
-        return note(farm, f'changed "{name}" to "{farming.title(new)}"')
-    if do == "move":
-        if i == at:
-            raise Refused("That's the current task. Skip it first, then move it.")
-        to, waiting, a = d.get("to"), i > at, at - (i < at)              # a = where the current task is without this one
-        j = {"next": a + 1, "bottom": last, "up": i - 1 if waiting else None, "down": i + 1 if waiting else None}.get(to)
-        if j is None or not a < j <= last:                # never above the current task: it would be passed over
-            raise Refused("It can't go any further that way.")
-        del ts[i]
-        ts.insert(j, t)
-        farm.set_tasks(ts)
-        return note(farm, f'moved "{name}" ' + {"next": "to right after the current task", "bottom": "to the bottom"}.get(to, to))
+        return say(f'changed "{name}" to "{farming.title(new)}"')
     raise Refused("The helper doesn't know that button.")
 
 
-def note(farm, text):
-    farm.log(f"Farming: from the phone: {text}.")
+def find(farm, i):
+    at = farm.find(i) if type(i) is int else None
+    if at is None:
+        raise Refused(CHANGED)
+    return at
+
+
+def note(farm, text, who="from the phone"):
+    farm.log(f"Farming: {who}: {text}.")
     return text[0].upper() + text[1:] + "."

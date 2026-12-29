@@ -184,6 +184,11 @@ def run(f, g, secs, until=lambda: False, tick=5.0):
         g.pass_time(tick)
 
 
+def past(f):
+    """The current task is over, unfinished, and the next one starts (what "stuck" does; a skipped one comes again)."""
+    f.leave("skipped")
+
+
 tests = []
 
 
@@ -298,7 +303,7 @@ def auto_complete_is_unticked_whatever_ends_the_task():
             path = f.path
             f = farming.Farm(lambda s: None, lambda s: None, path)       # the helper was restarted
             assert f.owe_untick and f.contracting()
-            f.skip()
+            f.skip(); assert f.at == 0 and f.task()["kind"] == "gold"
         for _ in range(400):
             f.step(g.t, g); g.pass_time(5)
         assert not g.ticked and not f.owe_untick, how
@@ -373,7 +378,7 @@ def another_star_meanwhile():
     run(f, g, 120)
     s = f.summary()
     assert (g.fl, f.at, f.sub, f.marks) == (8, 0, 2, [""] * 4) and "Scorpio is probably on a locked floor" in f.said[-2]
-    assert s["tasks"][0]["now"] and "value" not in s["tasks"][0] and s["tasks"][2]["meanwhile"] and s["tasks"][2]["value"] == "338", s
+    assert s["tasks"][0]["now"] and s["tasks"][0]["value"] == "487" and "part" not in s["tasks"][0] and s["tasks"][2]["meanwhile"] and s["tasks"][2]["value"] == "338", s
     assert "Meanwhile Aries: 338 now, 22 to go" in s["status"] and f.starts == [None, None, 337, None], (s["status"], f.starts)
     n = len(f.said); f.back_off(); run(f, g, 60); assert g.fl == 8 and len(f.said) == n
     g.stars["Scorpio"] = 21                                 # the stars move: back to Scorpio
@@ -386,8 +391,8 @@ def another_star_meanwhile():
     f2 = farming.Farm(f.said.append, f.told.append, f.path)       # restarted meanwhile: Virgo's count goes on
     assert f2.starts == [None, 487, None, 17] and f2.sub is None
     run(f2, g, 300); assert f2.sub == 3 and f2.starts[3] == 17 and f2.doing()["item"] == "Virgo"
-    f2.skip(); assert f2.at == 2 and f2.marks[1] == "skipped" and f2.sub is None and f2.starts == [None, None, None, 17]
-    f2.skip(); run(f2, g, 60); assert f2.at == 3 and f2.start == 17 and f2.value > 20      # what was farmed meanwhile counts
+    past(f2); assert f2.at == 2 and f2.marks[1] == "skipped" and f2.sub is None and f2.starts == [None, 487, None, 17]
+    past(f2); run(f2, g, 60); assert f2.at == 3 and f2.start == 17 and f2.value > 20      # what was farmed meanwhile counts
     assert not f.told
 
 
@@ -410,8 +415,8 @@ def the_last_star_cant_be_reached():
     run(f, g, 200, lambda: f.at == 2 and f.value); assert g.fl == 60 and f.starts[2] == 100, (f.at, g.fl, f.starts)
     g.stars = {"Virgo": 9, "Aries": 12, "Leo": 3}; run(f, g, 1900)
     s = f.summary(); assert (g.fl, f.at, f.sub, f.star, f.starts[2]) == (12, 2, None, "Aries", 100) and "Meanwhile Aries stars" in f.status()
-    assert s["why"] == "Gemini is probably on a locked floor right now, so Aries stars are collected until the stars move."
-    assert "value" not in s["tasks"][2] and not s["eta"] and s["tasks"][2]["now"] and not any(t.get("meanwhile") for t in s["tasks"])
+    assert s["why"] == "Gemini is probably on a locked floor right now, so the helper farms Aries stars until the stars move."
+    assert not s["eta"] and s["tasks"][2]["now"] and not any(t.get("meanwhile") for t in s["tasks"])
     n = len(f.said); f.back_off(); run(f, g, 1000); assert len(f.said) == n
     g.stars = {"Leo": 3}; run(f, g, 1900); assert (g.fl, f.star) == (3, "Leo")                             # not in the list: better than nothing
     g.stars = {"Gemini": 29, "Aries": 12}; g.needs_floor["Gemini"] = 29
@@ -421,7 +426,7 @@ def the_last_star_cant_be_reached():
     f.set_tasks(f.tasks[:3]); run(f, g, 60); assert (f.star, f.sub, f.at) == ("Aries", None, 2)
     g.broken.add("bombs"); f.back_off(); run(f, g, 200); assert f.at == 2 and f.marks[2] == "" and not f.finished and not f.told
     g.broken.clear(); run(f, g, 1900); assert f.star == "Aries"
-    f.skip(); run(f, g, 60); assert f.finished and f.out and f.star == "Aries"                             # the end of the list keeps on, too
+    past(f); run(f, g, 60); assert f.finished and f.out and f.star == "Aries"                             # the end of the list keeps on, too
 
 
 @test
@@ -433,8 +438,8 @@ def locked_floors_wait():
     g, f = new(T("ore", 9e9, "Cocore"), T("ore", 9e9, "Tin", 18, "auto", "plenty"))       # Dylan, Dec 25: 56 was locked
     run(f, g, 60); s = f.summary()
     assert (f.at, f.sub, g.fl, g.auto, g.ticked) == (0, 3, 18, "plenty", False) and not any(g.paused.values()), (f.sub, g.fl, g.auto)
-    assert s["why"] == "Floor 56 is locked right now, so this is farmed until it opens." and s["tasks"][3]["meanwhile"] and s["tasks"][3]["value"]
-    assert "floor 56 is locked. Meanwhile Tin: 5m now" in f.status() and sum("locked" in x for x in f.said) == 1 and not f.told, (f.status(), f.said)
+    assert s["why"] == "Floor 56 is locked right now, so the helper farms Tin until it opens." and s["tasks"][3]["meanwhile"] and s["tasks"][3]["value"]
+    assert "Floor 56 is locked. Meanwhile Tin: 5m now" in f.status() and sum("locked" in x for x in f.said) == 1 and not f.told, (f.status(), f.said)
     n = g.travels; run(f, g, 4000); assert (f.at, f.sub, g.travels, len(f.marks)) == (0, 3, n, 4) and sum("locked" in x for x in f.said) == 1
     g.last = 57; f.back_off()                                                              # you opened it: noticed as soon as you leave
     run(f, g, 30, lambda: f.ready); assert (g.fl, f.sub, g.auto, f.out) == (56, None, "veinmorpher", "") and all(g.paused.values())
@@ -442,12 +447,12 @@ def locked_floors_wait():
     g, f = new(T("ore", 9e9, "Tin", 18)); run(f, g, 60); g.last = 60; run(f, g, 1000); assert g.fl == 56     # or within 15 minutes
     g, f = new(); run(f, g, 60); assert (f.star, g.fl, f.at) == ("Aries", 8, 0)              # only Contracts below it: any star
     g.stars = {"Aries": 26}; run(f, g, 1900); assert g.fl == 26
-    f.skip(); assert (f.at, f.out, f.star, f.shut) == (1, "", None, None)
+    past(f); assert (f.at, f.out, f.star, f.shut) == (1, "", None, None)
     g, f = new(); g.stars = {}; run(f, g, 60); assert "Waiting" in f.status() and f.at == 0 and f.marks[0] == ""
     g = Pretend(); g.last = 53; f = farm([T("vein", 9e9, "Beach Veins")]); run(f, g, 60)    # floors 49 to 54: the deepest open one
     assert g.fl == 53 and not f.out and f.ready
     g = Pretend(); g.last = 48; f = farm([T("vein", 9e9, "Beach Veins"), T("gold", 9e12)]); run(f, g, 60)
-    assert f.sub == 1 and f.value and "every floor with Beach Veins is locked" in f.status() and "Meanwhile Gold" in f.status(), f.status()
+    assert f.sub == 1 and f.value and "Every floor with Beach Veins is locked" in f.status() and "Meanwhile Gold" in f.status(), f.status()
     g.broken.add("floors"); f.back_off(); run(f, g, 90); assert f.at == 0 and not f.told, f.told
     g.broken.clear(); run(f, g, 1900); assert f.sub == 1 and f.at == 0
 
@@ -553,7 +558,8 @@ def changing_the_list_while_farming():
     assert f.at == 1 and g.fl == 43                      # moved down: still the one being farmed
     f.order("set_tasks", [b, c]); f.do_orders(); run(f, g, 60)
     assert f.at == 1 and g.fl == 40                      # replaced: the new one starts
-    f.order("skip"); f.do_orders(); assert f.finished
+    f.order("skip"); f.do_orders(); assert not f.finished and f.at == 1       # nothing to go on to: it carries on
+    past(f); assert f.finished
     f.order("set_tasks", [b, c, a]); f.do_orders(); run(f, g, 60)
     assert not f.finished and f.at == 2 and g.fl == 43   # added after the end: farmed
     f.order("set_tasks", []); f.do_orders(); run(f, g, 60)
@@ -580,7 +586,7 @@ def finds_the_floor_by_itself():
 def says_what_it_cannot_read():
     g = Pretend(); g.broken.add("contracts")
     f = farm([T("contracts", 640, count="number"), T("gold", 9e12)])
-    run(f, g, 5); assert "couldn't read the Contracts menu" in f.status(), f.status()
+    run(f, g, 5); assert "Couldn't read the Contracts menu" in f.status(), f.status()
     g.broken.clear(); run(f, g, 60); assert f.at == 0 and "to go" in f.status(), f.status()
 
 
@@ -632,7 +638,7 @@ def time_left():
     assert sum("done around" in x for x in f.said) == 1       # one line in the log, not one per check
     assert "about 1 h 35 min left, done around Wed Dec 23, 8:10 PM" in f.estimate(t0 + 2100)      # it counts down by itself
     assert "any moment" in f.estimate(t0 + 9e4)
-    assert "measuring" in count(1530, 50) and len(f.counts) == 1                                  # spent some
+    assert "1.0 per second: about 2 h 46 min left at its last pace" in count(1530, 50) and len(f.counts) == 1, f.estimate(t0 + 1530)    # spent some
     for s in range(1560, 2400, 30):
         count(s, 50)
     assert "measuring" in f.estimate(t0 + 2400)               # nothing coming in: no made-up time
@@ -688,7 +694,7 @@ def contracts_are_looked_at_once_after_every_rainbow_bombing():
     g.complete = done; bomb(0); assert g.fl == g.c["floor"]
     g.broken.add("arrow"); g.c["have"] += 1000; f.bombed(g.t); run(f, g, 8, tick=.2)
     assert g.fl == g.c["floor"] and f.ready                           # the arrow failed: the floor list did it
-    f.skip(); assert f.tally.number is None
+    past(f); assert f.tally.number is None
 
 
 @test
@@ -726,9 +732,9 @@ def valley_veins_are_special():
     g.fl, g.paused = 57, {"drones": False, "chain bombs": False}; f.back_off()       # you changed things: put right again
     run(f, g, 5, lambda: f.ready); assert g.fl == 56 and all(g.paused.values())
     run(f, g, 5000, lambda: f.at == 1 and f.ready); assert g.fl == 54 and not any(g.paused.values())
-    f.skip(); run(f, g, 60); assert g.fl == 58 and all(g.paused.values()) and g.drones == "g_rainbow"       # your own floor counts
+    past(f); run(f, g, 60); assert g.fl == 58 and all(g.paused.values()) and g.drones == "g_rainbow"       # your own floor counts
     f.back_off(); run(f, g, 60); assert f.ready
-    f.skip(); run(f, g, 60); assert f.ready and not any(g.paused.values()) and g.drones == "g_rainbow"
+    past(f); run(f, g, 60); assert f.ready and not any(g.paused.values()) and g.drones == "g_rainbow"
     g.broken.add("pauses"); f.back_off(); run(f, g, 60); assert not f.ready and "going" in f.why
 
 
@@ -919,7 +925,7 @@ def gold_and_a_prestige():
     assert f.task()["goal"] == 4.6e9 and len(lines(f)) == 1
     visit(f, g, spend={"gold": 5e7}); run(f, g, 60)
     assert f.task()["goal"] == 4.55e9
-    f.skip(); run(f, g, 60); visit(f, g, spend={"level": 30}); run(f, g, 60)
+    past(f); run(f, g, 60); visit(f, g, spend={"level": 30}); run(f, g, 60)
     assert f.task()["goal"] == 500
 
 
@@ -961,11 +967,11 @@ def more_goals_keep_their_progress():
     f.set_tasks([dict(a, bombing="auto", bomb="exp"), b]); run(f, g, 60)
     assert f.at == 0 and g.auto == "exp" and left(f) == 19100, left(f)
     g.v["Gemini"] += 100; run(f, g, 120); assert left(f) == 19000
-    f.skip(); assert f.got == [1000, 0] and f.starts[0] is None and f.marks[0] == "skipped"
+    past(f); assert f.got == [1000, 0] and f.starts[0] is None and f.marks[0] == "skipped"
     run(f, g, 60); g.v["Gemini"] -= 1050                      # spent while something else is farmed: makes no difference
     f = farming.Farm(f.said.append if hasattr(f, "said") else print, print, f.path)       # nor does a restart
     a, b = f.tasks; f.set_tasks([b, a]); assert f.got == [0, 1000] and f.at == 0          # moved to right after the current task
-    run(f, g, 60); f.skip(); run(f, g, 60); assert f.at == 1 and left(f) == 19000, (f.at, left(f))
+    run(f, g, 60); past(f); run(f, g, 60); assert f.at == 1 and left(f) == 19000, (f.at, left(f))
     a = f.tasks[1]; f.set_tasks([f.tasks[0], dict(a, goal=5000)]); run(f, g, 60); assert left(f) == 5000     # another goal: from the start
     g.v["Gemini"] += 300; run(f, g, 120); assert left(f) == 4700
     a = f.tasks[1]; f.set_tasks([f.tasks[0], dict(a, item="Virgo")]); g.stars["Virgo"], g.v["Virgo"] = 60, 7.0
@@ -976,11 +982,128 @@ def more_goals_keep_their_progress():
 @test
 def finished_more_goals_start_anew():
     g = Pretend(); g.rate["Gemini"] = 0; f = farm([T("star", 50, "Gemini", count="more"), T("vein", 9e9, "Beach Veins")])
-    run(f, g, 60); g.v["Gemini"] += 20; run(f, g, 120); f.skip(); assert f.got == [20, 0]
-    a, b = f.tasks; f.set_tasks([b, a]); run(f, g, 30); f.skip(); run(f, g, 60)
+    run(f, g, 60); g.v["Gemini"] += 20; run(f, g, 120); past(f); assert f.got == [20, 0]
+    a, b = f.tasks; f.set_tasks([b, a]); run(f, g, 30); past(f); run(f, g, 60)
     g.v["Gemini"] += 30; run(f, g, 120); assert f.finished and f.got == [0, 0] and f.marks == ["skipped", "done"], (f.got, f.marks)
     d = json.load(open(f.path)); del d["got"]; json.dump(d, open(f.path, "w"))          # a list saved by an older version
     assert farming.Farm(print, print, f.path).got == [0, 0]
+
+
+# ---------------------------------------------------------------- moving tasks around (Dylan, Dec 29)
+def look(f, item):
+    return next(t for t in f.summary()["tasks"] if t["task"]["item"] == item)
+
+
+def names(f):
+    return [t["item"] or t["kind"] for t in f.tasks]
+
+
+def index(f, item):
+    return names(f).index(item)
+
+
+@test
+def flipping_keeps_progress_and_pace():
+    for count, goal in (("total", 100_000), ("more", 90_000)):
+        g = Pretend(); g.v["Beach Veins"] = 1000.0
+        f = farm([T("vein", goal, "Beach Veins", 50, count=count), T("ore", 9e9, "Lapis", 43)])
+        run(f, g, 1800); before = look(f, "Beach Veins"); was = g.v["Beach Veins"]
+        assert before["part"] > .015 and before["eta"] and before["span"] in ("29 min", "30 min"), before
+        f.make_current(index(f, "Lapis"))
+        assert names(f) == ["Lapis", "Beach Veins"] and f.at == 0 and f.marks == ["", ""] and not f.finished
+        parked = look(f, "Beach Veins")
+        assert {k: parked[k] for k in ("part", "left", "eta", "span")} == {k: before[k] for k in ("part", "left", "eta", "span")}, (before, parked)
+        run(f, g, 1200); assert g.fl == 43 and 0 <= look(f, "Beach Veins")["part"] - before["part"] < .001 and look(f, "Lapis")["eta"]
+        f = farming.Farm(print, print, f.path) if count == "more" else f        # a restart makes no difference
+        f.make_current(index(f, "Beach Veins")); assert names(f) == ["Beach Veins", "Lapis"]
+        run(f, g, 20); now = look(f, "Beach Veins")
+        assert g.fl == 50 and g.v["Beach Veins"] - was < 30 and 0 <= now["part"] - before["part"] < .001, (before, now)
+        assert "1.0 per second" in f.estimate(g.t) and "at its last pace" in f.estimate(g.t), f.estimate(g.t)
+        g.rate["Beach Veins"] = 3.0                                    # and then it goes over to the new one
+        run(f, g, 300); assert 1.3 < f.rate < 2.7 and "last pace" not in f.estimate(g.t), f.rate
+        run(f, g, 900); assert abs(f.rate - 3) < .1, f.rate
+
+
+@test
+def every_place_in_the_list():
+    g = Pretend(); g.stars = {"Gemini": 60}; mk = lambda: farm([T("ore", 9e9, "Lapis", 43), T("vein", 9e9, "Beach Veins", 50), T("ore", 9e9, "Tin", 18), T("gold", 9e12)])      # noqa: E731
+    f = mk(); run(f, g, 60); ids = dict(zip(names(f), f.ids)); assert len(set(f.ids)) == 4
+    n = g.travels; start = f.start
+    assert not f.place(3, 1) and names(f) == ["Lapis", "gold", "Beach Veins", "Tin"]                  # the current one carries on
+    assert not f.place(1) and names(f) == ["Lapis", "Beach Veins", "Tin", "gold"] and f.ready and f.start == start
+    run(f, g, 60); assert g.travels == n
+    assert f.place(0, 2) and names(f) == ["Beach Veins", "Lapis", "Tin", "gold"] and f.at == 0         # dragged down: the next takes over
+    run(f, g, 60); assert g.fl == 50
+    assert f.place(3, 0) and names(f) == ["gold", "Beach Veins", "Lapis", "Tin"]                       # above it = into its slot
+    assert dict(zip(names(f), f.ids)) == ids
+    past(f); past(f); assert f.at == 2 and f.marks == ["skipped", "skipped", "", ""]
+    assert f.make_current(0) and names(f) == ["Beach Veins", "gold", "Lapis", "Tin"] and f.at == 1 and f.marks == ["skipped", "", "", ""]
+    assert not f.place(0, 3) and names(f) == ["gold", "Lapis", "Beach Veins", "Tin"] and f.at == 0 and not any(f.marks)
+    assert not f.remove(1) and names(f) == ["gold", "Beach Veins", "Tin"]
+    assert f.remove(0) and names(f) == ["Beach Veins", "Tin"] and f.on and f.at == 0
+    past(f); assert f.remove(1) and names(f) == ["Beach Veins"] and f.finished and not f.on            # what's over doesn't start by itself
+    assert f.make_current(0) and not f.finished and not f.on and f.marks == [""]
+    f.switch(True); run(f, g, 60); assert f.at == 0 and g.fl == 50 and f.ready
+    f.remove(0); assert f.tasks == [] and not f.on and not f.finished and f.summary()["tasks"] == [] and all(getattr(f, k) == [] for k in farming.ROW)
+
+
+@test
+def skipping_both_ways():
+    g = Pretend(); mk = lambda: farm([T("ore", 9e9, "Lapis", 43), T("vein", 9e9, "Beach Veins", 50), T("ore", 9e9, "Tin", 18)])      # noqa: E731
+    f = mk(); run(f, g, 60); assert f.skip_to == "next" and f.skip() and names(f) == ["Beach Veins", "Lapis", "Tin"] and f.at == 0 and not any(f.marks)
+    f.skip(); assert names(f) == ["Lapis", "Beach Veins", "Tin"]                                      # back and forth
+    f.set_skip_to("bottom"); f.skip(); assert names(f) == ["Beach Veins", "Tin", "Lapis"]
+    assert farming.Farm(print, print, f.path).skip_to == "bottom" and f.summary()["skip_to"] == "bottom"
+    f = farm([T("gold", 9e12)]); assert not f.can_skip() and not f.skip() and f.at == 0 and not f.finished
+
+
+@test
+def a_finished_one_again():
+    g = Pretend(); f = farm([T("vein", 300, "Beach Veins", 50, count="more"), T("ore", 9e9, "Lapis", 43)])
+    run(f, g, 900, lambda: f.at == 1); s = look(f, "Beach Veins"); assert s["mark"] == "done" and "part" not in s and s["span"]
+    assert f.make_current(0) and f.at == 0 and names(f) == ["Beach Veins", "Lapis"] and f.got == [0, 0] and f.spans[0] == 0
+    run(f, g, 100); assert f.at == 0 and 0 < look(f, "Beach Veins")["part"] < .5                      # 300 more from here
+    f.repeat = True; past(f); past(f); assert f.at == 0 and f.got == [0, 0] and not any(f.marks) and f.spans == [0, 0] and f.paces[0]
+
+
+@test
+def moving_while_a_stand_in_is_farmed():
+    f, g = star_list(5000); run(f, g, 300); assert f.sub == 2 and look(f, "Aries")["meanwhile"]
+    run(f, g, 600); f.place(2); run(f, g, 60)                    # Aries goes to the bottom: Virgo comes first now
+    assert names(f) == ["Scorpio", "Beach Veins", "Virgo", "Aries"] and f.at == 0 and f.doing()["item"] == "Virgo" and g.fl == 23
+    f.make_current(3); run(f, g, 60); assert f.at == 0 and f.sub is None and g.fl == 8 and look(f, "Aries")["part"] > 0
+    f.make_current(1); run(f, g, 60); assert f.task()["item"] == "Scorpio" and f.doing()["item"] == "Aries"
+    f.remove(1); run(f, g, 60); assert f.task()["item"] == "Scorpio" and f.doing()["item"] == "Virgo"
+    assert not f.told
+
+
+@test
+def contracts_parked_and_back():
+    g = Pretend(); f = farm([T("contracts", 50, count="done", bombing="rainbow"), T("ore", 9e9, "Lapis", 43)])
+    run(f, g, 4000); s = f.summary()["tasks"][0]; assert g.ticked and int(s["got"]) >= 3, s
+    f.skip(); run(f, g, 60); assert not g.ticked and g.fl == 43 and f.summary()["tasks"][1]["got"] == s["got"]
+    f.skip(); run(f, g, 60); assert g.ticked and f.summary()["tasks"][0]["got"] == s["got"]
+
+
+@test
+def spending_while_parked():
+    g = Pretend(); g.rate["Gemini"] = .5; f = farm([T("star", 2100, "Gemini"), T("ore", 9e9, "Lapis", 43)])
+    run(f, g, 1500); part = look(f, "Gemini")["part"]; f.skip(); run(f, g, 60)
+    visit(f, g, spend={"Gemini": 400}); run(f, g, 120)
+    assert f.tasks[1]["goal"] == 1700 and abs(look(f, "Gemini")["part"] - part) < .02, (f.tasks[1], part, look(f, "Gemini"))
+
+
+@test
+def lists_saved_before_this():
+    old = {"on": True, "repeat": False, "at": 2, "finished": False, "owe_untick": False, "climbing": False, "worked": True,
+           "tasks": [T("vein", 15000, "Valley Veins", count="more"), T("star", 3226, "Virgo"), T("star", 20000, "Gemini"), T("star", 20000, "Capricorn", count="more")],
+           "marks": ["skipped", "done", "", ""], "starts": [None, None, 95, None], "got": [0, 0, 0, 34], "have": {"star/Gemini": [1317, 5.0, None]}}
+    path = os.path.join(TMP, "old.json"); json.dump(old, open(path, "w"))
+    f = farming.Farm(print, print, path)
+    assert f.at == 2 and f.on and f.marks == old["marks"] and f.starts == old["starts"] and f.got == old["got"] and f.ids == [1, 2, 3, 4] and f.skip_to == "next"
+    s = f.summary()["tasks"]; assert s[2]["value"] == "1,317" and s[2]["part"] == .0614 and s[3]["got"] == "34" and s[3]["left"] == "19,966", s
+    f.remove(3); f.set_tasks(f.tasks + [T("gold", 9e12)]); assert f.ids == [1, 2, 3, 5]             # a number is never used again
+    f.save(); assert farming.Farm(print, print, path).ids == [1, 2, 3, 5]
 
 
 def main():

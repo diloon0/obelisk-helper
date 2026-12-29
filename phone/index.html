@@ -29,23 +29,22 @@
   <section id="warnings" class="card warn" hidden></section>
   <nav aria-label="Screens"><button id="go-status" type="button" aria-pressed="true">Status</button><button id="go-todo" type="button" aria-pressed="false">To do</button></nav>
   <div id="screen-status">
-  <section id="current" class="card" hidden>
-    <h2>Now farming</h2>
-    <p id="cur-title"></p>
-    <p id="cur-why" class="muted" hidden></p>
-    <div id="bar" role="progressbar" aria-label="Progress of this task" aria-valuemin="0" aria-valuemax="100"><i></i></div>
-    <p id="cur-count"></p>
-    <p id="cur-eta" class="muted"></p>
-  </section>
   <button id="run" type="button"></button>
+  <section id="slot" class="card">
+    <h2>Current task</h2>
+    <ol id="cur" class="farm"></ol>
+    <button id="skip" type="button" class="quiet" hidden>Skip this task</button>
+  </section>
   <section class="card">
-    <h2>Farming list</h2>
+    <h2>Up next</h2>
     <p id="list-note" class="muted"></p>
-    <ol id="tasks" class="tasks"></ol>
+    <ol id="tasks" class="farm"></ol>
+    <details id="over" hidden><summary id="over-n"></summary><ol id="over-list" class="farm"></ol></details>
     <p id="said" role="status" hidden></p>
     <button id="add" type="button">Add a task</button>
     <label class="switch"><span>Farm this list</span><input id="on" type="checkbox"></label>
     <label class="switch"><span>Repeat from the top</span><input id="repeat" type="checkbox"></label>
+    <label class="switch"><span>Skipped tasks go to the bottom</span><input id="skip-to" type="checkbox"></label>
     <button id="rewind" type="button" class="quiet">Start over from the top</button>
   </section>
   <section class="card row">
@@ -117,7 +116,7 @@
     <label id="l-count">Counted as <select id="f-count"></select></label>
     <label id="l-floor">Floor <input id="f-floor" inputmode="numeric" autocomplete="off" placeholder="empty: the helper picks it"></label>
     <label>Bombs <select id="f-bombs"></select></label>
-    <label id="l-where">Where <select id="f-where"><option value="next">After the current task</option><option value="bottom">At the bottom of the list</option></select></label>
+    <label id="l-where">Where <select id="f-where"><option value="next">Next, after the current task</option><option value="now">As the current task</option><option value="bottom">At the bottom of the list</option></select></label>
     <p id="f-said" class="bad" role="alert" hidden></p>
     <button id="f-ok" type="button"></button>
     <button id="f-no" type="button" class="quiet">Cancel</button>

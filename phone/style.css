@@ -24,11 +24,55 @@ header { display: flex; justify-content: space-between; align-items: baseline; g
 .muted { color: var(--muted); font-size: 15px; }
 .warn { background: #4a3315; color: #ffd9a8; }
 .warn p + p { margin-top: 8px; }
-#cur-title { font-size: 20px; font-weight: 650; }
-#bar { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; margin: 12px 0 8px; }
-#bar i { display: block; height: 100%; width: 0; background: var(--accent); }
-#cur-count, #gems { font-variant-numeric: tabular-nums; }
-#cur-eta { margin-top: 2px; }
+#gems { font-variant-numeric: tabular-nums; }
+/* the farming list: a row slides to the left over its Delete button, and is lifted out as a "ghost" while it's dragged */
+.farm li { position: relative; overflow: hidden; border-top: 1px solid var(--line); }
+.farm li:first-child, .farm li.lifted + li { border-top: 0; }
+.farm .front { position: relative; display: flex; align-items: stretch; background: var(--card); touch-action: pan-y; transition: transform .16s ease-out;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.farm .swiping .front { transition: none; }
+.farm .task { flex: 1; min-width: 0; margin: 0; padding: 10px 0; background: none; color: inherit; font-weight: inherit; text-align: left; border-radius: 0; }
+.farm .text > span { display: block; }
+.farm .what { font-weight: 600; }
+.farm .text > .muted, .farm .text > .good, .farm .text > .state { font-size: 15px; font-variant-numeric: tabular-nums; }
+.farm .grip { flex: none; width: 48px; margin-right: -10px; display: flex; align-items: center; justify-content: center; font-size: 24px; color: var(--muted);
+  touch-action: none; cursor: grab; }
+.farm .del { position: absolute; top: 0; right: 0; bottom: 0; width: 92px; min-height: 0; margin: 0; border-radius: 0; background: #d9534a; color: #fff; visibility: hidden; }
+.farm .swiping .del, .farm .front[style*=translate] { visibility: visible; }
+.farm li:has(> .front[style*=translate]) .del { visibility: visible; }
+.farm .bar { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 6px 0 3px; }
+.farm .bar i { display: block; height: 100%; background: var(--accent); }
+.farm .acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 12px; }
+.farm .acts button { width: auto; flex: 1 1 40%; margin: 0; font-size: 16px; background: var(--line); color: var(--fg); }
+.farm .acts button.sure { background: var(--warn); color: #33210a; }
+.farm .row-over .what { color: var(--muted); font-weight: 400; }
+.farm .state { color: var(--muted); }
+.farm .done .state { color: var(--good); }
+.farm .stuck .state { color: var(--warn); }
+.farm .empty { padding: 22px 12px; border: 2px dashed var(--line); border-radius: 12px; text-align: center; color: var(--muted); }
+.farm .hint { padding: 0; display: flex; align-items: center; justify-content: center; }
+.farm .gap { border: 2px dashed var(--accent); border-radius: 10px; opacity: .6; }
+.farm .lifted { position: absolute; opacity: 0; pointer-events: none; }
+#slot { border: 2px solid var(--line); padding: 12px 14px 14px; }
+#slot.aim { border-color: var(--accent); background: #2f3b49; }
+#slot.aim .front { background: #2f3b49; }
+#slot h2 { color: var(--accent); margin-bottom: 0; }
+#cur .what { font-size: 21px; font-weight: 650; }
+#cur .bar { height: 10px; border-radius: 5px; margin: 10px 0 8px; }
+#cur .count { font-variant-numeric: tabular-nums; }
+#cur .why { color: var(--warn); font-size: 15px; }
+#skip { margin-top: 4px; }
+#over { margin-top: 6px; }
+.ghost { position: fixed; z-index: 5; overflow: hidden; list-style: none; border-radius: 12px; box-shadow: 0 8px 26px rgb(0 0 0 / .6); pointer-events: none; transform: scale(1.02); opacity: .96; }
+.ghost .front { display: flex; background: #3a3d47; padding: 0 4px 0 12px; }
+.ghost .del { display: none; }
+.ghost .task { flex: 1; margin: 0; padding: 10px 0; background: none; color: inherit; text-align: left; }
+.ghost .text > span { display: block; }
+.ghost .text > span + span { font-size: 15px; font-weight: 400; color: var(--muted); }
+.ghost .bar { display: none !important; }
+.ghost .grip { width: 48px; display: flex; align-items: center; justify-content: center; font-size: 24px; }
+.dragging { -webkit-user-select: none; user-select: none; cursor: grabbing; }
+@media (prefers-reduced-motion: reduce) { .farm .front { transition: none; } }
 ol, ul { list-style: none; padding: 0; }
 .tasks li, #events li { border-top: 1px solid var(--line); }
 #events li, .tasks .task { display: grid; gap: 10px; padding: 9px 0; }

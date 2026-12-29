@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const EVERY = 4000, LATE = 8000;
 const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 let timer = 0, round = 0, failed = 0, key = null, synced = false, busy = false, note = '';
-let list = null, drawn = '', open = -1, sending = false, choices = null, editing = -1, saidT = 0, page = null;
+let list = null, drawn = '', open = -1, sending = false, choices = null, editing = null, saidT = 0, page = null;
 let resAt = 0, resBusy = false, controls = null, layout = null, layoutBusy = false, toastT = 0;
 
 function el(tag, cls, text) {
@@ -21,10 +21,11 @@ function cover(title, text) {
   plan = null; planDrawn = ''; planOpen = -1; $('note').value = '';
   for (const id of ['todo-list', 'todo-menus', 'todo-why', 'todo-at']) $(id).replaceChildren();
   $('res').replaceChildren(); $('res-at').textContent = ''; resAt = 0;
-  list = null; drawn = ''; open = -1; say('');
+  list = null; drawn = ''; open = -1; swiped = null; say('');
+  if (grab) letGo(false);
   controls = null; $('controls').replaceChildren(); toast('');
-  for (const id of ['mode', 'age', 'cur-title', 'cur-count', 'cur-eta', 'list-note', 'gems', 'gems-today']) $(id).textContent = '';
-  for (const id of ['tasks', 'events', 'warnings']) $(id).replaceChildren();
+  for (const id of ['mode', 'age', 'list-note', 'over-n', 'gems', 'gems-today']) $(id).textContent = '';
+  for (const id of ['cur', 'tasks', 'over-list', 'events', 'warnings']) $(id).replaceChildren();
   $('cover-title').textContent = title;
   $('cover-text').textContent = text;
   $('reopen').hidden = $('reopen-no').hidden = true;
@@ -84,24 +85,8 @@ function show(s) {
   $('warnings').hidden = !s.warnings.length;
   $('warnings').replaceChildren(...s.warnings.map(w => el('p', '', '⚠ ' + w)));
 
-  const f = s.farm, main = f.tasks.find(t => t.now), cur = f.tasks.find(t => t.meanwhile) || main;
-  $('current').hidden = !cur;
-  if (cur) {
-    const known = cur.value !== undefined, part = Math.round(1000 * (cur.part || 0)) / 10;
-    $('cur-title').textContent = cur.title;
-    $('cur-why').hidden = !f.why;
-    $('cur-why').textContent = f.why;
-    $('bar').hidden = cur.part === undefined;
-    $('bar').firstElementChild.style.width = part + '%';
-    $('bar').setAttribute('aria-valuenow', part);
-    $('cur-count').textContent = known ? `${cur.value} now, ${cur.left} to go` + (cur.part === undefined ? '' : ` (${part}%)`) :
-      f.why && cur === main ? '' : f.status.replace(/^Task \d+ of \d+: /, '').replace(/^./, c => c.toUpperCase());
-    $('cur-eta').textContent = s.mode === 'running' && !s.frozen ? f.eta : '';
-  }
-  $('list-note').textContent = !f.tasks.length ? 'The list is empty.' : !f.on ? 'The list is switched off.' :
-    f.finished ? 'Finished. The last task keeps going.' : f.repeat ? 'Starts over from the top when it’s finished.' : '';
-  $('list-note').hidden = !$('list-note').textContent;
-  drawList(f);
+  lastMode = s.frozen ? '' : s.mode;
+  drawList(s.farm);
 
   const g = s.gems;
   $('gems').textContent = g.now === null ? 'not read yet' : g.now.toLocaleString();
@@ -265,7 +250,7 @@ $('run').onclick = () => { if (controls) control({ do: controls.running ? 'pause
 
 async function load() {
   clearTimeout(timer);
-  if (document.hidden || sending) return;
+  if (document.hidden || sending || waiting) return;
   const mine = ++round;
   let s = null;
   try { s = await ask('/status'); } catch { /* told below */ }
@@ -278,41 +263,89 @@ async function load() {
     if (s.lockdown) { key = null; cover("It's lockdown time", 'Nothing to see until it’s over.'); }
     else if (s.closed) closed(s.closed, s.now);
     else if (s.starting) cover('Obelisk Helper', 'The helper is starting…');
-    else if (page && s.page !== page && !$('form').open && !$('hand').open && !/^(text|select-one)$/.test(document.activeElement.type)) { location.reload(); return; }      // a new version was installed
+    else if (page && s.page !== page && !grab && !$('form').open && !$('hand').open && !/^(text|select-one)$/.test(document.activeElement.type)) { location.reload(); return; }      // a new version was installed
     else { page = page || s.page; opening = 0; reallyOpen = false; show(s); pushes(); }
   }
   timer = setTimeout(load, s && (s.res && s.res.asked || s.todo && s.todo.asked) ? 1000 : EVERY);
 }
 
 // ---------------------------------------------------------------- the farming list
+// f.tasks holds what's over first, then the current task (f.at), then what's to come. A move is shown at once and told to the
+// helper in the background, one after the other; if it says no, the list goes back to what the helper has.
+const CLEAR = 92;                                       // px a row is swiped to the left to show its Delete button
+let swiped = null, grab = null, quiet = false, waiting = 0, chain = Promise.resolve();
+
 function say(text, bad) {
   clearTimeout(saidT);
   $('said').hidden = !text;
   $('said').textContent = text;
   $('said').className = bad ? 'bad' : '';
-  if (text && !sending) saidT = setTimeout(() => say(''), 9000);
+  if (text) saidT = setTimeout(() => say(''), 9000);
 }
 
-function drawList(f) {
-  list = f;
-  if (f.rev !== drawn) open = -1;                       // another list than the one you were looking at
-  const key = open + '/' + f.tasks.findIndex(t => t.meanwhile) + !!f.why;
-  if (f.rev === drawn && key === $('tasks').dataset.key) return;
-  drawn = f.rev;
-  $('tasks').dataset.key = key;
-  $('on').checked = f.on;
-  $('repeat').checked = f.repeat;
-  $('rewind').hidden = $('on').parentElement.hidden = $('repeat').parentElement.hidden = !f.tasks.length;
-  $('tasks').replaceChildren(...f.tasks.map((t, i) => {
-    const li = el('li', t.now ? 'now' : t.mark ? 'over ' + t.mark : ''), b = el('button', 'task');
-    b.type = 'button';
-    b.setAttribute('aria-expanded', i === open);
-    b.append(el('span', 'n', i + 1), el('span', '', t.title), el('span', 'm', t.meanwhile ? 'meanwhile' : t.now && !f.finished ? f.why ? 'waiting' : 'now' : MARKS[t.mark] || ''));
-    b.onclick = () => { open = open === i ? -1 : i; drawList(list); $('tasks').children[i].firstChild.focus({ preventScroll: true }); };
-    li.append(b);
-    if (i === open) li.append(actions(f, i));
-    return li;
-  }));
+function split(f) {                                     // -> what's over, the current task, what's to come
+  const idle = f.finished && !f.on, n = f.at + (idle ? 1 : 0);
+  return { over: f.tasks.slice(0, n), cur: idle ? undefined : f.tasks[f.at], next: f.tasks.slice(f.at + 1) };
+}
+
+function numbers(t) {
+  const part = t.part === undefined ? '' : `${Math.round(1000 * t.part) / 10}% · `;
+  if (t.got !== undefined) return `${part}${t.got} so far, ${t.left} to go`;
+  return t.value === undefined ? '' : `${part}${t.value} now, ${t.left} to go`;
+}
+
+function bar(t) {
+  const b = el('span', 'bar'), i = el('i');
+  i.style.width = 100 * t.part + '%';
+  b.append(i);
+  return b;
+}
+
+function row(t, place) {
+  const li = el('li', 'row-' + place + (t.mark ? ' ' + t.mark : '')), del = el('button', 'del', 'Delete'), front = el('div', 'front'), b = el('button', 'task'),
+    text = el('span', 'text'), grip = el('span', 'grip', '≡'), f = list;
+  li.dataset.id = t.id;
+  del.type = b.type = 'button';
+  del.tabIndex = -1;                                    // (with a keyboard or VoiceOver: the row's own Delete button)
+  del.setAttribute('aria-hidden', true);
+  del.onclick = () => remove(t.id);
+  b.setAttribute('aria-expanded', t.id === open);
+  grip.setAttribute('aria-hidden', true);
+  text.append(el('span', 'what', t.title));
+  const line = (cls, s) => { if (s) text.append(el('span', cls, s)); };
+  if (place === 'cur') {
+    if (t.part !== undefined) text.append(bar(t));
+    line('count', numbers(t));
+    if (f.finished) line('muted', 'Finished. It keeps going until you pick another task.');
+    else if (!f.on) line('muted', 'The list is switched off.');
+    else {
+      if (f.why) line('why', f.why);
+      else if (!/ to go$/.test(f.status)) line('muted', f.status);
+      const live = lastMode === 'running' && !f.why && f.eta;
+      line('muted', live ? f.eta : t.eta ? `About ${t.eta} left at its last pace` : '');
+    }
+    if (t.span) line('muted', `Farmed for ${t.span} so far`);
+  } else if (place === 'over') {
+    line('state', (MARKS[t.mark] || 'over') + (t.span ? `, farmed for ${t.span}` : ''));
+  } else {
+    line('muted', numbers(t));
+    if (t.part) text.append(bar(t));
+    const more = [t.meanwhile ? 'Farmed right now, meanwhile' : '', t.eta ? `about ${t.eta} left` + (t.meanwhile ? '' : ' at its last pace') : ''].filter(Boolean).join(': ');
+    line(t.meanwhile ? 'good' : 'muted', more.replace(/^./, c => c.toUpperCase()));
+  }
+  b.append(text);
+  b.onclick = () => {
+    if (quiet) return;
+    if (swiped !== null) { swiped = null; return redraw(); }
+    open = open === t.id ? -1 : t.id;
+    redraw();
+  };
+  front.append(b);
+  if (!(place === 'cur' && f.finished)) front.append(grip);
+  if (t.id === swiped) front.style.transform = `translateX(${-CLEAR}px)`;
+  li.append(del, front);
+  if (t.id === open) li.append(actions(t, place));
+  return li;
 }
 
 function sure(b, job) {                                 // for what can't be undone: a second tap
@@ -325,45 +358,249 @@ function sure(b, job) {                                 // for what can't be und
   };
 }
 
-function actions(f, i) {
-  const box = el('div', 'acts'), last = f.tasks.length - 1, over = i < f.at, wait = i > f.at;
-  const put = (text, job, twice) => {
-    const b = el('button', '', text);
-    b.type = 'button';
-    if (twice) sure(b, job); else b.onclick = job;
-    box.append(b);
-  };
-  const move = to => () => change({ do: 'move', i, to });
-  if (i === f.at && f.on && !f.finished && (i < last || f.repeat)) put('Skip this task', () => change({ do: 'skip', i }));
-  if (over && f.finished) put('Do it again', move('bottom'));
-  else if (over || i > f.at + 1) put('Do it next', move('next'));
-  if (wait && i > f.at + 1) put('Move up', move('up'));
-  if (wait && i < last - 1) put('Move down', move('down'));
-  if ((over && !f.finished) || (wait && i < last)) put('Move to the bottom', move('bottom'));
-  if (!over && !(f.finished && i === f.at)) put('Change', () => openForm(i));
-  if (i !== f.at || i < last || !last) put('Remove', () => change({ do: 'remove', i }), true);
+function actions(t, place) {
+  const box = el('div', 'acts'), { next } = split(list), i = next.findIndex(x => x.id === t.id);
+  const put = (text, job, twice) => box.append(button(text, '', job, twice));
+  if (place !== 'cur') put('Farm this now', () => toSlot(t.id));
+  if (i > 0) put('Move up', () => toPlace(t.id, next[i - 1].id));
+  if (i >= 0 && i < next.length - 1) put('Move down', () => toPlace(t.id, i + 2 < next.length ? next[i + 2].id : null));
+  if (place === 'over') put('Put it back in the list', () => toPlace(t.id, null));
+  else if (!list.finished) put('Change', () => openForm(t.id));
+  put('Delete', () => remove(t.id), true);
   return box;
 }
 
-// Send a change. -> did it work? The helper may first have to finish a chore, so this can take a few seconds.
-async function change(d, tell = say) {
-  if (sending || !list) return false;
-  sending = true;
+function redraw() { drawn = ''; if (list) drawList(list); }
+
+let lastMode = '';
+function drawList(f) {
+  list = f;
+  const { over, cur, next } = split(f);
+  if (!f.tasks.some(t => t.id === open)) open = -1;
+  if (!f.tasks.some(t => t.id === swiped)) swiped = null;
+  const look = JSON.stringify([f, open, swiped, lastMode]);
+  if (look === drawn || grab) return;                   // (never under your finger: it's drawn when you let go)
+  drawn = look;
+  const had = document.activeElement, id = had && had.closest('[data-id]') ? had.closest('[data-id]').dataset.id : null, same = had && had.textContent;
+  $('on').checked = f.on;
+  $('repeat').checked = f.repeat;
+  $('skip-to').checked = f.skip_to === 'bottom';
+  for (const n of ['rewind', 'on', 'repeat', 'skip-to']) (n === 'rewind' ? $(n) : $(n).parentElement).hidden = !f.tasks.length;
+  $('cur').replaceChildren(cur ? row(cur, 'cur') : el('li', 'empty', f.tasks.length ? 'Drag a task here to farm it.' : 'Add a task to begin.'));
+  $('skip').hidden = !f.can_skip || !cur;
+  $('tasks').replaceChildren(...next.map(t => row(t, 'next')));
+  $('list-note').textContent = next.length ? '' : f.tasks.length ? 'Nothing else is waiting.' : 'The list is empty.';
+  $('list-note').hidden = !!next.length;
+  $('over').hidden = !over.length;
+  $('over-n').textContent = `Finished (${over.length})`;
+  $('over-list').replaceChildren(...over.map(t => row(t, 'over')));
+  if (id) {
+    const again = document.querySelector(`[data-id="${id}"]`);
+    const b = again && [...again.querySelectorAll('button')].find(x => x.textContent === same && x.tabIndex >= 0) || again && again.querySelector('.task');
+    if (b) b.focus({ preventScroll: true });
+  }
+}
+
+// --- changes that show at once
+function shift(id, before) {                            // before: a task's id, null = the bottom, undefined = into the slot
+  const f = { ...list }, t = f.tasks.find(x => x.id === id), n = f.at + (f.finished ? 1 : 0);
+  const over = f.tasks.slice(0, n).filter(x => x !== t), queue = f.tasks.slice(n).filter(x => x !== t), was = !f.finished && f.tasks[f.at];
+  const i = before === undefined ? 0 : before === null ? queue.length : queue.findIndex(x => x.id === before);
+  if (!t || i < 0) return false;
+  queue.splice(i, 0, t.mark ? { ...t, mark: '' } : t);
+  settle(f, over, queue, was);
+  return true;
+}
+
+function settle(f, over, queue, was) {
+  f.tasks = [...over, ...queue];
+  f.at = queue.length ? over.length : Math.max(0, over.length - 1);
+  f.finished = !queue.length && !!over.length;
+  if (!queue.length) f.on = false;
+  if (!queue.length || queue[0] !== was) {              // another one is farmed now
+    f.tasks = f.tasks.map(({ meanwhile, ...t }) => t);
+    f.why = f.eta = ''; f.status = f.on ? 'Getting set up' : 'Off';
+  }
+  f.can_skip = f.on && queue.length > 1;
+  open = -1; swiped = null; drawn = '';
+  drawList(f);
+}
+
+function toSlot(id) { if (list && shift(id)) change({ do: 'current', id }, true); }
+function toPlace(id, before) { if (list && shift(id, before)) change({ do: 'place', id, before }, true); }
+function remove(id) {
+  if (!list) return;
+  const f = { ...list }, n = f.at + (f.finished ? 1 : 0), not = x => x.id !== id, was = !f.finished && f.tasks[f.at];
+  settle(f, f.tasks.slice(0, n).filter(not), f.tasks.slice(n).filter(not), was);
+  change({ do: 'remove', id }, true);
+}
+$('skip').onclick = () => {
+  if (!list || !list.can_skip) return;
+  const { cur, next } = split(list);
+  if (next.length) {
+    const rest = next.slice(1), f = { ...list };
+    settle(f, f.tasks.slice(0, f.at), f.skip_to === 'bottom' ? [next[0], ...rest, cur] : [next[0], cur, ...rest], cur);
+  }
+  change({ do: 'skip', id: cur.id }, true);
+};
+
+// Send a change, after the ones before it. -> did it work? The helper may first have to finish a chore, so this can take a
+// few seconds. shown: the page shows it already, so only trouble is told.
+function change(d, shown, tell = say) {
+  waiting++;
   round++;                                              // an answer that's on its way is older than this
   clearTimeout(timer);
-  $('main').inert = true;
-  tell('Sending…');
-  let r = {};
-  try { r = await ask('/list', { ...d, rev: list.rev }, 25000); } catch { r.error = 'Couldn’t reach the helper. Look at the list before you try again.'; }
-  sending = false;
-  $('main').inert = false;
-  if (r.lockdown || document.hidden || (!list && !r.farm)) { load(); return false; }
-  if (r.farm) { open = -1; drawn = ''; drawList(r.farm); }
-  $('on').checked = list.on;
-  $('repeat').checked = list.repeat;
-  if (r.ok) { tell(''); say(r.ok); } else tell(r.error, true);
-  timer = setTimeout(load, 1500);
-  return !!r.ok;
+  if (!shown) tell('Sending…');
+  const slow = shown && setTimeout(() => { if (list) say('The helper is finishing something first…'); }, 2500);
+  const job = async () => {
+    let r = {};
+    try { r = await ask('/list', d, 25000); } catch { r.error = 'Couldn’t reach the helper. Look at the list before you try again.'; }
+    clearTimeout(slow);
+    waiting--;
+    round++;
+    if (r.lockdown || document.hidden || !list) { if (!waiting) load(); return false; }
+    if (r.ok) { if (tell !== say) tell(''); say(shown ? '' : r.ok); } else tell(r.error, true);
+    if (r.farm && (!waiting || !r.ok)) { drawn = ''; drawList(r.farm); }
+    if (!waiting) timer = setTimeout(load, r.farm ? 1500 : 0);
+    return !!r.ok;
+  };
+  return chain = chain.then(job, job);
+}
+
+// --- dragging and swiping, with a finger or the mouse. From the grip (≡) a drag starts at once, elsewhere after a short hold;
+// to the left it's a swipe, and up or down without holding still scrolls the page.
+const HOLD = 260, SLACK = 9;
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+
+document.addEventListener('pointerdown', e => {
+  const li = e.target.closest('#screen-status li[data-id]');
+  if (grab || !e.isPrimary || e.button) return;
+  if (swiped !== null && (!li || Number(li.dataset.id) !== swiped)) { swiped = null; redraw(); if (!li) return; return hush(); }
+  if (!li || !e.target.closest('.front') || !li.querySelector('.grip')) return;
+  const g = grab = { id: Number(li.dataset.id), li, front: li.querySelector('.front'), pid: e.pointerId, x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, mode: '',
+    base: Number(li.dataset.id) === swiped ? -CLEAR : 0, touch: e.pointerType !== 'mouse' };
+  if (e.target.closest('.grip')) { e.preventDefault(); lift(); }
+  else if (g.touch) g.hold = setTimeout(() => { if (grab === g && !g.mode) lift(); }, HOLD);
+});
+document.addEventListener('pointermove', e => {
+  const g = grab;
+  if (!g || e.pointerId !== g.pid) return;
+  g.px = e.clientX; g.py = e.clientY;
+  const dx = g.px - g.x, dy = g.py - g.y;
+  if (!g.mode) {
+    if (Math.abs(dx) > SLACK && Math.abs(dx) > 1.2 * Math.abs(dy)) {
+      clearTimeout(g.hold);
+      if (dx > 0 && !g.base) return drop();
+      g.mode = 'swipe'; g.li.classList.add('swiping');
+      try { document.body.setPointerCapture(g.pid); } catch { /* it goes on without */ }
+    } else if (Math.abs(dy) > SLACK) {
+      if (g.touch) { clearTimeout(g.hold); return drop(); }          // the page scrolls
+      lift();
+    } else return;
+  }
+  if (g.mode === 'swipe') g.front.style.transform = `translateX(${Math.max(-CLEAR - 24, Math.min(0, g.base + dx))}px)`;
+});
+document.addEventListener('pointerup', e => { if (grab && e.pointerId === grab.pid) { grab.px = e.clientX; grab.py = e.clientY; letGo(true); } });
+document.addEventListener('pointercancel', e => { if (grab && e.pointerId === grab.pid) letGo(false); });
+document.addEventListener('touchmove', e => { if (grab && grab.mode && e.cancelable) e.preventDefault(); }, { passive: false });
+document.addEventListener('contextmenu', e => { if (grab || e.target.closest('.front')) e.preventDefault(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && grab) letGo(false); });
+
+function hush() { quiet = true; setTimeout(() => { quiet = false; }, 60); }         // the click that follows isn't a tap
+function drop() { clearTimeout(grab.hold); grab = null; }
+
+function lift() {
+  const g = grab, box = g.li.getBoundingClientRect();
+  clearTimeout(g.hold);
+  g.mode = 'drag';
+  g.dy = g.y - box.top;
+  g.from = g.li.closest('#cur') ? 'slot' : 'list';
+  g.ghost = g.li.cloneNode(true);
+  g.ghost.className += ' ghost';
+  g.ghost.removeAttribute('data-id');
+  if (g.ghost.querySelector('.acts')) g.ghost.querySelector('.acts').remove();
+  g.ghost.style.width = box.width + 'px';
+  g.ghost.style.left = box.left + 'px';
+  $('main').append(g.ghost);
+  g.gap = el('li', 'gap');
+  g.gap.style.height = Math.min(110, g.li.querySelector('.front').offsetHeight) + 'px';
+  g.li.classList.add('lifted');
+  document.body.classList.add('dragging');
+  $('slot').style.minHeight = $('slot').offsetHeight + 'px';           // (the list doesn't jump up under your finger)
+  if (g.from === 'slot') {
+    const hint = el('li', 'empty hint', 'The next task moves up.');
+    hint.style.height = box.height + 'px';
+    $('cur').append(hint);
+  }
+  else if (g.li.closest('#tasks')) g.li.before(g.gap);
+  try { document.body.setPointerCapture(g.pid); } catch { /* it goes on without */ }
+  if (navigator.vibrate) navigator.vibrate(10);
+  follow();
+}
+
+function follow() {                                     // once per picture, as the page may be scrolling too
+  const g = grab;
+  if (!g || g.mode !== 'drag') return;
+  const edge = 90, h = innerHeight, by = g.py < edge ? g.py - edge : g.py > h - edge ? g.py - h + edge : 0;
+  if (by) scrollBy(0, by / 7);
+  aim(g);
+  g.frame = requestAnimationFrame(follow);
+}
+
+function aim(g) {                                       // where it would land: in the slot, or the nearest place in the list
+  g.ghost.style.top = g.py - g.dy + 'px';
+  const slot = g.py < $('slot').getBoundingClientRect().bottom + 4;
+  $('slot').classList.toggle('aim', slot && g.from !== 'slot');
+  if (slot) {
+    if (g.to !== 'slot') { g.to = 'slot'; slide(() => g.gap.remove()); }
+  } else {
+    const rows = [...$('tasks').children].filter(x => x !== g.li && x !== g.gap && x.dataset.id);
+    const top = $('tasks').getBoundingClientRect().top - $('tasks').offsetTop;       // (offsetTop: where a row will be once it's done gliding)
+    let after = rows.find(x => g.py < top + x.offsetTop + x.offsetHeight / 2) || null;
+    if (g.from === 'slot' && after && after === rows[0]) after = rows[1] || null;     // that one is about to move up: next = below it
+    if (g.to === 'slot' || g.to === undefined || g.after !== after) {
+      g.to = 'list'; g.after = after;
+      slide(() => { if (after) after.before(g.gap); else $('tasks').append(g.gap); });
+    }
+  }
+}
+
+function slide(job) {                                   // the rows glide to their new places
+  const rows = still.matches ? [] : [...$('tasks').children].filter(x => x.dataset.id), was = rows.map(x => x.getBoundingClientRect().top);
+  job();
+  rows.forEach((x, i) => {
+    const by = was[i] - x.getBoundingClientRect().top;
+    if (Math.abs(by) > 1) x.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 140, easing: 'ease-out' });
+  });
+}
+
+function letGo(done) {
+  const g = grab;
+  if (g.mode === 'drag') aim(g);
+  grab = null;
+  clearTimeout(g.hold);
+  if (!g.mode) return;
+  hush();
+  if (g.mode === 'swipe') {
+    const x = g.base + g.px - g.x;
+    swiped = done && x < -CLEAR / 2 ? g.id : null;
+    return redraw();
+  }
+  cancelAnimationFrame(g.frame);
+  g.ghost.remove();
+  g.gap.remove();
+  $('slot').classList.remove('aim');
+  $('slot').style.minHeight = '';
+  document.body.classList.remove('dragging');
+  drawn = '';
+  if (!list) return;
+  const { over, cur, next } = split(list), after = g.after ? Number(g.after.dataset.id) : null;
+  if (!done || !list.tasks.some(t => t.id === g.id)) return drawList(list);
+  if (g.to === 'slot') return g.from === 'slot' ? drawList(list) : toSlot(g.id);
+  if (g.from === 'slot' && !next.length) return drawList(list);
+  const at = next.findIndex(t => t.id === g.id), below = at >= 0 ? (next[at + 1] || { id: null }).id : undefined;
+  if (at >= 0 && below === after) return drawList(list);             // back where it was
+  toPlace(g.id, after);
 }
 
 function fill(select, pairs, value) {
@@ -388,23 +625,25 @@ function formSays(text, bad) {
   $('f-said').className = bad ? 'bad' : 'muted';
 }
 
-async function openForm(i) {
+async function openForm(id) {
   if (!choices) {
     const c = await ask('/choices').catch(() => ({}));
     if (!c.kinds) { say('Couldn’t reach the helper. Please try again.', true); return; }
     choices = c;
   }
   if (!list || document.hidden) return;
-  const t = i < 0 ? { kind: 'star', bombing: 'none' } : list.tasks[i].task;
-  editing = i;
-  $('form-title').textContent = i < 0 ? 'Add a task' : 'Change the task';
-  $('f-ok').textContent = i < 0 ? 'Add it' : 'Save';
+  const fresh = id === null, old = list.tasks.find(x => x.id === id);
+  if (!fresh && !old) return;
+  const t = fresh ? { kind: 'star', bombing: 'none' } : old.task;
+  editing = id;
+  $('form-title').textContent = fresh ? 'Add a task' : 'Change the task';
+  $('f-ok').textContent = fresh ? 'Add it' : 'Save';
   fill($('f-kind'), choices.kinds.map(k => [k.id, k.name]), t.kind);
   kindChanged(t);
   fill($('f-bombs'), choices.bombs, t.bombing === 'auto' ? 'auto:' + t.bomb : t.bombing);
   $('f-goal').value = t.goal || '';
   $('f-floor').value = t.floor || '';
-  $('l-where').hidden = i >= 0 || !list.tasks.length || list.finished;
+  $('l-where').hidden = !fresh || !list.tasks.length || list.finished;
   formSays('');
   $('form').dataset.rev = list.rev;
   $('form').showModal();
@@ -413,22 +652,22 @@ async function openForm(i) {
 $('f-kind').onchange = () => kindChanged();
 $('f-no').onclick = () => $('form').close();
 $('f-ok').onclick = async () => {
-  if (!list || sending) return;
+  if (!list || $('f-ok').disabled) return;
   const k = choices.kinds.find(x => x.id === $('f-kind').value), fl = $('f-floor').value.trim(), b = $('f-bombs').value.split(':');
   if (fl && k.floor && !/^\d{1,3}$/.test(fl)) return formSays('The floor must be a number.', true);
-  if (editing >= 0 && list.rev !== $('form').dataset.rev) return formSays('The list changed in the meantime. Close this and have another look.', true);
+  if (editing !== null && list.rev !== $('form').dataset.rev) return formSays('The list changed in the meantime. Close this and have another look.', true);
   const task = { kind: k.id, item: k.items.length ? $('f-item').value : null, goal: $('f-goal').value.trim(), count: $('f-count').value,
     floor: fl && k.floor ? Number(fl) : null, bombing: b[0], bomb: b[1] || null };
   $('f-ok').disabled = true;
-  const ok = await change(editing < 0 ? { do: 'add', task, where: $('l-where').hidden ? 'bottom' : $('f-where').value } : { do: 'change', i: editing, task }, formSays);
+  const ok = await change(editing === null ? { do: 'add', task, where: $('l-where').hidden ? 'bottom' : $('f-where').value } : { do: 'change', id: editing, task, rev: $('form').dataset.rev }, false, formSays);
   $('f-ok').disabled = false;
   if (ok) $('form').close();
-  else if ($('form').open && list) $('form').dataset.rev = editing < 0 ? list.rev : $('form').dataset.rev;
 };
 $('form').firstElementChild.onsubmit = e => { e.preventDefault(); $('f-ok').click(); };
-$('add').onclick = () => openForm(-1);
+$('add').onclick = () => openForm(null);
 $('on').onchange = e => change({ do: 'switch', on: e.target.checked });
 $('repeat').onchange = e => change({ do: 'repeat', on: e.target.checked });
+$('skip-to').onchange = e => change({ do: 'skip_to', to: e.target.checked ? 'bottom' : 'next' });
 sure($('rewind'), () => change({ do: 'rewind' }));
 
 // ---------------------------------------------------------------- the to-do list

@@ -38,56 +38,52 @@ def no(f, **d):
 
 names = lambda f: [t["item"] for t in f.tasks]      # noqa: E731
 
-# --- what Dylan asked for: skip the current task, then put it at the bottom
+# --- what Dylan asked for (Dec 29): any task into the "current" slot, the one before becomes the next; skipping both ways
+I = lambda f, name: f.ids[names(f).index(name)]      # noqa: E731
 f = farm()
-assert do(f, do="skip", i=0) == 'Skipped "Aries stars: reach 100".'
-assert f.at == 1 and f.marks[0] == "skipped" and not f.done
-assert "bottom" in do(f, do="move", i=0, to="bottom")
-assert names(f) == ["Taurus", "Gemini", "Cancer", "Leo", "Aries"] and f.at == 0 and f.marks == [""] * 5      # it's still to come again
-assert f.task()["item"] == "Taurus"
+assert do(f, do="current", id=I(f, "Cancer")) == '"Cancer stars: reach 103" is the current task now.'
+assert names(f) == ["Cancer", "Aries", "Taurus", "Gemini", "Leo"] and f.at == 0 and f.marks == [""] * 5 and f.starts[1] == 7 and not f.done
+assert do(f, do="skip", id=I(f, "Cancer")) == 'Skipped "Cancer stars: reach 103".' and names(f)[:3] == ["Aries", "Cancer", "Taurus"]
+do(f, do="skip_to", to="bottom"); do(f, do="skip", id=I(f, "Aries")); assert names(f) == ["Cancer", "Taurus", "Gemini", "Leo", "Aries"]
 for _ in range(4):
     f.reached(f.task(), 999)
 assert f.task()["item"] == "Aries" and not f.finished          # and gets its turn
 again = farming.Farm(path=f.path)
-assert names(again) == names(f) and again.at == 4              # saved
+assert names(again) == names(f) and again.at == 4 and again.ids == f.ids       # saved
 
 # the task being farmed carries on undisturbed by a move
 f = farm(at=2, value=50)
-do(f, do="move", i=0, to="bottom")
+do(f, do="place", id=I(f, "Aries"), before=None)
 assert f.at == 1 and f.task()["item"] == "Gemini" and f.start == 7 and f.value == 50 and f.marks == ["skipped", "", "", "", ""]
-do(f, do="move", i=0, to="next")
-assert names(f) == ["Gemini", "Taurus", "Cancer", "Leo", "Aries"] and f.at == 0 and f.start == 7
-do(f, do="move", i=3, to="up"); assert names(f)[2:4] == ["Leo", "Cancer"]
-do(f, do="move", i=1, to="down"); assert names(f) == ["Gemini", "Leo", "Taurus", "Cancer", "Aries"]
-do(f, do="move", i=4, to="next"); assert names(f)[:2] == ["Gemini", "Aries"]
-assert f.task()["item"] == "Gemini" and f.start == 7
-# never above the current task (it would be passed over), never the current one itself
+do(f, do="place", id=I(f, "Taurus"), before=I(f, "Cancer")); assert names(f) == ["Gemini", "Taurus", "Cancer", "Leo", "Aries"] and f.at == 0 and f.start == 7
+do(f, do="place", id=I(f, "Leo"), before=I(f, "Cancer")); assert names(f)[2:4] == ["Leo", "Cancer"] and f.value == 50
+assert "current task" in do(f, do="place", id=I(f, "Aries"), before=I(f, "Gemini")) and names(f)[:2] == ["Aries", "Gemini"] and f.value is None      # above it: into its slot
+assert "Gemini" in do(f, do="place", id=I(f, "Aries"), before=None) and f.task()["item"] == "Gemini"        # dragged away: the next takes over
 f = farm(at=1)
-for d in ({"i": 2, "to": "up"}, {"i": 4, "to": "down"}, {"i": 4, "to": "bottom"}, {"i": 2, "to": "next"}, {"i": 1, "to": "bottom"}, {"i": 0, "to": "up"},
-          {"i": 0, "to": "down"}, {"i": 2, "to": "x"}, {"i": 2}):
-    if d == {"i": 4, "to": "bottom"} or d == {"i": 2, "to": "next"}:
-        do(f, do="move", **d); assert names(f) == N[:5]        # already there
-    else:
-        no(f, do="move", **d)
-# the list was finished: what's moved below starts
+for d in ({"before": 99}, {"before": "x"}, {"before": True}, {"before": I(f, "Aries")}, {"before": I(f, "Leo")}):
+    assert no(f, do="place", id=I(f, "Leo"), **d) == phone_list.CHANGED                  # never among what's over
+no(f, do="current", id=I(f, "Taurus"))
+# the list was finished: what's put back starts
 f = farm(3, at=2, marks=["skipped", "done", "done"], finished=True)
-no(f, do="skip", i=2)
-do(f, do="move", i=0, to="bottom")
+no(f, do="skip", id=I(f, "Gemini"))
+do(f, do="place", id=I(f, "Aries"), before=None)
 assert not f.finished and f.task()["item"] == "Aries" and f.start is None and f.marks == ["done", "done", ""], f.marks
+f = farm(3, at=2, marks=["done"] * 3, finished=True); do(f, do="current", id=I(f, "Gemini")); assert not f.finished and f.at == 2 and f.marks[2] == ""
 
 # skipping: only the current one, and never into nothing
 f = farm(3, at=1)
-no(f, do="skip", i=0); no(f, do="skip", i=2)
-f.on = False; no(f, do="skip", i=1)
-f = farm(3, at=2); assert "last task" in no(f, do="skip", i=2)
-f = farm(3, at=2, repeat=True, worked=True); do(f, do="skip", i=2); assert f.at == 0 and not f.finished
-f = farm(3, at=2, repeat=True, worked=False); no(f, do="skip", i=2)
+no(f, do="skip", id=I(f, "Aries")); no(f, do="skip", id=I(f, "Gemini"))
+f.on = False; no(f, do="skip", id=I(f, "Taurus"))
+f = farm(3, at=2); assert "no other task" in no(f, do="skip", id=I(f, "Gemini"))
+f = farm(3, at=2, repeat=True, worked=True); do(f, do="skip", id=I(f, "Gemini")); assert f.at == 0 and not f.finished
+f = farm(3, at=2, repeat=True, worked=False); no(f, do="skip", id=I(f, "Gemini"))
 
 # removing
-f = farm(at=2); do(f, do="remove", i=0); assert f.at == 1 and f.task()["item"] == "Gemini" and f.start == 7
-do(f, do="remove", i=1); assert f.task()["item"] == "Cancer" and f.start is None       # the current one: the next takes over
-do(f, do="remove", i=2); assert names(f) == ["Taurus", "Cancer"] and "last task" in no(farm(3, at=2), do="remove", i=2)
-f = farm(1); do(f, do="remove", i=0); assert f.tasks == [] and not f.on
+f = farm(at=2); do(f, do="remove", id=I(f, "Aries")); assert f.at == 1 and f.task()["item"] == "Gemini" and f.start == 7
+do(f, do="remove", id=I(f, "Gemini")); assert f.task()["item"] == "Cancer" and f.start is None       # the current one: the next takes over
+do(f, do="remove", id=I(f, "Leo")); assert names(f) == ["Taurus", "Cancer"]
+do(f, do="remove", id=I(f, "Cancer")); assert names(f) == ["Taurus"] and f.finished and not f.on     # the last one: nothing else starts
+f = farm(1); do(f, do="remove", id=f.ids[0]); assert f.tasks == [] and not f.on
 
 # adding and changing: the same checks as for instructions from Augury
 new = {"kind": "star", "item": "virgo", "goal": "20k", "count": "more", "bombing": "none"}
@@ -100,11 +96,12 @@ do(f, do="switch", on=True); assert f.on
 for bad in ({}, None, 5, {**new, "goal": "lots"}, {**new, "goal": "-5"}, {**new, "item": "Sun"}, {**new, "kind": "gems"}, {**new, "bombing": "auto"},
             {**new, "count": "done"}, {**new, "goal": "1e999"}, {"kind": "ore", "item": "Tin", "goal": 5, "floor": 999}, {**new, "goal": True}):
     f = farm(3); why = no(f, do="add", task=bad); assert why.endswith(".") and why[0].isupper(), why
-    no(f, do="change", i=1, task=bad)
+    no(f, do="change", id=f.ids[1], task=bad)
 f = farm(3, at=1)
-do(f, do="change", i=2, task=new); assert f.start == 7 and names(f)[2] == "Virgo"
-do(f, do="change", i=1, task=new); assert f.at == 1 and f.start is None and f.marks[1] == ""
-no(f, do="change", i=0, task=new)
+do(f, do="change", id=f.ids[2], task=new); assert f.start == 7 and names(f)[2] == "Virgo"
+was = f.ids[1]; do(f, do="change", id=was, task=new); assert f.ids[1] == was and f.at == 1 and f.start is None and f.marks[1] == ""
+no(f, do="change", id=f.ids[0], task=new); assert no(f, do="change", id=f.ids[1], task=new, rev="old") == phone_list.CHANGED
+f = farm(3, at=1); do(f, do="add", task=new, where="now"); assert names(f) == ["Aries", "Virgo", "Taurus", "Gemini"] and f.at == 1 and f.starts[2] == 7
 f = farm(1); f.set_tasks([dict(f.tasks[0]) for _ in range(inbox.MAX_TASKS)]); assert "full" in no(f, do="add", task=new)
 
 # switches
@@ -114,31 +111,38 @@ do(f, do="rewind"); assert f.at == 0 and f.marks == ["", "", ""]
 no(f, do="switch", on="yes"); no(f, do="repeat"); no(farm(0, on=False), do="switch", on=True); no(farm(0, on=False), do="rewind")
 
 # another list than the one on the screen, or nonsense: nothing happens
-f = farm(3); old = phone_list.rev(f)
+f = farm(3)
 f.reached(f.task(), 999)                                       # a task got done just before the tap
 try:
-    phone_list.apply(f, {"rev": old, "do": "skip", "i": 0}); raise AssertionError
+    do(f, do="skip", id=f.ids[0]); raise AssertionError
 except phone_list.Refused as e:
-    assert str(e) == phone_list.CHANGED and f.at == 1
-for d in ({}, {"do": "x"}, {"do": "x", "i": 0}, {"do": "skip", "i": True}, {"do": "remove", "i": 99}, {"do": "remove", "i": -1}, {"do": "remove", "i": "0"},
-          {"do": ["skip"], "i": 0}, {"do": "__class__", "i": 0}):
+    assert "Only the task" in str(e) and f.at == 1
+for d in ({}, {"do": "x"}, {"do": "x", "id": f.ids[1]}, {"do": "skip", "id": True}, {"do": "remove", "id": 99}, {"do": "remove", "id": -1}, {"do": "remove", "id": "1"},
+          {"do": "remove", "id": None}, {"do": ["skip"], "id": f.ids[1]}, {"do": "__class__", "id": f.ids[1]}, {"do": "skip_to"}, {"do": "skip_to", "to": "top"}):
     no(f, **d)
 f.value = 5; assert phone_list.rev(f) == phone_list.rev(f)
 
-# any mix of buttons: the task being farmed never changes by a move, nothing is lost, nothing to come is marked or passed over
-rnd = random.Random(1)
-for _ in range(400):
-    f = farm(6, at=rnd.randrange(6))
+# any mix of moves: every task is still there once with its own numbers, and nothing to come is marked or passed over
+rnd, moves = random.Random(1), 0
+for _ in range(600):
+    n = rnd.randrange(1, 7); f = farm(n, at=rnd.randrange(n)); f.starts = [100 + i for i in f.ids]; own = dict(zip(f.ids, names(f)))
+    f.set_skip_to(rnd.choice(["next", "bottom"]))
     for _ in range(12):
-        was, cur, all_ = f.at, f.task(), sorted(names(f))
+        was, cur = list(f.ids), f.ids[f.at]
         try:
-            what = rnd.choice(["move", "move", "move", "skip"])
-            do(f, do=what, i=rnd.randrange(6), to=rnd.choice(["up", "down", "next", "bottom"]))
-            if what == "move":
-                assert f.task() is cur
+            what = rnd.choice(["place", "place", "place", "current", "skip", "done"])
+            if what == "done":
+                if not f.finished:
+                    f.reached(f.task(), 999)
+                continue
+            i, j = rnd.choice(f.ids), rnd.choice([None, *f.ids]); do(f, do=what, id=i, before=j); moves += 1
+            if what == "current":
+                assert f.ids[f.at] == i and (was.index(cur) != f.at or f.ids[f.at + 1:f.at + 2] in ([cur], []) or i == cur)
         except phone_list.Refused:
-            assert f.task() is cur
-        assert sorted(names(f)) == all_ and not any(f.marks[f.at:]) and not f.finished
+            assert f.ids == was
+        assert sorted(f.ids) == sorted(own) and dict(zip(f.ids, names(f))) == own and all(len(getattr(f, k)) == n for k in farming.ROW)
+        assert f.finished or not any(f.marks[f.at:]); assert all(s in (None, 100 + i) for s, i in zip(f.starts, f.ids))
+assert moves > 3000, moves
 
 # --- through the phone's door: the helper's own thread does it
 lock = [False]
@@ -157,21 +161,21 @@ def rounds():
 
 threading.Thread(target=rounds, name="helper", daemon=True).start()
 ask = lambda **d: p.order("/list", {"rev": phone_list.rev(f), **d}, time.time())      # noqa: E731
-code, r = ask(do="skip", i=0)
-assert code == 200 and r["ok"].startswith("Skipped") and r["farm"]["at"] == 1 and p.copy["farm"] == r["farm"] and r["farm"]["rev"] == phone_list.rev(f)
+first = f.ids[0]; code, r = ask(do="skip", id=first)
+assert code == 200 and r["ok"].startswith("Skipped") and r["farm"]["tasks"][1]["id"] == first and p.copy["farm"] == r["farm"] and r["farm"]["rev"] == phone_list.rev(f)
 json.dumps(r)
-code, r = ask(do="skip", i=0); assert "ok" not in r and r["error"] and r["farm"]["at"] == 1
+code, r = ask(do="skip", id=first); assert "ok" not in r and r["error"] and r["farm"]["tasks"][1]["id"] == first
 assert any("skipped" in x for x in f.logs)
-ask(do="move", i=0, to="bottom"); assert any(phone.EVENTS.search(x) and "from the phone" in x for x in f.logs)
+ask(do="place", id=first, before=None); assert any(phone.EVENTS.search(x) and "from the phone" in x for x in f.logs)
 lock[0] = True; was = phone_list.rev(f)
-assert ask(do="skip", i=0) == (200, {"lockdown": True}) and phone_list.rev(f) == was
+assert ask(do="skip", id=f.ids[0]) == (200, {"lockdown": True}) and phone_list.rev(f) == was
 lock[0] = False                                                # lockdown begins while the helper is still busy
 real = p.locked; calls = []
 p.locked = lambda t: calls.append(t) or len(calls) > 1
-assert ask(do="skip", i=0)[1] == {"lockdown": True} and phone_list.rev(f) == was
+assert ask(do="skip", id=f.ids[0])[1] == {"lockdown": True} and phone_list.rev(f) == was
 p.locked = real
 go[0] = 2; time.sleep(.05); phone.PATIENCE = .2                # busy for too long: told so, and never done later
-r = ask(do="skip", i=0)[1]; assert "busy" in r["error"] and "nothing was changed" in r["error"]
+r = ask(do="skip", id=f.ids[0])[1]; assert "busy" in r["error"] and "nothing was changed" in r["error"]
 go[0] = 1; time.sleep(.1); assert phone_list.rev(f) == was and f.orders.empty()
 phone.PATIENCE = 20
 good = phone_list.farming.Farm.set_repeat; f.set_repeat = lambda on: 1 / 0

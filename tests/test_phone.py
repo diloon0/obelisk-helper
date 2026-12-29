@@ -73,7 +73,7 @@ assert (f.summary()["tasks"][1]["left"], f.summary()["tasks"][1]["part"]) == ("4
 f.start = None
 assert "part" not in f.summary()["tasks"][1]
 f.value = None
-assert "value" not in f.summary()["tasks"][1] and "getting set up" in f.summary()["status"]
+assert "value" not in f.summary()["tasks"][1] and "Getting set up" in f.summary()["status"]
 f.start, f.value = 1000, 9999
 assert f.summary()["tasks"][1]["part"] == 1.0
 f.on = False
@@ -92,7 +92,9 @@ f.reached(f.task(), 100)
 f.skip()
 assert done == [("Aries stars: reach 100", "Next: Virgo stars: reach 100")], done
 f.reached(f.task(), 100)
-assert len(done) == 2 and "the list is finished" in done[1][1]
+assert len(done) == 2 and done[1][1] == "Next: Virgo stars: reach 100"            # the skipped one gets its turn
+f.reached(f.task(), 100)
+assert len(done) == 3 and "the list is finished" in done[2][1]
 
 # --- when the list can't go on
 class Broken(Pretend):
