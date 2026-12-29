@@ -1234,16 +1234,18 @@ class Engine(threading.Thread):
         2x, Bomb Recharge 10x - asked Dec 21). Nothing else in the popup is ever bought.
         -> False if you took over or the popup changed in a way it can't follow (then it stops)."""
         done = set()
-        for _ in range(len(chores.BUG_BUY)):
-            if self.took_over():
+        for _ in range(len(chores.BUG_BUY) + 1):
+            look = self.see_bug_offers(top, done)
+            if look is None:
                 return False
-            img, L = self._frame(top)
-            if img is None:
-                return False
-            todo = [o for o in chores.lootbug_offers_to_buy(img, L) if o[0] not in done]
+            todo, blocked = look
+            for name in blocked:
+                self.log(f"Lootbug: {name} is on offer, but its Buy All button can't be seen clearly - not bought.")
             if not todo:
                 return True
             name, (x, y) = todo[0]
+            if self.took_over():
+                return False
             self.ptr.tap(x, y)
             done.add(name)
             time.sleep(1.2)
@@ -1251,11 +1253,40 @@ class Engine(threading.Thread):
             if img is None or not chores.lootbug_popup_x(img, L):
                 self.log(f"Lootbug: tapped Buy All for {name}, and the popup changed - check that it went through.")
                 return False
-            if any(n == name for n, _ in chores.lootbug_offers_to_buy(img, L)):
+            look = self.see_bug_offers(top, done - {name}, (img, L))
+            if look is None:
+                return False
+            if any(n == name for n, _ in look[0]):
                 self.log(f"Lootbug: tapped Buy All for {name}, but it didn't go through (still listed) - not trying again.")
             else:
                 self.log(f"Lootbug: bought {name} (Buy All).")
         return True
+
+    BUG_OFFER_WAIT = 4.0       # s for the loot's messages to fly off the popup (they take ~1)
+
+    def see_bug_offers(self, top, done, frame=None):
+        """Look at the lootbug popup until nothing covers its Buy All heading or a wanted offer's button any more.
+        -> ([(name, button)] that can be bought, [names on offer whose button stayed covered]), without the ones in `done`;
+        None if you took over or the popup can't be seen."""
+        end = time.time() + self.BUG_OFFER_WAIT
+        while True:
+            if self.took_over():
+                return None
+            img, L = frame or self._frame(top)
+            frame = None
+            if img is None:
+                return None
+            todo, blocked, clear = chores.lootbug_offers(img, L)
+            todo, blocked = [o for o in todo if o[0] not in done], [n for n in blocked if n not in done]
+            if clear and not blocked:
+                return todo, []
+            if time.time() > end or not chores.lootbug_popup_x(img, L):
+                if not clear and not blocked:
+                    self.log("Lootbug: couldn't see the popup's offers clearly - not buying anything more.")
+                if self.s.get("lootbug_shot", True):
+                    self.save_shot(img, "lootbug_covered")
+                return todo, blocked
+            time.sleep(0.25)
 
     def fire_bombs(self, top, seq=None):
         """The floor auto-bomber: open the bomb menu if it's closed, then for each bomb picked on the

@@ -300,35 +300,35 @@ BUY_ALL_FROM_TEXT = (296.6, 17.7)         # an offer's Buy All button centre, fr
 BUY_BTN_FROM_CENTRE = (-26.5, -12.9)      # the gem button picture's top-left, from the button centre
 
 
-def lootbug_offers_to_buy(img, L):
-    """-> [(offer name, (x, y) centre of its Buy All button)] for the offers in the open lootbug
-    popup that the helper buys. Each is only returned when the popup is showing, the offer's own
-    text matches, the "Buy All" heading sits right above that button, and the button looks like a
-    gem Buy button."""
+def lootbug_offers(img, L):
+    """-> ([(offer name, (x, y) centre of its Buy All button)], [names of offers that can't be bought right now], clear)
+    for the offers in the open lootbug popup that the helper buys. Each is only in the first list when the popup is
+    showing, the offer's own text matches, the "Buy All" heading sits right above that button, and the button looks
+    like a gem Buy button. clear: the heading can be seen. The "+1 Relic Chest" messages of the bug's loot fly across
+    it and the buttons in the first second (Dec 29: every third offer was missed that way)."""
     sc, loc = find(img, L, "lootbug_popup")
     if sc < 0.8:
-        return []
+        return [], [], False
     s = L.s
     def px(b, ox=loc[0], oy=loc[1]):
         return (max(0, ox + b[0] * s), max(0, oy + b[1] * s), ox + b[2] * s, oy + b[3] * s)
     hs, hl = find(img, L, "bug_buy_all", px=px(BUG_BUY_ALL_AREA))
-    if hs < 0.9:
-        return []
-    head_x = hl[0] + tpl("bug_buy_all", s).shape[1] / 2
-    out = []
+    clear = hs >= 0.9
+    head_x = hl[0] + tpl("bug_buy_all", s).shape[1] / 2 if clear else None
+    out, blocked = [], []
     for key, name in BUG_BUY.items():
         ts, tl = find(img, L, key, px=px(BUG_OFFER_AREA))
         if ts < 0.9:
             continue
         bx = int(round(tl[0] + BUY_ALL_FROM_TEXT[0] * s))
         by = int(round(tl[1] + BUY_ALL_FROM_TEXT[1] * s))
-        if abs(bx - head_x) > 8 * s:
-            continue
         b0 = (bx + BUY_BTN_FROM_CENTRE[0] * s, by + BUY_BTN_FROM_CENTRE[1] * s)
         bs, _ = find(img, L, "bug_buy_btn", px=(b0[0] - 8 * s, b0[1] - 8 * s, b0[0] + 36 * s, b0[1] + 34 * s))
-        if bs >= 0.85:
+        if clear and abs(bx - head_x) <= 8 * s and bs >= 0.85:
             out.append((name, (bx, by)))
-    return out
+        else:
+            blocked.append(name)
+    return out, blocked, clear
 
 
 # ---------------------------------------------------------------- the main menu

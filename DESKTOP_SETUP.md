@@ -226,6 +226,8 @@ literal explanations. Work through the steps above, doing the parts you can and 
      Videos\Obelisk replays.
 
 ## Paused (F8, since December 24, 2026)
+**Lootbug offers:** in a lootbug's popup the helper presses Buy All for Game Speed 2x and Bomb Recharge 10x only (the user's rule). For about a second the messages of the bug's own loot fly across the Buy All column, so it waits (up to 4 s) until the heading and the button can be seen (`Engine.see_bug_offers`, `chores.lootbug_offers`); if they can't, it buys nothing and the log says so. Test: `python tests/test_lootbug_buy.py`.
+
 Two things go on while the helper is paused: bombing rainbow floors (farming list off, drone-pause button green) and tapping shooting stars. Lootbugs, the freebie, "Fire all bombs", closing a menu left open, the farming list and the gift boxes wait for Start; "Claim now" and "Fire now" still work.
 
 ## The Farming tab (added December 23, 2026)

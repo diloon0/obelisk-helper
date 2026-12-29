@@ -11,7 +11,7 @@ SHOW = re.compile("|".join([
     r"^The mine (reached|is already in) the ",
     r"^(Firing all the bombs|Claiming the Store's Freebie) now",     # you pressed the button
     r"^The game (was closed|still isn't open|is back|was minimised)",   # "Keep the game open" did something
-    r"^Lootbug: (bought|tapped Buy All)",               # gems spent on a lootbug offer
+    r"^Lootbug: (bought|tapped Buy All|couldn't see|.* is on offer, but)",               # gems spent on a lootbug offer
     r"^Work-hours lock",
     r"^Freebies are paused",
 ]))
