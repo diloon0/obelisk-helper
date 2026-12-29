@@ -28,6 +28,7 @@ class Pretend:
         self.blind, self.broken, self.takeover, self.menu = set(), set(), 0, False
         self.drones, self.paused = "off", {"drones": False, "chain bombs": False}
         self.travels = self.bomb_sets = self.ticks = self.uses = 0
+        self.rainbows, self.bombed_t = True, 0.0
 
     def pass_time(self, s):
         self.t += s
@@ -73,18 +74,14 @@ class Pretend:
         assert tab == want, (tab, name)
         return None if not self.use("resources") or name in self.blind else float(int(self.v[name]))
 
-    def contract(self, was=None, watching=False):
+    def contract(self):
         opening = self.menu != "contracts"
-        glance = not opening and was == self.c["number"]
-        assert not watching or self.menu == "contracts", "it isn't open"
-        if watching and "dim" in self.blind:
-            return {"number": was, "auto": True, "points": None, "floor": None, "need": None, "glance": True, "full": False}
-        if not self.use("contracts") or self.blind & {"contracts", "dim"}:
+        if not self.use("contracts") or "contracts" in self.blind:
             return None
         if opening and self.t - getattr(self, "shut", 0) >= .4:       # closed for a moment only: nothing happens
             self.complete()
-        self.opened = getattr(self, "opened", 0) + (not glance)
-        return {"glance": glance, "need": self.c["need"], "full": self.c["have"] >= self.c["need"]} | {k: None if "contract " + k in self.blind else v for k, v in
+        self.opened = getattr(self, "opened", 0) + 1
+        return {"need": self.c["need"], "full": self.c["have"] >= self.c["need"]} | {k: None if "contract " + k in self.blind else v for k, v in
                 (("number", self.c["number"]), ("auto", self.ticked), ("points", self.c["points"]), ("floor", self.c["floor"]))}
 
     def follow(self, number, floor):
@@ -172,7 +169,9 @@ def run(f, g, secs, until=lambda: False, tick=5.0):
     end = g.t + secs
     while g.t < end and not until():
         f.step(g.t, g)
-        assert g.menu == ("contracts" if f.stay else False), "left a menu open"
+        assert g.menu is False, "left a menu open"
+        if g.rainbows and f.contracting() and f.bombing() == "rainbow" and g.t - g.bombed_t >= 30:
+            g.bombed_t = g.t; f.bombed(g.t)                           # a rainbow floor every 30 s
         if g.auto:
             assert g.cherry
         if f.on and f.ready:
@@ -657,34 +656,47 @@ def contract_number():
 
 
 @test
-def contracts_are_looked_at_after_every_rainbow_bombing():
-    g = Pretend(); g.c["need"] = 1000.0
+def contracts_are_looked_at_once_after_every_rainbow_bombing():
+    g = Pretend(); g.c["need"] = 1000.0; g.rainbows = False
     f = farm([T("contracts", 700, count="number", bombing="rainbow")])
     f.tally.path = os.path.join(TMP, "bombs.csv")
     f.bombed(g.t); run(f, g, 3, lambda: f.ready, .2)                  # not set up yet: nothing to look at
-    g.pass_time = lambda s: setattr(g, "t", g.t + s)                  # only bombs bring bars, 3 s after they went off
-    run(f, g, 2, tick=.2); assert g.fl == 30 and not f.stay
+    g.pass_time = lambda s: setattr(g, "t", g.t + s)                  # only bombs bring bars
+    run(f, g, 5, tick=.2); assert g.fl == 30
+    n = g.opened; run(f, g, 600, tick=1); assert g.opened == n        # no bombing: no look
+    run(f, g, 400, tick=1); assert n < g.opened <= n + 3              # but the regular set-up check, every 15 min
 
-    def bomb(bars):
-        f.bombed(g.t); n = g.opened; t = g.t
-        run(f, g, 3, tick=.2); assert f.stay and g.opened == n + 1, "opened once, then only watched"
-        g.blind.add("dim"); run(f, g, 1, tick=.2); assert f.stay and not f.why; g.blind.clear()     # "Free bomb" drifts by
-        g.c["have"] += bars
-        run(f, g, 30, lambda: not f.stay and f.next > g.t + 5, .2); return g.t - t
+    def bomb(bars, looks=1):
+        n = g.opened; f.bombed(g.t)
+        assert f.look; g.c["have"] += bars; run(f, g, .1, tick=.1); assert g.opened == n + 1, "at once"
+        run(f, g, 1.5, tick=.1); assert g.opened == n + looks and not f.look, "one look, soon"
+        run(f, g, 28, tick=.2); assert g.opened == n + looks and not f.why
     n = f.tally.number; a = getattr(g, "arrows", 0)
-    assert 7.5 < bomb(400) < 9 and g.c["number"] == n and getattr(g, "arrows", 0) == a      # same number: no arrow
-    assert 7.5 < bomb(400) < 9 and g.fl == 30
-    assert bomb(400) < 5 and g.c["number"] == n + 1 and g.arrows == a + 1 and g.fl == 31 == g.c["floor"]
-    assert bomb(1000) < 5 and g.arrows == a + 2 and g.fl == 30
-    f.bombed(g.t); f.bombed(g.t, True); g.c["have"] += 1000; run(f, g, 2, tick=.2)
-    g.uses = 0; f.bombed(g.t); f.back_off(); assert not f.stay                    # you go into the game
-    run(f, g, 2, tick=.2); g.c["have"] += 1000; f.bombed(g.t); run(f, g, 2, tick=.2)
+    bomb(400); assert g.c["number"] == n and getattr(g, "arrows", 0) == a and g.fl == 30           # same number: no arrow
+    bomb(400); assert g.fl == 30
+    bomb(400); assert g.c["number"] == n + 1 and g.arrows == a + 1 and g.fl == 31 == g.c["floor"]
+    bomb(1000); assert g.arrows == a + 2 and g.fl == 30
+    k = g.opened; f.bombed(g.t); f.bombed(g.t, True); g.c["have"] += 1000
+    run(f, g, 20, tick=.2); assert g.opened == k + 1                  # a second bomb on that floor before the look: still one
+    f.bombed(g.t); f.back_off(); run(f, g, 5, tick=.2)                # you go into the game
+    g.c["have"] += 1000; f.bombed(g.t); run(f, g, 5, tick=.2)
     rows = [(int(r["contract"]) - n, r["rainbow_floors"], r["follow_up_bombs"], r["counted_from_start"])
             for r in tracker.load(f.tally.path)]
     assert rows == [(0, "3", "0", "no"), (1, "1", "0", "yes"), (2, "1", "1", "yes"), (3, "2", "0", "no")], rows
-    g.broken.add("arrow"); g.c["have"] += 1000; f.bombed(g.t); run(f, g, 5, lambda: f.ready and g.fl == g.c["floor"], .2)
+    g.complete, done = lambda: None, g.complete                       # full, but not taken: one more look, no more
+    g.c["have"] += 1000; bomb(0, 2)
+    g.complete = done; bomb(0); assert g.fl == g.c["floor"]
+    g.broken.add("arrow"); g.c["have"] += 1000; f.bombed(g.t); run(f, g, 8, tick=.2)
     assert g.fl == g.c["floor"] and f.ready                           # the arrow failed: the floor list did it
-    f.skip(); assert f.tally.number is None and not f.stay
+    f.skip(); assert f.tally.number is None
+
+
+@test
+def contracts_after_a_prestige():
+    g = Pretend(); g.c.update(number=1, need=10.0, have=5000.0, floor=1); g.rainbows = False      # Dec 28: Contract 1, its bar full
+    f = farm([T("contracts", 700, count="number", bombing="rainbow")])
+    run(f, g, 10, tick=.2)
+    assert g.ticked and f.ready and g.c["number"] > 1 and f.contract == (g.c["number"], g.fl), (g.c, f.contract)
 
 
 @test

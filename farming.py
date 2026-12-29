@@ -46,9 +46,8 @@ CHEAP = ("level", "gold")            # read from the mining screen, nothing to o
 STAR_LOOKS = (5, 12, 25, 60, 150, 1805)      # s past :00 and :30 to look at the stars' floors
 CLIMB_EVERY = 30.0                   # s between looks at which floor the mine is on while climbing
 FAST, SETUP_EVERY = 15.0, 900.0      # s between looks at level/gold; between checks that the setup still holds
-CONTRACT_EVERY = 30.0                # s between looks at the contract number, when no rainbow floor was bombed
-CONTRACT_AGAIN = 0.5                 # s that Contracts is closed when its bar filled up; twice as long each time it didn't help
-CONTRACT_WATCH = 8.0                 # s after a rainbow bombing that Contracts stays open, for the bars still coming in
+CONTRACT_EVERY = 30.0                # s between looks at Contracts in a task that doesn't bomb rainbow floors
+CONTRACT_AGAIN = 0.5                 # s that Contracts is closed when its bar is full but wasn't taken, before one more look
 GAP_ELSE = (15.0, 60.0)              # the same for goals read in Resources (open for about 0.3 s each time)
 RETRY_LOST = 60.0                    # the same while the game shows something unknown: for as long as it takes
 RETRY, TRIES = 20.0, 6               # a step that didn't work or couldn't be read: again after 20 s, 6 times
@@ -194,9 +193,8 @@ class Farm:
         self.setup_t = None
         self.blocked = None                          # (why, waits for a menu to go): the list can't go on
         self.contract = None                         # (number, floor) of the one being farmed
-        self.again_in = CONTRACT_AGAIN
-        self.stayed, self.clear = False, 0.0         # was it open a moment ago; when could it last be read?
-        self.watch, self.stay = 0.0, False           # after a bombing: until when Contracts stays open; is it open now?
+        self.reopened = False                        # its bar was full, so this is the second look
+        self.look = False                            # a rainbow floor was bombed: look at Contracts before any chore (stars go first)
         self.tally.forget()
 
     def forget(self):
@@ -327,7 +325,7 @@ class Farm:
 
     def back_off(self):
         """You used the game: confirm floor, bombing and Auto Complete again before farming on."""
-        self.armed = self.stay = False
+        self.armed = False
         self.tally.doubt()
         if self.ready:
             self.ready, self.next = False, 0.0
@@ -364,27 +362,26 @@ class Farm:
         return bool(self.on and t and t["kind"] == "contracts" and not self.finished)
 
     def bombed(self, now, follow_up=False):
-        """A rainbow floor was just bombed. Farming contracts: look at the contract now, not at the next regular check."""
+        """A rainbow floor was just bombed. Farming contracts: that's when to look whether this one is completed, once.
+        (Dylan, Dec 28: the bars are there as soon as the last bomb is fired, the game has no delay.)"""
         if self.contracting():
             self.tally.bombed(follow_up)
             if self.ready:
-                self.watch, self.next = now + CONTRACT_WATCH, now
+                self.look, self.next = True, now
 
     # ---------------------------------------------------------------- one step
     def step(self, now, game):
-        """Do what's due. -> True if the game was used (not for a mere glance at the open Contracts menu)."""
+        """Do what's due. -> True if the game was used."""
         if not self.busy(now):
             return False
-        self.game, self.now, self.stayed, self.stay = game, now, self.stay, False
+        self.game, self.now, self.look = game, now, False
         if self.owe_untick and not self.contracting():          # whatever ended the Contracts task
             if not self.untick(game):
                 self.again(now, "couldn't untick Contracts' Auto Complete box")
         elif not self.ready:
             self.set_up(now, game)
         else:
-            did = self.check(now, game)
-            if self.stay:                # Contracts stays open for the rest of the bars
-                return did
+            self.check(now, game)
             if self.ready and not self.fails and not self.finished:
                 self.audit(now, game)
                 if now - self.saved_t >= 60 or now < self.saved_t:       # so a restart knows the last counts too
@@ -484,6 +481,10 @@ class Farm:
                 if not game.set_auto_complete(True):
                     return self.again(now, "couldn't tick Contracts' Auto Complete box")
             self.owe_untick = True
+            if c["full"] and not self.reopened:                      # done already, but only taken when the menu opens
+                self.reopened, self.next = True, now + CONTRACT_AGAIN
+                return True
+            self.reopened = False
             go = c["floor"] or (self.contract[1] if self.contract and self.contract[0] == c["number"] else None)
             if go is None:
                 return self.again(now, "couldn't read which floor the contract needs")
@@ -719,7 +720,7 @@ class Farm:
         if k in CHEAP:
             return game.top_bar(k), None
         if k == "contracts":
-            c = game.contract(self.contract and self.contract[0], self.stayed and self.now - self.clear < 2)
+            c = game.contract()
             return (None if c is None else c["number" if t.get("count") in ("done", "number") else "points"]), c
         if k == "climb":
             return game.floor(), None
@@ -745,11 +746,6 @@ class Farm:
         value, c = self.measure(t, game)
         if c:
             self.tally.seen(c["number"], now, c["floor"], c.get("need"))
-            if c["floor"]:
-                self.clear = now
-            elif c.get("glance"):                                    # dimmed for a moment: look again next tick
-                self.stay, self.next = True, now
-                return False
         if value is None:
             return self.again(now, "couldn't read how much there is")
         self.fails, self.nagged, self.blocked = 0, False, None
@@ -770,13 +766,10 @@ class Farm:
             self.leave("stuck")
             return True
         same = bool(c and c["auto"] and self.contract and c["number"] == self.contract[0])
-        if same and c.get("full"):                                   # enough bars, but they're only taken when the menu opens
-            self.next, self.again_in = now + self.again_in, min(2 * self.again_in, CONTRACT_EVERY)
+        if same and c["full"] and not self.reopened:                 # enough bars, but they're only taken when the menu opens
+            self.reopened, self.next = True, now + CONTRACT_AGAIN
             return True
-        self.again_in = CONTRACT_AGAIN
-        if same and now < self.watch:
-            self.stay, self.next = True, now                         # bars are still coming in: look again next tick
-            return not c.get("glance")
+        self.reopened = False
         self.value = value
         self.keep_count(t, value, now)
         self.next = now + self.wait(t, value, now)
@@ -786,7 +779,7 @@ class Farm:
             if go != self.where and not game.follow(c["number"], go):
                 self.ready, self.next = False, now
                 return True
-            self.contract, self.watch = (c["number"], go), 0.0
+            self.contract = (c["number"], go)
             if go != self.where:
                 self.log(f"Farming: \"{title(t)}\" on floor {go}.")
             self.where = go
@@ -841,7 +834,7 @@ class Farm:
         if t["kind"] == "climb":
             return CLIMB_EVERY
         if t["kind"] == "contracts":
-            return CONTRACT_EVERY
+            return SETUP_EVERY if t.get("bombing") == "rainbow" else CONTRACT_EVERY      # (rainbow floors: see bombed)
         lo, hi = GAP_ELSE
         a = self.rate_from
         if a is None or value < a[1]:

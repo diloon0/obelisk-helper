@@ -472,12 +472,10 @@ class Nav:
                                           lambda im, L: page.ok(im, L) and readers.auto_complete(im, L) is (not want),
                                           lambda im, L: readers.auto_complete(im, L) is want)
 
-    def contract(self, was=None, watching=False):
-        """The open Contracts menu -> dict(number, auto, points, floor, need, glance, full), or None if the number or the Auto
+    def contract(self):
+        """The Contracts menu -> dict(number, auto, points, floor, need, full), or None if the number or the Auto
         Complete box is unreadable. points, floor and need are None when only they are: not every look needs them.
-        With `was`, one glance is enough while the menu is open and still on that contract, its bar not full.
-        `watching`: the menu is known to be open. Then a glance that can't be read counts as "still the same": after a
-        bombing the game's "Free bomb" line drifts up across the menu and dims it.
+        (After a bombing the game's "Free bomb" line drifts up across the menu and dims it: it gets a moment to pass.)
 
         Auto Complete only takes the bars at the moment the menu opens (Dec 24: a bar that filled up in the open menu
         stayed full, with a "Complete" button, until the menu was opened again; closed for only 0.1 s wasn't enough). For
@@ -491,30 +489,24 @@ class Nav:
                 return None
             return n, a, readers.field(im, L, "points"), readers.field(im, L, "contract_floor"), readers.contract_full(im, L)
 
-        def out(got, glance=False):
-            bar = None if glance else self.read(readers.progress, [readers.FIELDS["progress"]], 2, False)
-            return {**dict(zip(("number", "auto", "points", "floor"), got)), "need": bar and bar[1], "glance": glance, "full": got[4]}
         boxes = [readers.FIELDS[k] for k in ("contract", "points", "contract_floor", "progress")] + [
             self.TICK_BOX, readers.S(1190, 236) + readers.S(1210, 254)]
         px = [self.L.box(b) for b in boxes] + [page.box]
-        if was is not None:
-            got = ec.look(self.top, lambda im: look(im, self.L), px)
-            if got and got[0] == was and (got[4] is False or got[4] and watching):
-                return out(got, True)
-            if not got and watching:
-                return {"number": was, "auto": True, "points": None, "floor": None, "need": None, "glance": True, "full": False}
         if self.go_to("contracts") != "contracts":
             return None
-        t0 = since = time.perf_counter()
-        last = None
-        while (now := time.perf_counter()) - t0 < 2.0:
+        start = t0 = since = time.perf_counter()
+        last, top = None, 0
+        while (now := time.perf_counter()) - t0 < 2.0 and now - start < 10.0:
             if self.stop():
                 raise Stop
             got = ec.look(self.top, lambda im: look(im, self.L), px)
+            if got and got[0] > top:                                 # one after the other is being completed: wait for the last
+                t0, top = now, got[0]
             if got is None or got != last:
                 last, since = got, now
-            elif now - since >= (self.SETTLE if got[4] is False else 0.6):     # full, but nothing happens
-                return out(got)
+            elif now - since >= (self.SETTLE if got[4] is False and got[2] is not None and got[3] else 0.6):
+                bar = self.read(readers.progress, [readers.FIELDS["progress"]], 2, False)      # (0.6: full, but nothing happens)
+                return {**dict(zip(("number", "auto", "points", "floor"), got)), "need": bar and bar[1], "full": got[4]}
         steps.picture(self.top, "unreadable")
         return None
 

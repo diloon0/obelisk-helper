@@ -100,8 +100,7 @@ e = engine("contracts", running=False); assert not go(e) and not taps and "pause
 e = engine(touching=True); assert not go(e) and not taps and "in use" in e.phone.res_error
 e = engine(); e.phone.locked = lambda t: True; assert not go(e) and not taps
 e = engine(); app.TESTING = True; assert not go(e) and not taps; app.TESTING = False
-e = engine(); e.farm.stay = True; assert not go(e) and not taps and e.phone.res_ask            # it waits for its moment
-e = engine(); e.star_live_t = time.time(); assert not go(e) and not taps and e.phone.res_ask
+e = engine(); e.star_live_t = time.time(); assert not go(e) and not taps and e.phone.res_ask      # it waits for its moment
 e = engine(); state["front"] = True; assert go(e) and "opened while" in e.phone.res_error and not taps      # you go into the game
 e = engine(); e.phone.res = {"at": 5, "tabs": {"star": {}}}; state["deaf"] = True
 assert go(e) and "Couldn't" in e.phone.res_error and e.phone.res["at"] == 5                    # the last numbers stay

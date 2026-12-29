@@ -29,7 +29,7 @@ def _box(x0, y0, x1, y1):
 ROW0, ROW_H = 173.1, 18.14        # Resources: middle of the first row, distance between rows
 FIELDS = {"level": _box(160, 80, 184, 97), "gold": _box(533, 51, 606, 66),
           "points": _box(1220, 110, 1286, 127), "contract": _box(1126, 110, 1161, 127),
-          "contract_floor": _box(950, 236, 973, 252), "progress": _box(1022, 236, 1188, 254)}
+          "contract_floor": _box(953, 236, 973, 252), "progress": _box(1022, 236, 1188, 254)}
 ORES = {1: ["Tin", "Copper", "Mithril", "Adamant", "Runite", "Citrine", "Amethyst", "Topaz", "Obsidian", "Demonite",
             "VR-Tin", "VR-Amethyst", "VR-Demonite", "VR-ERROR", "Lunarium", "Earth-C-137", "Meteorite", "Singularity",
             "Halium", "Blasphemite", "Angelite", "Elysium", "Enemite", "Beepboopium", "Radion-73", "Cranium"],
@@ -60,8 +60,9 @@ def atlas():
     return _atlas[0]
 
 
-def cells(img, L, box):
-    """The characters in a field, left to right, each as H x W grey values (0-255)."""
+def cells(img, L, box, after_word=False):
+    """The characters in a field, left to right, each as H x W grey values (0-255).
+    after_word: what's cut off by the box's left edge, with a space after it, is a word's end and left out."""
     x0, y0, x1, y1 = L.box(box)
     r = img[max(0, y0):y1, max(0, x0):x1]
     if r.size == 0:
@@ -82,6 +83,8 @@ def cells(img, L, box):
             runs[-1][1] = b
         else:
             runs.append([a, b])
+    if after_word and len(runs) > 1 and runs[0][0] == 0 and runs[1][0] - runs[0][1] > 0.9 * pitch:
+        del runs[0]
     spans = []
     for a, b in runs:
         k = max(1, int(round((b - a) / pitch)))        # touching characters: cut evenly
@@ -138,10 +141,10 @@ def _character(c):
     return str(chars[i]), sure
 
 
-def text(img, L, box):
+def text(img, L, box, after_word=False):
     """The field's characters as a string, or None if any of them is unclear."""
     s = ""
-    for c in cells(img, L, box):
+    for c in cells(img, L, box, after_word):
         ch, sure = character(c)
         if sure < CLEAR:
             return None
@@ -180,7 +183,8 @@ def played(img, L, which):
 
 
 def field(img, L, name):
-    return number(text(img, L, FIELDS[name]))
+    """(Contracts 1 to 9: the end of the word "Contract" reaches into the number's box. The space after it tells.)"""
+    return number(text(img, L, FIELDS[name], name == "contract"))
 
 
 def progress(img, L):

@@ -291,7 +291,6 @@ def engine(asked=False, **k):
 e = engine(); assert e.go() and e.did == ["buy"]
 for k in ({"running": False}, {"touching": True}, {"bomb_pending": 1.0}, {"star_live_t": time.time()}, {"dry_run": True}, {"savecheck": types.SimpleNamespace(blocking=lambda: True)}):
     e = engine(**k); assert not e.go() and not e.did, k
-e = engine(); e.farm.stay = True; assert not e.go() and not e.did
 e = engine(True, running=False); assert e.go() and e.did == ["read"]                         # paused: only what you asked for
 e = engine(True, running=False, at_mine=lambda *a: False); assert not e.go() and not e.did and "paused" in e.todo.error
 e = engine(True, touching=True); assert not e.go() and not e.did and "in use" in e.todo.error and not e.todo.asked
