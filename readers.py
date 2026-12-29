@@ -29,7 +29,7 @@ def _box(x0, y0, x1, y1):
 ROW0, ROW_H = 173.1, 18.14        # Resources: middle of the first row, distance between rows
 FIELDS = {"level": _box(160, 80, 184, 97), "gold": _box(533, 51, 606, 66),
           "points": _box(1220, 110, 1286, 127), "contract": _box(1126, 110, 1161, 127),
-          "contract_floor": _box(950, 236, 973, 252), "progress": _box(1022, 236, 1188, 254)}
+          "contract_floor": _box(953, 236, 973, 252), "progress": _box(1022, 236, 1188, 254)}
 ORES = {1: ["Tin", "Copper", "Mithril", "Adamant", "Runite", "Citrine", "Amethyst", "Topaz", "Obsidian", "Demonite",
             "VR-Tin", "VR-Amethyst", "VR-Demonite", "VR-ERROR", "Lunarium", "Earth-C-137", "Meteorite", "Singularity",
             "Halium", "Blasphemite", "Angelite", "Elysium", "Enemite", "Beepboopium", "Radion-73", "Cranium"],
@@ -60,8 +60,9 @@ def atlas():
     return _atlas[0]
 
 
-def cells(img, L, box):
-    """The characters in a field, left to right, each as H x W grey values (0-255)."""
+def cells(img, L, box, after_word=False):
+    """The characters in a field, left to right, each as H x W grey values (0-255).
+    after_word: what's cut off by the box's left edge, with a space after it, is a word's end and left out."""
     x0, y0, x1, y1 = L.box(box)
     r = img[max(0, y0):y1, max(0, x0):x1]
     if r.size == 0:
@@ -82,6 +83,8 @@ def cells(img, L, box):
             runs[-1][1] = b
         else:
             runs.append([a, b])
+    if after_word and len(runs) > 1 and runs[0][0] == 0 and runs[1][0] - runs[0][1] > 0.9 * pitch:
+        del runs[0]
     spans = []
     for a, b in runs:
         k = max(1, int(round((b - a) / pitch)))        # touching characters: cut evenly
@@ -138,10 +141,10 @@ def _character(c):
     return str(chars[i]), sure
 
 
-def text(img, L, box):
+def text(img, L, box, after_word=False):
     """The field's characters as a string, or None if any of them is unclear."""
     s = ""
-    for c in cells(img, L, box):
+    for c in cells(img, L, box, after_word):
         ch, sure = character(c)
         if sure < CLEAR:
             return None
@@ -180,7 +183,8 @@ def played(img, L, which):
 
 
 def field(img, L, name):
-    return number(text(img, L, FIELDS[name]))
+    """(Contracts 1 to 9: the end of the word "Contract" reaches into the number's box. The space after it tells.)"""
+    return number(text(img, L, FIELDS[name], name == "contract"))
 
 
 def progress(img, L):
@@ -273,13 +277,14 @@ def _is(img, L, spot, dx, dy, want):
 
 
 RED, GREEN = (41, 28, 165), (66, 178, 16)      # the game's button colours
-DIM = (8, 8, 41)                               # a button that can't be used now
+DIM = (8, 8, 41)                               # a dark button
 FLOOR_AUTO = (826.7, 645.0)                    # the mine's Auto button, under the floor arrows
 
 
 def floor_auto(img, L):
-    """That button: 'on' (green), 'off' (red), 'dim' (it can only be used on the deepest unlocked floor) or None."""
-    return next((n for n, c in (("on", GREEN), ("off", RED), ("dim", DIM)) if _is(img, L, FLOOR_AUTO, 0, -7.2, c)), None)
+    """That button: 'on' (green), 'off' (dark, though it can always be tapped: Dec 28) or None. Going to a floor from the
+    floor list switches it off."""
+    return next((n for n, c in (("on", GREEN), ("off", DIM), ("off", RED)) if _is(img, L, FLOOR_AUTO, 0, -7.2, c)), None)
 
 
 def floor_state(img, L, floor):
@@ -295,17 +300,32 @@ def current_floor(img, L, world):
 
 
 def floor_on_page(img, L, world):
-    """Like current_floor, but 0 when the page clearly shows floors and the mine is on none of them."""
+    """Like current_floor, but 0 when the page clearly shows floors and the mine is on none of them.
+    (World 2's page may have only a few floors open after a prestige, or none.)"""
     st = [floor_state(img, L, n) for n in range(FIRST[world], LAST[world] + 1)]
     n = st.count("here")
-    return FIRST[world] + st.index("here") if n == 1 else 0 if n == 0 and st.count("other") >= 5 else None
+    return (FIRST[world] + st.index("here") if n == 1 else
+            0 if n == 0 and (st.count("other") >= 5 or world == 2 and last_floor(img, L, 2) is not None) else None)
 
 
 def last_floor(img, L, world):
-    """The deepest floor on the page showing: the game lists the unlocked ones only, without gaps. None = unclear."""
+    """The deepest floor on the page showing: the game lists the unlocked ones only, without gaps.
+    0: world 2's page is open, but empty. None = unclear."""
     st = [floor_state(img, L, n) for n in range(FIRST[world], LAST[world] + 1)]
     n = st.index(None) if None in st else len(st)
-    return FIRST[world] + n - 1 if n and not any(st[n:]) else None
+    if not n:
+        return 0 if world == 2 and not any(st) and world_2_empty(img, L) else None
+    return FIRST[world] + n - 1 if not any(st[n:]) else None
+
+
+PANEL, NOTICE = (81, 79, 104), (23, 18, 8)      # the floor list's plain background; the dark box behind a line of text
+
+
+def world_2_empty(img, L):
+    """World 2's page after a prestige (Dec 28): its button works, but the page only says "Clear Floor 42 To Proceed".
+    True = that box is there (over the places of floors 45 and 46) and there's bare background where the others would be."""
+    return (all(_is(img, L, (x, 231.9), 0, 0, NOTICE) for x in (361.5, 369.7, 647.5, 654.3))
+            and all(_is(img, L, floor_spot(f), -22, 0, PANEL) for f in range(FIRST[2], LAST[2] + 1) if f not in (45, 46)))
 
 
 WORLD_2 = (639.7, 178.5)

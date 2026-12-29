@@ -477,6 +477,10 @@ class Engine(threading.Thread):
                 if self.bombs_off:
                     self.farm.bombed(time.time(), getattr(self, "bomb_followups", 0) > 0)
                 return
+        if self.farm.look:                               # Contracts, right after a rainbow bombing: before the chores
+            self.tick_stage = "farming list"
+            if self.farm_list(now, top, L, img):
+                return
         self.tick_stage = "chores"
         if self.do_chores(now, top, img, L):
             return
@@ -502,8 +506,7 @@ class Engine(threading.Thread):
             self.off_mine_since = None                   # paused: a menu left open is yours
         elif self.s.get("idle_return_on", True) and now - getattr(self, "home_look_t", 0) > 2:
             self.home_look_t = now
-            if (self.at_mine(img, L) or (self.gifts_wanted() and menus.SCREENS["event"].ok(img, L))
-                    or self.farm.stay):      # Contracts, open for the bars still coming in
+            if self.at_mine(img, L) or (self.gifts_wanted() and menus.SCREENS["event"].ok(img, L)):
                 self.off_mine_since, self.said_cant_return = None, False
             else:
                 self.off_mine_since = self.off_mine_since or now
@@ -654,15 +657,13 @@ class Engine(threading.Thread):
         return True
 
     def leave_event(self, top, L):
-        """Before a chore that opens menus: back to the plain mining screen if the event is open, or Contracts (it stays
-        open a few seconds after a rainbow bombing)."""
+        """Before a chore that opens menus: back to the plain mining screen if the event is open, or Contracts."""
         pages = [menus.SCREENS[k].at(L) for k in ("event", "contracts")]
         if ec.look(top, lambda im: any(p.ok(im, L) for p in pages), [p.box for p in pages]):
             try:
                 navigate.Nav(self.ptr, top, L, self.clicks.touching, "gifts").home()
             except navigate.Stop:
                 pass
-            self.farm.stay = False
 
     def zone_check(self, now, img, L):
         """About once a second: has the mine arrived in the Deep-Sea zone? It counts as arriving after 3
@@ -772,8 +773,8 @@ class Engine(threading.Thread):
         if self.touching:
             ph.res_done(None, "The game is in use right now. Try again when it isn't.")
             return False
-        if self.farm.stay or (now - getattr(self, "star_live_t", 0) < 0.6 and now - ph.res_ask < 20):
-            return False                                 # Contracts is open for the bars, or a star is there to be tapped
+        if now - getattr(self, "star_live_t", 0) < 0.6 and now - ph.res_ask < 20:
+            return False                                 # a star is there to be tapped
         if not self.running and not self.at_mine(img, L):
             ph.res_done(None, "The helper is paused and a menu is open in the game, so it left that alone.")
             return False
@@ -804,7 +805,7 @@ class Engine(threading.Thread):
             if td.asked:
                 td.asked, td.error = 0.0, "The game is in use right now. Try again when it isn't."
             return False
-        if not td.wants(now, self.farm.used) or self.farm.stay or self.bomb_pending:
+        if not td.wants(now, self.farm.used) or self.bomb_pending:
             return False
         if now - getattr(self, "star_live_t", 0) < 0.6 and not (td.asked and now - td.asked > 20):
             return False                                 # a star is there to be tapped

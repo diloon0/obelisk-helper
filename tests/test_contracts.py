@@ -48,18 +48,12 @@ def nav(*frames):
 
 
 ec.look, listed, after = look, [], []
-c = nav((0, "full 593"), (130, "595")).contract(593)            # what the game did at 14:56:17
-assert (c["number"], c["floor"], c["points"], c["auto"], c["need"], c["glance"]) == (595, 9, 7540, True, 99990000, False), c
-t = time.perf_counter(); c = nav((0, "595")).contract(595)
-assert c["glance"] and c["number"] == 595 and time.perf_counter() - t < 0.1, c          # still on it: one glance
-assert nav((0, "595")).contract(593)["glance"] is False                                 # another contract: a proper look
-t = time.perf_counter(); c = nav((0, "full 593")).contract(593)
-assert c["number"] == 593 and time.perf_counter() - t < 1.9, c                          # full, yet nothing happens: say so in the end
-
-c = nav((0, "dimmed")).contract(617, True)                                              # the "Free bomb" line drifts by
-assert c["glance"] and c["number"] == 617 and not c["floor"]
-c = nav((0, "full 617")).contract(617, True)                                            # it filled up while open: said at once
-assert c["number"] == 617 and c["full"] and c["glance"], c
+c = nav((0, "full 593"), (130, "595")).contract()            # what the game did at 14:56:17
+assert (c["number"], c["floor"], c["points"], c["auto"], c["need"], c["full"]) == (595, 9, 7540, True, 99990000, False), c
+t = time.perf_counter(); c = nav((0, "full 593")).contract()
+assert c["number"] == 593 and c["full"] and time.perf_counter() - t < 1.9, c            # full, yet nothing happens: say so in the end
+c = nav((0, "dimmed"), (400, "94% 617")).contract()                                     # the "Free bomb" line drifts by: it waits
+assert c["number"] == 617 and c["floor"] and not c["full"], c
 
 after = [(0, "600"), (90, "600 there")]
 assert nav((0, "600")).follow(600, 5) and len(taps) == 1 and not listed and log == [("contract up-arrow", True)]
