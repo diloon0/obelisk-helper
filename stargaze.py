@@ -109,9 +109,13 @@ _names = [None]
 
 
 def names():
+    """{name: [what it looks like, ...]}: "Gemini" is from the 4K pictures, "Gemini@1540" from a window that's 1540 px high."""
     if _names[0] is None:
+        out = {}
         with np.load(NAMES) as z:
-            _names[0] = {k: z[k].astype(np.int16) for k in z.files}
+            for k in z.files:
+                out.setdefault(k.partition("@")[0], []).append(z[k].astype(np.int16))
+        _names[0] = out
     return _names[0]
 
 
@@ -165,7 +169,7 @@ def which(cs):
     if not cs:
         return None
     a = np.array(cs, np.int16)
-    e = sorted((float(np.abs(a - n).mean()) / 255, k) for k, n in names().items() if n.shape == a.shape)
+    e = sorted((min(float(np.abs(a - n).mean()) / 255 for n in looks), k) for k, looks in names().items() if looks[0].shape == a.shape)
     return e[0][1] if e and e[0][0] < .12 and (len(e) < 2 or e[1][0] > 1.5 * e[0][0]) else None
 
 

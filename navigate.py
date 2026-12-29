@@ -669,9 +669,10 @@ class Nav:
         for v in self.views(tab):
             for c in v:
                 if c["name"] is None and None not in (c["level"], c["most"], c["price"]):
-                    if not new:
+                    k = c["level"], c["most"], c["price"]
+                    if k not in new:
                         steps.picture(self.top, "new_card")
-                    new.add((c["level"], c["most"], c["price"]))
+                    new.add(k)
                 old = out.get(c["name"])
                 if c["name"] and (not old or None in old.values()):
                     out[c["name"]] = c

@@ -159,6 +159,8 @@ On the iPhone:
   expected, all buying stops until the user taps "I've looked". Upgrades from other menus can be added by hand (never bought by the helper).
   To have one more menu read, add it to `MENUS` in `todo.py`, with a price book like `stargaze.py`. A newly unlocked card is saved as `hits/new_card_*.png`:
   add the picture as `hits/menu_pictures/stargazing_upgrades@c<n>.png`, its name to `tools_cards.py`, its prices to `stargaze.py`, then run `tools_cards.py`.
+  First look whether it's really new: on Dec 29 "Gemini" and "Star Spawn Rate" were reported as new on Augury, because small letters look a little different there.
+  `tests/star_names_1540.png` holds the names as they look in that window.
 - **Start / pause and settings:** `phone_controls.py` has the fixed list (shooting stars, rainbow bombing, chores, "Claim now", "Fire now").
   The window's own thread does it through its own switches, so both always show the same. General and Alerts are only on the desktop, and
   Start is refused while the helper has stopped because of a different save.
