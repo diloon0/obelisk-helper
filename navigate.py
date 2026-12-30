@@ -28,8 +28,9 @@ class Stop(Exception):
 
 
 class Nav:
-    def __init__(self, ptr, top, L, stop=lambda: False, procedure=""):
+    def __init__(self, ptr, top, L, stop=lambda: False, procedure="", meanwhile=lambda: None):
         self.ptr, self.top, self.L, self.stop, self.procedure = ptr, top, L, stop, procedure
+        self.meanwhile = meanwhile         # called between two looks at the Stargazing cards: catches stars (app.todo_step)
         self.lost = False                  # a screen stayed unclear: this errand won't wait for one again
         self.unknown = False               # the last look didn't tell where the game is
         self.wont_close = False                  # a menu wouldn't close: its X did nothing (Dec 28: for 7 minutes)
@@ -632,6 +633,7 @@ class Nav:
                 last, since = v, now
             elif now - since >= self.SETTLE:
                 return v
+            self.meanwhile()                                 # (never from buy()'s own taps on: nothing may come between those)
         steps.picture(self.top, "cards")
         return None
 

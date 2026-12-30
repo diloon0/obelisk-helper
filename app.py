@@ -794,7 +794,8 @@ class Engine(threading.Thread):
         return True
 
     def todo_step(self, now, top, img, L):
-        """The phone's to-do list: read the levels in the Stargazing menu (~8 s), or buy one level that's ticked there (~2 s).
+        """The phone's to-do list: read the levels in the Stargazing menu (~13 s), or buy one level that's ticked there (~8 s).
+        That menu leaves the mine in view, and stars can still be caught there (Dec 30: they drifted by unused), so it goes on.
         Paused: only a look that you asked for, and only from the plain mining screen. -> True if it used the game."""
         td = self.todo
         if td.asked and now - td.asked > todo.PATIENCE:
@@ -814,7 +815,7 @@ class Engine(threading.Thread):
             return False
         self.ptr.release()
         try:
-            td.step(now, navigate.Nav(self.ptr, top, L, self.clicks.touching, "to-do"), self.farm)
+            td.step(now, navigate.Nav(self.ptr, top, L, self.clicks.touching, "to-do", lambda: self.menu_stars(top)), self.farm)
         except navigate.Stop:
             self.log("To do: you're using the game - stopped what I was doing.")
             td.next = now + 30
@@ -941,6 +942,11 @@ class Engine(threading.Thread):
             self.star_step(t, img, L)
         finally:
             self.tick_stage = stage
+
+    def menu_stars(self, top):
+        """A look for stars from inside a menu that leaves the mine in view."""
+        if time.time() - self.last_star_scan >= self.STAR_SCAN:
+            self._frame(top)
 
     def _rest(self, top, secs):
         """time.sleep for chores, looking for stars meanwhile."""
