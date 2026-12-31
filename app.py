@@ -19,6 +19,7 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import front                       # noqa: E402
 import event_collector as ec      # noqa: E402
 import rainbow_ping as rp         # noqa: E402
 import rainbow_fp                 # noqa: E402
@@ -37,7 +38,7 @@ import statexport                 # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
 import menus                      # noqa: E402
-import farming, farmtab, gifts, inbox, navigate, phone, readers, todo, todotab, waiting      # noqa: E402
+import farming, farmtab, gifts, inbox, navigate, offline, phone, readers, todo, todotab, waiting      # noqa: E402
 TESTING = "--no-lock" in sys.argv     # developer test copy: never clicks, never writes your files
 tracker.WRITE = not TESTING
 
@@ -266,7 +267,7 @@ class Engine(threading.Thread):
         try:
             if top:
                 self.emit("leaving", "Closing the game…")
-                gone = keepgame.close(top, lambda top: bool(ec.find_windows()[0]))
+                gone = keepgame.close(top, lambda top: bool(ec.find_windows()[1]))
                 if gone:
                     time.sleep(2)                        # the game's own goodbye
             # Always, also without a game window: on Dec 28 the button was pressed while the game was still on its way up, and
@@ -411,7 +412,7 @@ class Engine(threading.Thread):
         self.star_hold = False
         self.tick_stage = "no window"
         top, child = ec.find_windows()
-        keep = (self.s.get("keep_game_open", False) and not self.dry_run and not TESTING
+        keep = ((self.s.get("keep_game_open", False) or now < self.restart_until) and not self.dry_run and not TESTING
                 and (self.running or self.savecheck.held))       # paused by you: a game you close stays closed
         if not top or not child:
             self.ptr.release(); self.set_status("Game window not found"); time.sleep(1)
@@ -423,11 +424,12 @@ class Engine(threading.Thread):
         if self.game_gone:                   # the game (re)opened: check its gem count against your save
             self.game_gone = False
             self.savecheck.arm(now)
-            self.stats.reopened()
+            self.stats.reopened(now)
         note = self.keeper.seen(now)
         if note:                             # the helper started it: don't click until the save is confirmed
             self.log(note)
             self.savecheck.arm(now, strict=True)
+            self.restart_until = min(self.restart_until, now + 180)
         self.ptr.top, self.ptr.child = top, child
         self.clicks.top = top
         self.tick_stage = "no capture"
@@ -442,7 +444,14 @@ class Engine(threading.Thread):
             note = self.keeper.check_maximised(now, top)
             if note:
                 self.log(note)
+        if self.restart_yours and front.now() == top:            # reopened for the stats: your window goes in front again
+            h, self.restart_yours = self.restart_yours, None
+            if front.away() >= statexport.HANDS_OFF:
+                front.bring(h)
         self.note_capture(now)
+        self.tick_stage = "offline gains"
+        if self.offline_gains(now, top, img):
+            return
         self.tick_stage = "no canvas"
         cv = ec.find_canvas(img)
         if not cv:
@@ -832,14 +841,108 @@ class Engine(threading.Thread):
         keyboard for 5 minutes: the clipboard and the front window are needed for a moment. -> True if it used the game."""
         if (not self.s.get("stats_export_on", True) or not self.stats.due(now) or not self.running or self.dry_run or TESTING
                 or self.savecheck.blocking() or self.touching or self.bomb_pending or now - getattr(self, "star_live_t", 0) < 0.6
-                or self.clicks._input_age() < statexport.HANDS_OFF):
+                or front.away() < statexport.HANDS_OFF):
             return False
         self.ptr.release()
         try:
             self.stats.step(now, navigate.Nav(self.ptr, top, L, self.clicks.touching, "stats export"))
         except navigate.Stop:
-            self.log("Stats export: you're using the game - trying again in 30 minutes.")
+            self.log("Stats export: you're using the game - trying again in 10 minutes.")
+        if self.stats.want:
+            self.restart_for_stats(top)
         return True
+
+    gains_seen, gains_next = None, 0.0             # the gem count behind the Offline Gains window at the last look; the next look
+    gains_failed = 0                               # so many times in a row it didn't react to Confirm
+
+    def offline_gains(self, now, top, img):
+        """The game was just (re)opened and shows its Offline Gains window: tap Confirm and then Close, so everything goes on.
+        Confirm only once two looks have read a gem count behind it that fits your save (savecheck.py); its second page covers the
+        count, and Close changes nothing. -> True while it's being dealt with."""
+        if not self.running or self.dry_run or TESTING or self.savecheck.held or self.clicks.touching():
+            return False
+        L, button = offline.showing(img)
+        if not L or now < self.gains_next:
+            return bool(L)
+        if button == "offline_close":
+            return self.gains_tap(now, top, L, button)
+        g, was = offline.gems(img, L, self.D), self.gains_seen
+        self.gains_seen, self.gains_next = g, now + 1.0
+        if g is None:
+            msg, stopped = self.savecheck.overdue(now)           # (the usual end: it tells you, and waits)
+            if stopped:
+                self.stop_for_save(msg)
+            return True
+        if g != was:
+            return True
+        ref = self.savecheck.ref
+        if ref and ref >= savecheck.MIN_REF and g < ref * savecheck.DROP:
+            msg, stopped = self.savecheck.gems(g, now)
+            self.stop_for_save(msg)
+            return True
+        return self.gains_tap(now, top, L, button, f"The game reopened with your save ({g:,} gems).")
+
+    def gains_tap(self, now, top, L, button, note="Closed the game's Offline Gains window."):
+        self.ptr.release()
+        spot, fp = menus.BUTTONS[button]
+        box = [(*(fp.xy.min(0) - 3), *(fp.xy.max(0) + 3))]
+        try:
+            if navigate.Nav(self.ptr, top, L, self.clicks.touching, "offline gains").press(
+                    button[8:], spot, box, lambda im, L_: fp.ok(im, L_), lambda im, L_: not fp.ok(im, L_)):
+                self.log(note)
+                self.gains_next, self.gains_failed = now + 1, 0
+                return True
+            self.gains_next, self.gains_failed = now + 30, self.gains_failed + 1
+            if self.gains_failed == 1:
+                self.log("The game's Offline Gains window doesn't react to its button - trying again every 30 s.")
+            # (Dec 31: such a game ignored real clicks too, until all of Play Games was restarted)
+            if self.gains_failed == 3 and self.stats.failing and front.away() >= statexport.HANDS_OFF and self.stats.may_restart(time.time()):
+                self.log("The game opened without reacting to anything, so I'm restarting it and Google Play Games once more.")
+                self.gains_failed = 0
+                self.restart_game(top, front.now())
+        except navigate.Stop:
+            pass
+        return True
+
+    restart_until, restart_yours = 0.0, None       # the game was closed for the stats: until then it's kept open; your front window
+
+    def restart_for_stats(self, top):
+        """Google Play Games lost the stats, as it does when the game has been open for long: save the game to the cloud, close it
+        and start it again (Dylan, Dec 31: fine, even three times a day). The next ticks do the rest: they check that it opened
+        on your save, maximise it, put your window back in front, and the export is tried again."""
+        self.stats.want, now = False, time.time()
+        self.stats.failing = True                                # (so it's tried again when you reopen the game yourself)
+        self.stats.next = now + 2 * 3600                         # if it comes to nothing
+        self.log("Stats export: Google Play Games didn't pass the stats on, so I'm restarting it and the game.")
+        yours = front.now()
+        word, _ = self.cloud_save(top, now + self.UPLOAD_S)
+        if word in ("older", "other save", "no picture"):        # something's wrong with the save. (Anything else, like no internet,
+            self.log("Stats export: the save doesn't look right, so I left the game open. Trying again in 2 hours.")      # is no
+            return                                               # reason: the game's own save stays on this computer)
+        if front.away() < statexport.HANDS_OFF:
+            self.stats.next = now + 600
+            self.log("Stats export: you're back, so I left the game open. Trying again later.")
+            return
+        self.restart_game(top, yours)
+
+    def restart_game(self, top, yours):
+        """Closes the game and all of Google Play Games, and starts the game again. yours: the window to put in front afterwards."""
+        self.ptr.release()
+        if not keepgame.close(top, lambda top: bool(ec.find_windows()[1])):        # ([0] can be any window with the game's name)
+            self.log("Stats export: the game didn't close. Trying again in 2 hours.")
+            return
+        time.sleep(2)                                            # the game's own goodbye
+        now = time.time()
+        self.stats.restarted(now)
+        self.game_gone, self.restart_until, self.restart_yours = True, now + 1800, yours if yours != top else None
+        k = self.keeper                                          # from here on as if "Keep the game open" had started it
+        k.gone_since, k.last_start, k.starts = now, now, 1
+        keepgame.quit_player()
+        time.sleep(4)
+        try:
+            keepgame.start_game()
+        except OSError as e:
+            self.log(f"Stats export: couldn't start the game again: {e!r}. Trying again in 10 minutes.")
 
     bombs_off = False                              # did the last fire_bombs() fire anything?
 

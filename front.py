@@ -25,6 +25,7 @@ for f, res, args in ((u.GetForegroundWindow, wt.HWND, []), (u.SetForegroundWindo
     f.restype, f.argtypes = res, args
 
 own = None             # when the helper itself sent an input event, as Windows notes it: that wasn't you (ClickWatch.touching)
+yours = 0              # and when you had used the mouse or keyboard before that
 
 
 def last_input():
@@ -32,6 +33,12 @@ def last_input():
     li = _Last(ctypes.sizeof(_Last), 0)
     u.GetLastInputInfo(ctypes.byref(li))
     return li.time
+
+
+def away():
+    """Seconds since anybody used the mouse or keyboard (the helper's own events don't count)."""
+    t = last_input()
+    return ((ctypes.windll.kernel32.GetTickCount() - (yours if t == own else t)) & 0xFFFFFFFF) / 1000.0
 
 
 def now():
@@ -46,7 +53,9 @@ def bring(h, wait=0.6):
         return True
     if not h or not u.IsWindow(h) or u.IsHungAppWindow(h):
         return False
-    global own
+    global own, yours
+    if last_input() != own:
+        yours = last_input()
     nothing = _Input()                     # a mouse event without a movement or a click: Windows only lets the program with the
     u.SendInput(1, ctypes.byref(nothing), ctypes.sizeof(nothing))      # latest input choose the front window
     own = last_input()

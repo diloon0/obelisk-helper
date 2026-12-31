@@ -151,7 +151,7 @@ def main():
 def save(d, bad, P):
     with open(os.path.join(HERE, "menus_fp.json"), encoding="utf-8") as f:      # the event's are made by tools_gifts.py, sg_ by tools_cards.py, stats by tools_stats.py
         for part, old in json.load(f).items():
-            d[part].update({k: v for k, v in old.items() if k.startswith(("event", "sg_", "stats")) and k not in d[part]})
+            d[part].update({k: v for k, v in old.items() if k.startswith(("event", "sg_", "stats", "offline", "gained")) and k not in d[part]})
     with open(os.path.join(HERE, "menus_fp.json"), "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(d).replace(']], "', ']],\n"').replace(']]}, "', ']]},\n"') + "\n")
     print("screens", len(d["screens"]), "buttons", len(d["buttons"]), "TOO WEAK:" if bad else "all distinct", bad or "", sum(map(len, P.values())), "pictures")

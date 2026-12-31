@@ -59,6 +59,14 @@ def _samples(folder, want, size):
     return out, bad
 
 
+def small():
+    """The 0 of "02h" in the Cloud menu of a 1540 px high window (Augury, Dec 31: it was unclear, so nothing was saved).
+    tests/play_times_1540.png is a picture of it with only the two play times left. Only that one is learned: the other digits
+    were clear, and with all of them learned a "200" and a "4.995m" elsewhere no longer were. -> [(digit, cell)]"""
+    im = cv2.imread(os.path.join(HERE, "tests", "play_times_1540.png"))
+    return [("0", readers.cells(im, ec.Layout(ec._find_mauve(im)), readers.PLAYED["cloud"])[3])]
+
+
 def atlas(S, near=0.035):
     """Keeps an example only if no kept one of the same character is already this close."""
     chars, cells = [], []
@@ -89,6 +97,6 @@ if __name__ == "__main__":
         modes[k] = readers.drone_label(im, ec.Layout(ec._find_mauve(im)))
     np.savez_compressed(readers.DRONE_FILE, **modes)
     S, bad = samples(ARGS[0])
-    a, c = atlas(S)
+    a, c = atlas(S + small())
     np.savez_compressed(readers.ATLAS, chars=a, cells=c)
     print(len(S), "characters ->", len(a), "patterns:", "".join(sorted(set(a))), "| wrong character count:", bad)

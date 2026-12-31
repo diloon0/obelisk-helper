@@ -18,9 +18,13 @@ scrolls to its end and taps "Export Stats To JSON", twice, as it asks first by t
 mouse or keyboard for 5 minutes: the game hands the stats over on the clipboard, and Google Play Games only lets that through while the
 game is the front window. Afterwards what you had copied and the window you had in front are put back (clipboard.py, front.py).
 The files go to `Documents\Games\Obeleesk miner\Stat exports` if that folder exists, else to data/stat_exports, named like the ones
-exported by hand. When the game has been open for long, Play Games drops the export even so ("Emulator window is not foreground" in its Service.log);
-then the helper's log says so, and it tries again every
-2 hours and right after the game was reopened. It never closes the game for it.
+exported by hand. When the game has been open for long, Play Games drops the export even so ("Emulator window is not foreground" in its Service.log).
+Then the helper saves the game to the cloud, closes the game and all of Google Play Games, starts the game again, checks by the gem count that it opened on your save, and
+exports. It does that at most three times in 24 hours, never while somebody is at the computer, and not if the save looks wrong (the cloud's was played longer, or the gem count doesn't fit).
+(Closing only the game isn't enough: on December 31 it then came back ignoring every tap and click.) data/stats_export.json remembers the restarts.
+
+**Offline Gains (since December 31):** when the game was closed for a few minutes it opens with that window, and nothing goes on until Confirm is
+tapped. The helper reads the gem count behind it, and taps Confirm if it fits your save, then Close on the page that says what was gained (offline.py). It never touches the two ticks in it.
 
 ## 0. Or let Claude on the desktop do most of it
 

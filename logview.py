@@ -13,6 +13,7 @@ SHOW = re.compile("|".join([
     r"^The game (was closed|still isn't open|is back|was minimised)",   # "Keep the game open" did something
     r"^Lootbug: (bought|tapped Buy All|couldn't see|.* is on offer, but)",               # gems spent on a lootbug offer
     r"^Work-hours lock",
+    r"^Stats export: .*(restarting|left it open|left the game open|close|start the game)",
     r"^Freebies are paused",
 ]))
 

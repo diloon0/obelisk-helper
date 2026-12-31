@@ -125,26 +125,35 @@ assert menus.showing(P["home"], L) == "home" or menus.SCREENS["home"].ok(P["home
 assert all(menus.showing(P[k], L, [n for n in menus.SCREENS if n != "mine"]) == "stats" for k in ("end", "asks", "top"))
 assert not menus.BUTTONS["stats_export"][1].ok(P["asks"], L) and not menus.BUTTONS["stats_confirm"][1].ok(P["end"], L) and not menus.BUTTONS["stats_export"][1].ok(P["top"], L)
 where = os.path.join(tempfile.mkdtemp(), "exports")
-x = se.StatExport(logs.append, where); assert x.due(time.time())                          # none yet: at once
+memo = os.path.join(tempfile.mkdtemp(), "memo.json")
+x = se.StatExport(logs.append, where, memo); assert x.due(time.time())                          # none yet: at once
 put(words("mine")); g = Game(); s = run(g, x)
 assert g.taps == ["stats", "export", "export", "x"] and g.at == "home" and cb.text() == "mine", (g.taps, cb.text())
 f, = os.listdir(where); lines = open(os.path.join(where, f), newline="", encoding="utf-8").read().split("\r\n")
 assert lines[0] + ".txt" == f and lines[1] == "-" * 61 and len(json.loads(lines[2])["stats"]) == 300 and len(lines) == 3 and "saved 300 stats" in logs[-1]
 assert not x.due(time.time()) and not x.due(time.time() + 7.9 * 3600) and x.due(time.time() + 8.1 * 3600)
-y = se.StatExport(logs.append, where); assert not y.due(time.time() + 7.9 * 3600) and y.due(time.time() + 8.1 * 3600)      # after a restart, too
+y = se.StatExport(logs.append, where, memo); assert not y.due(time.time() + 7.9 * 3600) and y.due(time.time() + 8.1 * 3600)      # after a restart, too
 print(f"one export: all right ({s:.1f} s)")
 
 for lost in ((0,), (1,)):                                                                 # a tap that got lost
     g = Game(lost); n = len(logs); run(g, x); assert "saved" in logs[-1] and len(logs) == n + 1 and cb.text() == "mine" and g.taps.count("export") == 3
-g = Game(range(9)); run(g, x); assert g.taps.count("export") == 3 and "didn't react" in logs[-1] and "30 minutes" in logs[-1]
+g = Game(range(9)); run(g, x); assert g.taps.count("export") == 3 and "didn't react" in logs[-1] and "10 minutes" in logs[-1]
 x.failing = False
 g = Game(gives=""); run(g, x)                                                              # the button that does nothing
-assert g.taps == ["stats", "export", "export", "x"] and cb.text() == "mine" and "reopening" in logs[-1] and "2 hours" in logs[-1], logs[-1]
-assert logview.Picker().shows(logs[-1], "", 0) and not x.due(time.time() + 7000) and x.due(time.time() + 7300) and x.failing
+assert g.taps == ["stats", "export", "export", "x"] and cb.text() == "mine" and x.want is True and "didn't" not in logs[-1].split("react")[-1], logs[-1]
+T = time.time(); x.restarted(T); x.reopened(T); assert not x.due(T + 29) and x.due(T + 31) and x.failing
+run(Game(), x); assert "saved" in logs[-1] and not x.failing and (x.tried, len(x.restarts)) == (False, 1)
+run(Game(gives=""), x); assert x.want; x.restarted(T)
+x = se.StatExport(logs.append, where, memo); assert (x.tried, len(x.restarts)) == (True, 2)                              # also after the helper was restarted
+x.tried = False; assert x.may_restart(T) and x.may_restart(T + 86401) and x.restarts == []
+x.restarts = [T] * 3; run(Game(gives=""), x)                                                                               # three in a day: no more
+assert not x.want and "didn't pass" in logs[-1] and "2 hours" in logs[-1] and logview.Picker().shows(logs[-1], "", 0) and not x.due(time.time() + 7000) and x.due(time.time() + 7300)
 run(Game(gives=""), x); assert "still no luck" in logs[-1] and not logview.Picker().shows(logs[-1], "", 0)
-x.reopened(); assert x.due(time.time()); run(Game(), x); assert "saved" in logs[-1] and not x.failing
-x.reopened(); assert not x.due(time.time()); assert not logview.Picker().shows(logs[-1], "", 0)
+x.restarts, x.tried = [T], True; run(Game(gives=""), x); assert not x.want and not x.tried and "8 hours" in logs[-1]      # nothing helps: let it be
+x.reopened(T); assert x.due(T + 31); run(Game(), x); assert "saved" in logs[-1] and not x.failing
+x.reopened(T); assert not x.due(T + 31); assert not logview.Picker().shows(logs[-1], "", 0)
 run(Game(gives=export(time.time() - 2 * 86400)), x); assert "wrong time" in logs[-1] and cb.text() == "mine"
+x.restarts = [T] * 3
 g = Game(gives="something you copied"); run(g, x); assert cb.text() == "something you copied" and "didn't pass" in logs[-1]      # never undone
 g = Game(length=999); run(g, x); assert g.taps == ["stats", "x"] and "couldn't find" in logs[-1] and pictured[-1] == "no_export_button"
 print("things that go wrong: all right")
@@ -168,4 +177,60 @@ w = ec.ClickWatch(); w.top, w._front, w._input_age = 5, lambda: 5, lambda: 0.1  
 se.front.last_input, se.front.own = lambda: 1000, 1000; assert not w.touching()
 se.front.last_input = lambda: 1016; assert w.touching()
 assert se.newest(where) > 0 and se.newest("no such folder") == 0
+ticks = [0]; k32 = ctypes.windll.kernel32
+real = k32.GetTickCount() - 400_000                                                       # you left 400 s ago, the helper sent something since
+se.front.yours, se.front.own, se.front.last_input = real, real + 390_000, lambda: real + 390_000; assert 399 < se.front.away() < 402
+se.front.last_input = lambda: real + 398_000; assert se.front.away() < 4                  # and now you're back
+
+# --- the restart itself, inside the helper: nothing is really closed, started or saved
+import app, farming, keepgame, phone, todo      # noqa: E402
+farming.FILE = todo.FILE = os.path.join(tempfile.mkdtemp(), "never.json")
+did, there, away, saved = [], [True], [900], ["done"]
+app.time = type("T", (), {**{k: getattr(time, k) for k in ("time", "perf_counter", "strftime", "localtime")}, "sleep": staticmethod(lambda s: None)})
+app.ec.find_windows = lambda: ("top", "child") if there[0] else ("this chat about the game", None)
+keepgame.close = lambda top, still: (did.append("close"), there.__setitem__(0, False), not still(top))[2]
+keepgame.quit_player = lambda: did.append("quit") or True
+keepgame.start_game = lambda: did.append("start")
+app.front.away, app.front.now, app.front.bring = lambda: away[0], lambda: "your window", lambda h: did.append(h) or True
+s = {"keep_game_open": False}
+for want in (["save", "close", "quit", "start"],):
+    e = app.Engine(s); e.stats = se.StatExport(logs.append, where, memo); e.cloud_save = lambda top, until: (did.append("save") or saved[0], True)
+    did.clear(); there[0] = True; e.stats.restarts, e.stats.want = [], True; e.restart_for_stats("top")
+    assert did == want and not e.stats.want and e.stats.tried and e.game_gone and e.keeper.starts == 1 and e.restart_yours == "your window", did
+    assert "back after 1 start" in e.keeper.seen(time.time()) and e.restart_until > time.time() + 1700
+for saved[0], away[0], want, word in (("older", 900, ["save"], "left the game open"), ("done", 3, ["save"], "you're back"),       # wrong save, or you came back: it stays open
+                                      ("unread", 900, ["save", "close", "quit", "start"], "")):
+    did.clear(); there[0] = True; e.stats.want = True; e.restart_for_stats("top")
+    line = [ev[1] for ev in list(e.events.queue) if ev[0] == "log"][-1]
+    assert did == want and word in line and not e.stats.due(time.time()) and logview.Picker().shows(line, "", 0), (did, line)
+im = cv2.imread(os.path.join(HERE, "tests", "play_times_1540.png")); L2 = ec.Layout(ec._find_mauve(im))      # the play times in a small window
+assert [app.readers.played(im, L2, k) for k in ("cloud", "local")] == [(37 * 24 + 2) * 3600 + m * 60 + s for m, s in ((38, 12), (39, 36))]
+
+# --- the game opens with its Offline Gains window: Confirm, once the gems behind it are your save's
+import hud, offline, savecheck      # noqa: E402
+gain, home = cv2.imread(os.path.join(HERE, "tests", "offline_gains.png")), P["home"]
+gained = cv2.imread(os.path.join(HERE, "tests", "offline_gained.png"))                                      # and the page after it: Close
+assert [offline.showing(im)[1] for im in (gain, gained, P["home"], P["end"], P["asks"])] == ["offline_confirm", "offline_close", "", "", ""]
+assert offline.gems(gain, offline.showing(gain)[0], hud.Digits()) == 21715
+for ref, tapped, word in ((21700, 2, "21,715 gems"), (None, 2, "21,715 gems"), (400000, 0, "different save"), (21700, 0, "")):
+    app.TESTING = True; e = app.Engine(s); app.TESTING = False                             # (built as a test copy: it writes nothing)
+    e.stats = se.StatExport(logs.append, where, memo); e.running, e.savecheck = True, savecheck.SaveCheck(ref); e.savecheck.arm(0, True)
+    shot, taps, busy = [gain], [], word == ""
+    e.clicks.touching = lambda: busy
+    e.ptr.tap = lambda x, y: (taps.append((x, y)), shot.__setitem__(0, gained if shot[0] is gain else home))
+    ec.look = app.ec.look = lambda top, fn, boxes=None: fn(shot[0])
+    for now in (100.0, 100.5, 101.2, 102.4, 103.6, 105.0):
+        e.offline_gains(now, "top", shot[0])
+    said = " ".join(ev[1] for ev in list(e.events.queue) if ev[0] == "log")
+    assert len(taps) == tapped and (word in said or "fresh save" in said and not e.running) and (busy or tapped or e.savecheck.held), (ref, taps, said)
+    assert not taps or abs(taps[0][0] - 661) < 3 and abs(taps[0][1] - 1438) < 3, taps
+for failing, back in ((True, 900), (False, 900), (True, 5)):                 # it ignores Confirm: once more from the start, if it was closed for the stats
+    app.TESTING = True; e = app.Engine(s); app.TESTING = False; e.stats = se.StatExport(logs.append, where, memo)
+    e.running, e.savecheck, e.stats.failing, e.stats.restarts = True, savecheck.SaveCheck(21700), failing, []; e.savecheck.arm(0, True)
+    e.clicks.touching = lambda: False; away[0] = back; there[0] = True; did.clear(); app.ec.look = lambda top, fn, boxes=None: fn(gain)
+    app.navigate.Nav.press = lambda self, *a, **k: False
+    for i in range(140):
+        if there[0]:
+            e.offline_gains(100.0 + i, "top", gain)
+    assert did == (["close", "quit", "start"] if failing and back > 5 else []) and (e.gains_failed > 2) == (not did), did
 print("the stats export: all right")

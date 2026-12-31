@@ -173,6 +173,8 @@ class Phone:
             return p
         if stage in LOST:
             p["game"] = LOST[stage]
+        elif getattr(eng, "gains_failed", 0) > 2:
+            p["menu"] = "The game opened with its Offline Gains window and ignores its button. Closing Google Play Games and opening the game again helps."
         elif not eng.touching:
             off = eng.off_mine_since is not None and eng.s.get("idle_return_on", True)
             why, wait = eng.farm.blocked or ("", False)
