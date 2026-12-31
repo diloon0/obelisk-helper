@@ -752,6 +752,58 @@ class Nav:
         steps.picture(self.top, "upload")
         return "unsure" if confirmed else "closed", cloud, ticked
 
+    def export_stats(self, before, got):
+        """The Stats page's "Export Stats To JSON", at the end of the page, and once more while it's orange; nothing else there is
+        tapped. before() is called right before that second tap and may refuse; got() -> what the game copied, or None.
+        -> "done", or what went wrong (statexport.FAILED)."""
+        if not self.home() or self.tap("stats", "stats", "open stats") != "stats":      # (always opened anew: the wheel turns the half
+            return "closed"                                                             # of the screen that was tapped last)
+        page, (spot, button), t0 = menus.SCREENS["stats"], menus.BUTTONS["stats_export"], time.perf_counter()
+
+        def there():
+            return min(self.see([page, button])) >= menus.SURE
+        for _ in range(20):                                # the page is about 25 notches long
+            if self.stop():
+                raise Stop
+            if there():
+                time.sleep(0.1)                            # still there, so the page has stopped
+                if there():
+                    break
+                continue
+            self.ptr.wheel(*self.L.pt(*stargaze.WHEEL_AT), -5)
+            time.sleep(0.1)
+        else:
+            steps.picture(self.top, "no_export_button")
+            return "no button"
+        ask, orange, confirmed, tap, tries, again = menus.BUTTONS["stats_confirm"][1], None, None, None, 0, False
+        while (now := time.perf_counter()) - (confirmed or tap or now) < 4:
+            if confirmed:                                  # (goes on if you've just opened the game: your clipboard has to be put back)
+                if got():
+                    steps.record(self.procedure, "export", True, tries, 1e3 * (tap - t0), 1e3 * (now - confirmed), 0)
+                    return "done"
+                if not again and now - confirmed > RETRY and not self.stop() and min(self.see([page, ask])) >= menus.SURE:
+                    again = True                           # still orange: that tap got lost
+                    self.ptr.tap(*self.L.pt(*spot))
+                time.sleep(0.03)
+                continue
+            if self.stop():
+                raise Stop
+            p, red, asks = self.see([page, button, ask])
+            orange = (orange or now) if min(p, asks) >= menus.SURE else None
+            if orange and now - orange > self.ORANGE:      # like Upload: it turns orange and wants a second tap
+                if not before():
+                    return "clipboard"
+                self.ptr.tap(*self.L.pt(*spot))
+                confirmed = time.perf_counter()
+            elif min(p, red) >= menus.SURE and tries < TRIES and (not tap or now - tap > RETRY * tries):
+                self.ptr.tap(*self.L.pt(*spot))
+                tap, tries = tap or time.perf_counter(), tries + 1
+            elif not tap and now - t0 > 15:
+                break
+        steps.picture(self.top, "export_nothing")
+        steps.record(self.procedure, "export", False, tries, 0, 1e3 * (time.perf_counter() - t0), 0, "nothing copied" if confirmed else "never asked")
+        return "nothing" if confirmed else "no answer"
+
     def buy(self, name, level):
         """Buy the one level that takes `name` to `level`. A star's card buys on the first tap, so there's never a second one.
         On the Upgrades tab the button turns orange and waits for a second tap (both seen Dec 28): it gets that one only while

@@ -11,6 +11,7 @@ code is kept under the git tag christmas-event-2026.)
 import ctypes, ctypes.wintypes as wt, sys, time, os, threading
 import numpy as np
 import cv2
+import front
 import wgc
 # OpenCV splits each image operation over every CPU thread (32 here). On a frame this size that
 # cost ~78 ms of CPU for a 5 ms job, several times a second; 1 thread: ~14 ms of CPU, 15 ms wall
@@ -315,7 +316,7 @@ class ClickWatch(threading.Thread):
                 self.last_used = time.time()
 
     def touching(self):
-        return bool(self.top) and self._front() == self.top and self._input_age() < LEFT_ALONE
+        return bool(self.top) and self._front() == self.top and self._input_age() < LEFT_ALONE and front.last_input() != front.own
 
     def left_in_front(self):
         """The game is in front, but nobody has been at the computer for a while."""

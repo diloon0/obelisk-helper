@@ -13,6 +13,15 @@ One exception, from December 24 until the event ends (about December 31): with n
 the event's fight screen and taps the gift boxes there, nothing else (gifts.py; a tick box on the Controls tab).
 Each box, and the time spent watching without one, goes into data/gifts.csv; `python gifts.py` prints the rate.
 
+**The game's stats (since December 31):** about three times a day (8 hours after the newest file) it opens the Main menu's Stats page,
+scrolls to its end and taps "Export Stats To JSON", twice, as it asks first by turning orange (statexport.py; a tick box on the Controls tab). It waits until nobody has touched the
+mouse or keyboard for 5 minutes: the game hands the stats over on the clipboard, and Google Play Games only lets that through while the
+game is the front window. Afterwards what you had copied and the window you had in front are put back (clipboard.py, front.py).
+The files go to `Documents\Games\Obeleesk miner\Stat exports` if that folder exists, else to data/stat_exports, named like the ones
+exported by hand. When the game has been open for long, Play Games drops the export even so ("Emulator window is not foreground" in its Service.log);
+then the helper's log says so, and it tries again every
+2 hours and right after the game was reopened. It never closes the game for it.
+
 ## 0. Or let Claude on the desktop do most of it
 
 1. Install the Claude app: open PowerShell and run `winget install --id Anthropic.Claude -e`

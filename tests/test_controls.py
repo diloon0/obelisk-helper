@@ -11,7 +11,7 @@ import app, notify      # noqa: E402
 
 REAL = {"rainbow_ping": False, "stars_on": True, "obs_autostart": True, "bomber_on": True, "bomb_by_drones": True, "bomb_seq": ["transmuter", "plenty"],
         "bomb_inf_n": 2, "bomb_followup": "purple", "bomb_followup_s": 5.0, "idle_return_on": True, "lootbug_on": True, "lootbug_buy": True,
-        "freebie_on": True, "freebie_every_min": 15, "barrage_on": True, "barrage_every_min": 45, "keep_game_open": True, "gifts_on": True,
+        "freebie_on": True, "freebie_every_min": 15, "barrage_on": True, "barrage_every_min": 45, "keep_game_open": True, "gifts_on": True, "stats_export_on": True,
         "chimes": {"floors": "Quick chirp"}, "notify": {"floors": False, "deep_sea": False, "needs_you": True},
         "collapsed": ["chimes", "collecting", "notifications", "stars"], "farm_contracts": True, "star_farm_on": True, "floor_step": "up"}
 app.SETTINGS = os.path.join(tempfile.mkdtemp(), "settings.json")
@@ -50,7 +50,7 @@ for f in (a.opts_changed, a.bomber_changed, a.chores_changed, a.notify_changed):
     f(); assert a.s == keep, f                                   # nothing changes by itself
 SWITCH = {"Keep the game open": "keep_game_open", "Close a menu": "idle_return_on", "Start OBS": "obs_autostart", "Tap shooting": "stars_on",
           "Bomb rainbow": "bomber_on", "Transmuter": "bomb_seq", "Bomb of Plenty": "bomb_seq", "Infinity": "bomb_seq", "Only while": "bomb_by_drones",
-          "Loot lootbugs": "lootbug_on", "and Buy All": "lootbug_buy", "Claim the": "freebie_on", "Fire all": "barrage_on", "Collect the": "gifts_on",
+          "Loot lootbugs": "lootbug_on", "and Buy All": "lootbug_buy", "Claim the": "freebie_on", "Fire all": "barrage_on", "Collect the": "gifts_on", "Export the": "stats_export_on",
           "Sound:": "rainbow_ping", **{"Windows notification: " + t: "notify" for _, t in notify.KINDS}}
 ticks = [w for w in widgets(page) if w.winfo_class() == "TCheckbutton"]
 assert len(ticks) == len(SWITCH), [words(w) for w in ticks]

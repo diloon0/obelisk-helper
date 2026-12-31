@@ -33,6 +33,7 @@ import zones                      # noqa: E402
 import logview                    # noqa: E402
 import keepgame                   # noqa: E402
 import savecheck                  # noqa: E402
+import statexport                 # noqa: E402
 import worklock                   # noqa: E402
 import stars                      # noqa: E402
 import menus                      # noqa: E402
@@ -174,6 +175,7 @@ class Engine(threading.Thread):
         self.farm.on_done, self.phone.farm = self.phone.done, self.farm
         self.todo = todo.Todo(self.log, write=not TESTING)       # the to-do list on the phone, and what it lets the helper buy
         self.farm.on_count, self.phone.todo = self.todo.count_farm, self.todo
+        self.stats = statexport.StatExport(self.log)             # the game's own stats, saved about three times a day
         # F9: save the last 30 s of frames + what each tick did (hits/replay_*), even if the worker is stuck
         self.replay = replay.Replay(HITS, LOGFILE, self._replay_saved)
         if "--no-lock" not in sys.argv:
@@ -421,6 +423,7 @@ class Engine(threading.Thread):
         if self.game_gone:                   # the game (re)opened: check its gem count against your save
             self.game_gone = False
             self.savecheck.arm(now)
+            self.stats.reopened()
         note = self.keeper.seen(now)
         if note:                             # the helper started it: don't click until the save is confirmed
             self.log(note)
@@ -497,6 +500,9 @@ class Engine(threading.Thread):
             return
         self.tick_stage = "to-do list"
         if self.todo_step(now, top, img, L):
+            return
+        self.tick_stage = "stats export"
+        if self.stats_step(now, top, L):
             return
         self.tick_stage = "gift boxes"
         if self.gift_watch(now, top, img, L):
@@ -819,6 +825,20 @@ class Engine(threading.Thread):
         except navigate.Stop:
             self.log("To do: you're using the game - stopped what I was doing.")
             td.next = now + 30
+        return True
+
+    def stats_step(self, now, top, L):
+        """About three times a day: export the game's stats (statexport.py). Only when nobody has been at the mouse or
+        keyboard for 5 minutes: the clipboard and the front window are needed for a moment. -> True if it used the game."""
+        if (not self.s.get("stats_export_on", True) or not self.stats.due(now) or not self.running or self.dry_run or TESTING
+                or self.savecheck.blocking() or self.touching or self.bomb_pending or now - getattr(self, "star_live_t", 0) < 0.6
+                or self.clicks._input_age() < statexport.HANDS_OFF):
+            return False
+        self.ptr.release()
+        try:
+            self.stats.step(now, navigate.Nav(self.ptr, top, L, self.clicks.touching, "stats export"))
+        except navigate.Stop:
+            self.log("Stats export: you're using the game - trying again in 30 minutes.")
         return True
 
     bombs_off = False                              # did the last fire_bombs() fire anything?
@@ -2295,6 +2315,10 @@ class App:
         self.v_gifts = tk.BooleanVar(value=self.s.get("gifts_on", True))
         tick(row(c), "Collect the Christmas event's gift boxes (waits on its fight screen when there's nothing else to do)",
              self.v_gifts, self.chores_changed)
+        self.v_stats = tk.BooleanVar(value=self.s.get("stats_export_on", True))
+        f = row(c)
+        tick(f, "Export the game's stats to a text file about three times a day", self.v_stats, self.chores_changed)
+        ttk.Button(f, text="Open folder", command=self.open_exports).pack(side="right")
         self.chore_lbl = small(c)
         self.chore_info()
 
@@ -2486,12 +2510,20 @@ class App:
             self.v_fu_s.set(str(int(self.s.get("bomb_followup_s", 12))))
         save_settings(self.s)
 
+    def open_exports(self):
+        where = self.engine.stats.where
+        if os.path.isdir(where):
+            os.startfile(where)
+        else:
+            self.log("Nothing has been exported yet.")
+
     def chores_changed(self):
         self.s["idle_return_on"] = self.v_ret.get()
         self.s["lootbug_on"] = self.v_bug.get()
         self.s["lootbug_buy"] = self.v_bugbuy.get()
         self.s["freebie_on"] = self.v_free.get()
         self.s["gifts_on"] = self.v_gifts.get()
+        self.s["stats_export_on"] = self.v_stats.get()
         self.s["keep_game_open"] = self.v_keep.get()
         was = self.s.get("barrage_on", False)
         self.s["barrage_on"] = self.v_barr.get()

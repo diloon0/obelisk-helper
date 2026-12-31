@@ -27,7 +27,8 @@ SECTIONS = [
         ("freebie_every_min", "Minutes between freebies", "number", "v_every", "chores_changed", (10, 600)),
         ("barrage_on", "Fire all Infinity, D20, Battery, Cherry and Gem Bombs", "tick", "v_barr", "chores_changed", None),
         ("barrage_every_min", "Minutes between rounds of bombs", "number", "v_barr_every", "chores_changed", (1, 600)),
-        ("gifts_on", "Collect the Christmas event's gift boxes", "tick", "v_gifts", "chores_changed", None)])]
+        ("gifts_on", "Collect the Christmas event's gift boxes", "tick", "v_gifts", "chores_changed", None),
+        ("stats_export_on", "Export the game's stats to a file three times a day", "tick", "v_stats", "chores_changed", None)])]
 FIELDS = {f[0]: f for _, _, fields in SECTIONS for f in fields}
 BUTTONS = {"claim": ("Claim the freebie now", "claim_now"), "fire": ("Fire all the bombs now", "barrage_now")}      # under Chores
 
@@ -47,7 +48,8 @@ def values(s):
             "bomb_followup_s": int(float(s.get("bomb_followup_s", 12))), "bomb_followup": s.get("bomb_followup", "purple"),
             "bomb_by_drones": s.get("bomb_by_drones", True), "lootbug_on": s.get("lootbug_on", True), "lootbug_buy": s.get("lootbug_buy", True),
             "freebie_on": s.get("freebie_on", True), "freebie_every_min": s.get("freebie_every_min", 50), "barrage_on": s.get("barrage_on", False),
-            "barrage_every_min": s.get("barrage_every_min", 10), "gifts_on": s.get("gifts_on", True)}
+            "barrage_every_min": s.get("barrage_every_min", 10), "gifts_on": s.get("gifts_on", True),
+            "stats_export_on": s.get("stats_export_on", True)}
 
 
 def apply(app, d):

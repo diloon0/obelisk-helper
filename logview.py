@@ -24,6 +24,7 @@ HIDE = re.compile("|".join([
     r"^Floor bomber: (the rainbow floor is still|you were using|the bombed floor cleared)",
     r"^Floor bomber fired: .*trying the careful way",
     r"got selected on try|probably none left|didn't ask to confirm a single",
+    r"^Stats export: (saved|still no luck|the clipboard|the game's window)",
     r"^You (clicked|hadn't clicked) the game",
     r"^The game isn't on the plain mining screen",     # if it stays off, a warning follows
     r"popup didn't show - will look again",
