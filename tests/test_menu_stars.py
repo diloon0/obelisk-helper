@@ -32,7 +32,7 @@ NAMES = list(g.STARS)
 
 def cards(img, L_, tab, asking=False):                       # four cards in view, scrolled by the wheel
     return [] if asking else [{"name": n, "level": state["level"] if n == "Capricorn" else 5, "most": 20, "price": g.price(n, state["level"] + 1 if n == "Capricorn" else 6),
-                               "have": 9999, "lit": True, "y": 100.0 + 50 * i} for i, n in enumerate(NAMES[state["at"]:state["at"] + 4])]
+                               "have": 9999, "lit": True, "y": 400.0 + 90 * i} for i, n in enumerate(NAMES[state["at"]:state["at"] + 4])]
 
 
 g.cards = cards

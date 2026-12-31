@@ -103,6 +103,9 @@ PARTS = {"stars": {"name": (*(S(x, 0)[0] for x in (1360, 1516)), -_d(170), _d(11
                       "price": (*(S(x, 0)[0] for x in (1558, 1650)), _d(74.5), _d(10.5))}}
 SPOT = {"stars": _d(31), "upgrades": _d(46)}             # where to tap, from the button's top
 MIDDLE = S(1604, 0)[0]
+# where a button works, for the spot that's tapped. Close to the bar at the bottom the game ignores taps, though the button is in
+# view whole (Dec 30: Libra's, tapped 24 above the bar). So it must be further in; where exactly that ends isn't known.
+REACH = {t: (y0 + 40, y1 - 150) for t, (y0, y1) in VIEW.items()}
 WHEEL_AT, NOTCH = S(1430, 560), 63.46                    # where the mouse wheel is turned, and how far one notch moves the page
 PITCH = {"stars": 258.0, "upgrades": 201.1}              # from one card to the next
 _names = [None]

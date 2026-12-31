@@ -685,12 +685,21 @@ class Nav:
         return out or None
 
     def find_card(self, name):
+        """Scroll to a card, until its button is well inside the page (stargaze.REACH). -> the card, or None."""
         tab = stargaze.TAB[name]
-        if self.star_tab(tab):
-            for v in self.views(tab):
-                for c in v:
-                    if c["name"] == name and None not in (c["level"], c["price"], c["most"]):
-                        return c
+
+        def among(v):
+            return next((c for c in v or () if c["name"] == name and None not in (c["level"], c["price"], c["most"])), None)
+        c = next(filter(None, map(among, self.views(tab))), None) if self.star_tab(tab) else None
+        for _ in range(4):
+            if not c:
+                return None
+            y, (lo, hi) = c["y"] + stargaze.SPOT[tab], stargaze.REACH[tab]
+            if lo <= y <= hi:
+                return c
+            self.scroll(-round((y - (lo + hi) / 2) / stargaze.NOTCH))
+            c = among(self.cards(tab))
+        steps.picture(self.top, "out_of_reach")
         return None
 
     def upload(self):
