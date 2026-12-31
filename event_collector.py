@@ -241,7 +241,7 @@ class Pointer:
     """Sends touch-like mouse messages straight to the game's CROSVM window."""
 
     def __init__(self):
-        self.down_at = None
+        self.down_at = self.last = None                  # last: where the last tap was
         self.top = self.child = None
         self.last_move = 0.0
 
@@ -254,6 +254,7 @@ class Pointer:
 
     def press(self, x, y):
         self.release()
+        self.last = (x, y)
         if DRY:
             self.down_at = (x, y); return
         lp = self._lp(x, y)

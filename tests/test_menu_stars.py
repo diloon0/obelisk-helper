@@ -27,6 +27,8 @@ def star(now=None):
 
 app.stars.find_stars = lambda img, L_: [(*star(), 100)]
 state = {"at": 0, "level": 3}
+menus.SCREENS["stargazing_stars"].score = lambda im, l_: 1.0
+TAB = L.pt(*menus.BUTTONS["sg_stars"][0])
 NAMES = list(g.STARS)
 
 
@@ -47,7 +49,10 @@ def engine():
     e.clicks.touching = lambda: False
 
     def tap(x, y, hold=.05):
-        if x > L.pt(840, 0)[0]:
+        e.ptr.last = (x, y)
+        if (x, y) == TAB:
+            e.taps.append("tab")
+        elif x > L.pt(840, 0)[0]:
             e.taps.append("buy")
             e.bought = time.time()
         else:
@@ -55,6 +60,8 @@ def engine():
             e.taps.append("star")
 
     def wheel(x, y, n):
+        if e.ptr.last and e.ptr.last[0] < L.pt(840, 0)[0]:       # the game turns the half that was tapped last (Dec 31)
+            return
         state["at"] = max(0, min(len(NAMES) - 4, state["at"] - n // 4 if n > 0 else state["at"] + 1))
         time.sleep(.05 * abs(n))
     e.ptr.tap, e.ptr.wheel = tap, wheel
@@ -70,7 +77,7 @@ def nav(e):
 e = engine()
 got = nav(e).read_cards("stars")
 assert list(got) == NAMES and got["Capricorn"]["level"] == 3, list(got)
-assert e.taps and set(e.taps) == {"star"}, e.taps
+assert set(e.taps) == {"star", "tab"} and e.taps.count("tab") <= e.taps.count("star"), e.taps      # (the page is tapped before it's scrolled on)
 
 mine[0] = False                                              # something covers the mine: only the reading goes on
 e = engine()

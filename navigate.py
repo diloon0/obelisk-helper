@@ -616,9 +616,18 @@ class Nav:
             at = self.tap("sg_" + tab, screen, "stargazing tab")
         return at == screen
 
-    def scroll(self, notches):
+    def scroll(self, notches, tab):
+        """The game turns the half of the screen that was tapped last, wherever the wheel is said to be: after a star was caught
+        in the mine, the page no longer moves (Dec 31). So the tab that's open anyway is tapped first, which changes nothing."""
         if self.stop():
             raise Stop
+        last = getattr(self.ptr, "last", None)
+        if last and last[0] < self.L.pt(stargaze.LEFT, 0)[0]:
+            if self.see([menus.SCREENS["stargazing_" + tab]])[0] < menus.SURE:
+                return                                       # (not that page any more: the next look at the cards tells)
+            self.ptr.tap(*self.L.pt(*menus.BUTTONS["sg_" + tab][0]))
+            time.sleep(0.15)
+            steps.record(self.procedure, "page again", True, 1, 0, 0, 0, tab)
         self.ptr.wheel(*self.L.pt(*stargaze.WHEEL_AT), notches)
 
     def cards(self, tab):
@@ -646,7 +655,7 @@ class Nav:
                 return
             if v and v[0]["name"] == first:
                 break
-            self.scroll(12)
+            self.scroll(12, tab)
         else:
             return
         same, places = 0, None
@@ -657,7 +666,7 @@ class Nav:
             places = [(c["name"], round(c["y"])) for c in v]
             if not same:
                 yield v
-            self.scroll(-self.WHEEL)
+            self.scroll(-self.WHEEL, tab)
             v = self.cards(tab)
             if v is None:
                 return
@@ -697,7 +706,7 @@ class Nav:
             y, (lo, hi) = c["y"] + stargaze.SPOT[tab], stargaze.REACH[tab]
             if lo <= y <= hi:
                 return c
-            self.scroll(-round((y - (lo + hi) / 2) / stargaze.NOTCH))
+            self.scroll(-round((y - (lo + hi) / 2) / stargaze.NOTCH), tab)
             c = among(self.cards(tab))
         steps.picture(self.top, "out_of_reach")
         return None

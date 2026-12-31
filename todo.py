@@ -167,7 +167,7 @@ class Todo:
             return "read"
         if now < self.next:
             return None
-        if any("name" in i for i in self.items) and now > self.read_t + READ_AGAIN and (used > self.read_t or not self.cards):
+        if any("name" in i for i in self.items) and now > self.read_t + READ_AGAIN and (used > self.read_t or not self.read_t or not self.cards):
             return "read"
         return "buy" if self.due() else None
 
