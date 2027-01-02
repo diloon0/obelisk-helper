@@ -143,6 +143,8 @@ def _centre(img, L, name, area, thresh, coarse=None):
 
 
 def store_button(img, L):
+    """Centre of the Store button's picture, or None. Once the freebie bank is full, the shop becomes a parcel with a red "!"
+    that switches between two sizes: store_btn~full and store_btn~fullbig (Jan 1)."""
     return _centre(img, L, "store_btn", STORE_AREA, 0.85)
 
 
@@ -174,6 +176,12 @@ def store_open(img, L):
     if box.size == 0:
         return False
     return float((np.abs(box.astype(np.int16) - STORE_PURPLE).max(axis=2) <= 6).mean()) > 0.8
+
+
+def store_list(img, L):
+    """A small copy of the Store's list, to see whether scrolling still moves it."""
+    x0, y0, x1, y1 = L.box(STORE_PANEL)
+    return cv2.resize(img[max(0, y0):y1, max(0, x0):x1], (80, 90), interpolation=cv2.INTER_AREA).astype(int)
 
 
 def freebie(img, L):

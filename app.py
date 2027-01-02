@@ -1909,12 +1909,14 @@ class Engine(threading.Thread):
             if y is not None:                                  # row partly hidden at an edge: nudge it in
                 self.wheel(top, L, 1 if y < 500 else -1)
             else:
-                small = cv2.resize(img, None, fx=0.1, fy=0.1)
-                if prev is not None and np.abs(small.astype(int) - prev).mean() < 1.0:
+                # Only the Store's own list: the mine beside it never stands still. (Jan 1: with the whole picture compared, the
+                # bottom of the list wasn't noticed, and every try ran out of steps there.)
+                small = chores.store_list(img, L)
+                if prev is not None and np.abs(small - prev).mean() < 1.0:
                     if direction > 0:
                         break                                  # bottom and top both seen: not there
                     direction = 3                              # hit the bottom: search upwards
-                prev = small.astype(int)
+                prev = small
                 self.wheel(top, L, direction)
             self._rest(top, 0.7)
             steps += 1
